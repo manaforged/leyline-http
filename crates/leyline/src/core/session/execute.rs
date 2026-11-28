@@ -10,16 +10,21 @@ use self::journey::Journey;
 use super::Session;
 use crate::core::Redirect;
 use crate::core::config::Origin;
-use crate::core::request::Draft;
+use crate::core::request::DraftBox;
 use crate::core::response::{Response, ResponseBody};
 use crate::error::{Error, Result};
 use crate::util::{is_redirect_status, redirect_target, without_userinfo};
 use crate::wire::Body;
 
 mod auth;
+mod fast_h1;
+mod fast_h2;
 mod headers;
 mod journey;
 mod response;
+
+pub(super) use fast_h1::FastH1;
+pub(super) use fast_h2::{FastH2, FastPoll};
 
 pub(super) trait SendMode: Send + 'static {
     fn send<'a>(
@@ -66,31 +71,47 @@ impl SendMode for H2DirectMode {
 impl Session {
     pub(super) async fn execute_inner<M: SendMode>(
         &self,
-        mut attempt: Box<Draft>,
+        mut attempt: DraftBox,
+        pre: Option<Box<Journey>>,
     ) -> Result<Response> {
-        let overrides = attempt.carry.overrides.as_deref_mut();
-        let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
-            Some(o) => (
-                o.first_hop.take(),
-                o.initiator.take(),
-                o.trusted_origin.take(),
-                o.digest_auth.take(),
-            ),
-            None => (None, None, None, None),
+        let answered_init = pre.is_some();
+        let (mut journey, first_hop, mut digest) = match pre {
+            Some(journey) => (*journey, None, None),
+            None => {
+                let overrides = attempt.carry.overrides.as_deref_mut();
+                let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
+                    Some(o) => (
+                        o.first_hop.take(),
+                        o.initiator.take(),
+                        o.trusted_origin.take(),
+                        o.digest_auth.take(),
+                    ),
+                    None => (None, None, None, None),
+                };
+                let url = attempt
+                    .url
+                    .take()
+                    .expect("invariant: send stores the prepared URL before the attempt");
+                let extra_headers = std::mem::take(&mut attempt.headers);
+                let journey = Journey::begin(
+                    self.hsts_upgrade(&url),
+                    attempt.method.clone(),
+                    std::mem::take(&mut attempt.body),
+                    (!extra_headers.is_empty()).then_some(extra_headers),
+                    initiator,
+                    self.session_referer(),
+                )
+                .trusting(trusted_origin);
+                let digest = digest_auth.map(|auth| {
+                    Box::new(DigestLeg::new(
+                        auth,
+                        std::sync::Arc::clone(&self.inner.digest_nonces),
+                    ))
+                });
+                (journey, first_hop, digest)
+            }
         };
-        let url = attempt
-            .url
-            .expect("invariant: send stores the prepared URL before the attempt");
         let response = attempt.response;
-        let mut journey = Journey::begin(
-            self.hsts_upgrade(&url),
-            attempt.method,
-            attempt.body,
-            (!attempt.headers.is_empty()).then_some(attempt.headers),
-            initiator,
-            self.session_referer(),
-        )
-        .trusting(trusted_origin);
         let redirect_policy = attempt
             .carry
             .redirect()
@@ -102,14 +123,8 @@ impl Session {
             .unwrap_or(self.inner.inputs.protocol_policy);
         let header_order = attempt.carry.header_order();
 
-        let mut digest = digest_auth.map(|auth| {
-            Box::new(DigestLeg::new(
-                auth,
-                std::sync::Arc::clone(&self.inner.digest_nonces),
-            ))
-        });
         let mut pass = None;
-        let mut answered = false;
+        let mut answered = answered_init;
         let mut refreshed = false;
         enum HopProxy {
             Unresolved,
@@ -215,19 +230,7 @@ impl Session {
             answered |= leg.status != http::StatusCode::UNAUTHORIZED;
             journey.timing.add_leg(&leg.timing);
 
-            let seen = leg.headers.seen();
-            if seen.cookies {
-                leg_session.store_cookies(leg.headers.map(), &journey.url);
-            }
-            if seen.hsts {
-                leg_session.note_hsts(&journey.url, leg.headers.map());
-            }
-            #[cfg(feature = "http3")]
-            if seen.alt_svc {
-                leg_session.note_alt_svc(&journey.url, leg.headers.map());
-            }
-            #[cfg(not(feature = "http3"))]
-            let _ = seen.alt_svc;
+            leg_session.record_response_headers(&leg, &journey.url);
 
             if leg.status == http::StatusCode::UNAUTHORIZED
                 && let Some(version) = refresh

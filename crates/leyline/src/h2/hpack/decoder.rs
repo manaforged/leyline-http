@@ -54,6 +54,10 @@ impl Decoder {
         self.max_header_list_size
     }
 
+    pub(crate) fn dynamic_mutations(&self) -> u64 {
+        self.dynamic.mutations()
+    }
+
     #[cfg(any(test, feature = "bench-internals"))]
     pub fn decode_header_block(&mut self, src: &[u8]) -> Result<Vec<Header>, String> {
         let mut headers = Vec::new();

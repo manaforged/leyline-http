@@ -20,7 +20,7 @@ pub use body::Body;
 pub(crate) use body::{BodyKind, BoxedStream, Length};
 pub(crate) use failure::Failure;
 pub use fields::Fields;
-pub(crate) use fields::{Seen, text};
+pub(crate) use fields::{Seen, SharedFields, text};
 #[cfg(feature = "http3")]
 pub(crate) use finish::Chunk;
 pub(crate) use finish::{STREAM_CHANNEL_DEPTH, body_channel, has_body, length_mismatch};

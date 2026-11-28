@@ -19,8 +19,11 @@ use crate::wire::{Body, BodyKind, BoxedStream};
 
 impl RequestBuilder {
     /// Sends the request with retries and waits for the response headers.
-    pub async fn send(self) -> Result<Response> {
-        self.respond()?.await
+    pub fn send(self) -> impl Future<Output = Result<Response>> + Send + 'static {
+        match self.respond() {
+            Ok(fut) => futures_util::future::Either::Left(fut),
+            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(err))),
+        }
     }
 
     /// Sends the request and decodes the response body as text.
@@ -76,7 +79,6 @@ impl RequestBuilder {
         mut self,
         url: Arc<url::Url>,
     ) -> impl Future<Output = Result<Response>> + Send + 'static {
-        let retry_policy = self.draft.carry.take_retry_policy(&self.session);
         let label = self
             .draft
             .carry
@@ -86,40 +88,76 @@ impl RequestBuilder {
         let status_errors = self.draft.carry.status_errors;
         let streamed = self.draft.carry.stream_response;
         let deadline = self.session.deadline(self.draft.carry.timeouts());
+        let direct_fast = !self.session.traces()
+            && self
+                .draft
+                .carry
+                .overrides()
+                .and_then(|o| o.retry_policy.as_ref())
+                .is_none()
+            && self.session.default_retry().is_none()
+            && !status_errors
+            && label.is_none()
+            && self.session.before_send().is_none()
+            && self.draft.carry.proxy().is_none()
+            && self.session.has_no_proxy_rules();
+        if direct_fast {
+            let (session, attempt) = self.into_attempt(deadline, url);
+            return futures_util::future::Either::Left(async move {
+                if session.is_shut_down() {
+                    return Err(Error::shut_down());
+                }
+                let result = session.attempt(attempt).await;
+                if let Ok(response) = &result {
+                    session.observe_host(response.url(), response.status(), || {
+                        session.default_retry().server_wait(response)
+                    });
+                }
+                counted(result, 1)
+            });
+        }
+        let retry_policy = self.draft.carry.take_retry_policy(&self.session);
         let (session, attempt) = self.into_attempt(deadline, Arc::clone(&url));
-        async move {
-            let method = attempt.method.clone();
+        futures_util::future::Either::Right(Box::pin(async move {
             let mut exhausted = false;
-            let attempts = run_attempts(
-                &session,
-                attempt,
-                &retry_policy,
-                &deadline,
-                label,
-                &mut exhausted,
-            );
             let response = if session.traces() {
-                session
-                    .traced(method.as_str(), url.as_str(), streamed, attempts)
-                    .await?
+                Box::pin(run_attempts_traced(
+                    &session,
+                    attempt,
+                    &retry_policy,
+                    &deadline,
+                    label,
+                    &mut exhausted,
+                    &url,
+                    streamed,
+                ))
+                .await?
             } else {
-                attempts.await.0?
+                run_attempts(
+                    &session,
+                    attempt,
+                    &retry_policy,
+                    &deadline,
+                    label,
+                    &mut exhausted,
+                )
+                .await
+                .0?
             };
             if !status_errors {
                 return Ok(response);
             }
             let policy_wait = retry_policy.server_wait(&response);
-            response
-                .error_for_status_with_body(&deadline)
+            Box::pin(response.error_for_status_with_body(&deadline))
                 .await
                 .map_err(|mut error| {
                     error.set_retry_outcome(policy_wait, exhausted);
                     error
                 })
-        }
+        }))
     }
 
-    fn into_attempt(self, deadline: Deadline, url: Arc<url::Url>) -> (Session, Box<Draft>) {
+    fn into_attempt(self, deadline: Deadline, url: Arc<url::Url>) -> (Session, super::DraftBox) {
         let Self { session, mut draft } = self;
         let carry = &draft.carry;
         draft.response = ResponseMode::new(
@@ -210,9 +248,31 @@ pub(super) fn http_scheme(url: &url::Url) -> Result<()> {
     Ok(())
 }
 
+#[cold]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cold tracing wrapper keeps traced future out of respond_prepared layout"
+)]
+async fn run_attempts_traced(
+    session: &crate::core::session::Session,
+    attempt: super::DraftBox,
+    retry_policy: &Retry,
+    deadline: &Deadline,
+    label: Option<String>,
+    exhausted: &mut bool,
+    url: &url::Url,
+    streamed: bool,
+) -> Result<Response> {
+    let method = attempt.method.clone();
+    let attempts = run_attempts(session, attempt, retry_policy, deadline, label, exhausted);
+    session
+        .traced(method.as_str(), url.as_str(), streamed, attempts)
+        .await
+}
+
 async fn run_attempts(
     session: &crate::core::session::Session,
-    mut attempt: Box<Draft>,
+    attempt: super::DraftBox,
     retry_policy: &Retry,
     deadline: &Deadline,
     label: Option<String>,
@@ -223,6 +283,26 @@ async fn run_attempts(
     if retry_policy.is_none() {
         return (counted(route.send(attempt).await, 1), 1);
     }
+    Box::pin(run_attempts_retry(
+        session,
+        attempt,
+        retry_policy,
+        deadline,
+        exhausted,
+        route,
+    ))
+    .await
+}
+
+#[cold]
+async fn run_attempts_retry(
+    session: &crate::core::session::Session,
+    mut attempt: super::DraftBox,
+    retry_policy: &Retry,
+    deadline: &Deadline,
+    exhausted: &mut bool,
+    mut route: Route<'_>,
+) -> (Result<Response>, u32) {
     let replay = attempt.body.try_clone();
     let mut rewind = Rewind::wrap(&mut attempt.body);
     let base_headers = attempt.headers.clone();
@@ -323,7 +403,7 @@ struct HedgeContext<'a> {
 async fn run_hedged(
     ctx: &HedgeContext<'_>,
     route: &mut Route<'_>,
-    mut this: Box<Draft>,
+    mut this: super::DraftBox,
 ) -> HedgeOutcome {
     if let Err(err) = route.hook(&mut this) {
         return HedgeOutcome::Primary {

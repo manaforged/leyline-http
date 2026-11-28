@@ -1,0 +1,497 @@
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Instant;
+
+use bytes::{Buf, BufMut};
+use tokio::sync::OwnedSemaphorePermit;
+
+use super::FastPoll;
+use crate::core::Protocol;
+use crate::core::request::DraftBox;
+use crate::core::response::Response;
+use crate::core::session::Session;
+use crate::error::{BodyLimit, Result};
+use crate::pool::H1Slot;
+use crate::pool::h1::parse::{
+    Buffered, READ_SLAB_MIN_SPARE, READ_SLAB_SIZE, buffered_body, final_head, has_excess,
+    headers_too_large, read_h1_body,
+};
+use crate::pool::h1::{
+    FRESH_PROBE_SKIP, H1Error, H1Head, closed, compute_reusable, conn_is_live,
+    encode_bare_h1_request, h1_key,
+};
+use crate::pool::types::{Counter, H1Entry};
+use crate::trace;
+use crate::util::request_target;
+use crate::wire::h1::{BodyFraming, HeaderEnd, MAX_H1_HEADER_BYTES, malformed, scan_header_end};
+use crate::wire::{
+    Fields, ResponseState, ResponseTiming, Scheme, TlsInfo, TransportBody, TransportResponse,
+};
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Writing,
+    Flushing,
+    Reading,
+}
+
+pub(in crate::core::session) struct FastH1<'a> {
+    session: &'a Session,
+    attempt: Option<DraftBox>,
+    permit: Option<OwnedSemaphorePermit>,
+    slot: Option<H1Slot>,
+    tls: Option<TlsInfo>,
+    entry: Option<Arc<H1Entry>>,
+    started: Instant,
+    written: usize,
+    head_bytes: usize,
+    response_state: ResponseState,
+    phase: Phase,
+    client_asked_close: bool,
+    protocol: Protocol,
+    scheme: Scheme,
+}
+
+impl<'a> FastH1<'a> {
+    pub(in crate::core::session) fn poll_step(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> FastPoll<'a> {
+        let this = self.get_mut();
+        loop {
+            match this.phase {
+                Phase::Writing => {
+                    let slot = this
+                        .slot
+                        .as_mut()
+                        .expect("invariant: FastH1 polled after completion");
+                    let written = this.written;
+                    match Pin::new(slot.io.as_mut()).poll_write(cx, &slot.buf[written..]) {
+                        Poll::Pending => return FastPoll::Pending,
+                        Poll::Ready(Ok(0)) => {
+                            return this.fail_io(std::io::Error::from(
+                                std::io::ErrorKind::WriteZero,
+                            ));
+                        }
+                        Poll::Ready(Ok(n)) => {
+                            this.written += n;
+                            if this.written >= slot.buf.len() {
+                                this.phase = Phase::Flushing;
+                            }
+                        }
+                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                    }
+                }
+                Phase::Flushing => {
+                    let slot = this
+                        .slot
+                        .as_mut()
+                        .expect("invariant: FastH1 polled after completion");
+                    match Pin::new(slot.io.as_mut()).poll_flush(cx) {
+                        Poll::Pending => return FastPoll::Pending,
+                        Poll::Ready(Ok(())) => {
+                            slot.buf.clear();
+                            this.phase = Phase::Reading;
+                        }
+                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                    }
+                }
+                Phase::Reading => {
+                    let slot = this
+                        .slot
+                        .as_mut()
+                        .expect("invariant: FastH1 polled after completion");
+                    match scan_header_end(&slot.buf) {
+                        HeaderEnd::Found(header_end) => {
+                            let body_start = header_end + 4;
+                            this.head_bytes += body_start;
+                            if this.head_bytes > MAX_H1_HEADER_BYTES {
+                                return this.fail_h1(headers_too_large());
+                            }
+                            let method = &this
+                                .attempt
+                                .as_ref()
+                                .expect("invariant: FastH1 has attempt")
+                                .method;
+                            match final_head(&slot.buf[..header_end], method, &mut this.response_state) {
+                                Ok(Some((status, minor, framing, seen))) => {
+                                    let headers =
+                                        Fields::raw(slot.buf.split_to(header_end).freeze(), seen);
+                                    slot.buf.advance(4);
+                                    let initial_body = std::mem::take(&mut slot.buf);
+                                    let head = H1Head {
+                                        status,
+                                        headers,
+                                        minor,
+                                        framing,
+                                        initial_body,
+                                    };
+                                    return this.finish_head(head);
+                                }
+                                Ok(None) => {
+                                    slot.buf.advance(body_start);
+                                    continue;
+                                }
+                                Err(err) => return this.fail_h1(H1Error::Request(err)),
+                            }
+                        }
+                        HeaderEnd::BareLf => {
+                            return this.fail_h1(H1Error::Request(malformed(
+                                "HTTP/1.1 head has a bare LF line ending",
+                            )));
+                        }
+                        HeaderEnd::Incomplete => {}
+                    }
+                    if slot.buf.len() > MAX_H1_HEADER_BYTES {
+                        return this.fail_h1(headers_too_large());
+                    }
+                    if slot.buf.capacity() - slot.buf.len() < READ_SLAB_MIN_SPARE {
+                        slot.buf.reserve(READ_SLAB_SIZE);
+                    }
+                    let mut limited = (&mut slot.buf).limit(READ_SLAB_MIN_SPARE);
+                    match tokio_util::io::poll_read_buf(Pin::new(slot.io.as_mut()), cx, &mut limited)
+                    {
+                        Poll::Pending => return FastPoll::Pending,
+                        Poll::Ready(Ok(0)) => {
+                            return this.fail_h1(closed("before HTTP/1.1 headers"));
+                        }
+                        Poll::Ready(Ok(_)) => {}
+                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_head(&mut self, mut head: H1Head) -> FastPoll<'a> {
+        let attempt = self
+            .attempt
+            .take()
+            .expect("invariant: FastH1 polled after completion");
+        let mut slot = self
+            .slot
+            .take()
+            .expect("invariant: FastH1 polled after completion");
+        let tls = self
+            .tls
+            .take()
+            .expect("invariant: FastH1 polled after completion");
+        let entry = self.entry.take();
+        let permit = self.permit.take();
+
+        let url = attempt
+            .url
+            .as_ref()
+            .expect("invariant: send stores the prepared URL before the attempt");
+        let host = url.host_str().unwrap_or("");
+        trace::head(host, head.status, http::Version::HTTP_11, &head.headers);
+
+        let reusable = compute_reusable(self.client_asked_close, head.headers.seen(), head.minor)
+            && !matches!(head.framing, BodyFraming::ToClose);
+        let body_limit = BodyLimit::session(attempt.carry.body_rules.max_body_size);
+        let excess = has_excess(head.framing, head.initial_body.len());
+
+        let Some(body) = buffered_body(&mut head, body_limit) else {
+            return FastPoll::Fallback(Box::pin(self.session.finish_fast_h1_body(
+                attempt,
+                slot,
+                head,
+                tls,
+                entry,
+                permit,
+                reusable,
+                self.started,
+                self.protocol,
+                self.scheme,
+            )));
+        };
+
+        let now = Instant::now();
+        if reusable && !excess {
+            slot.buf = head.initial_body;
+            if let Some(entry) = entry.as_ref().filter(|e| !e.is_detached()) {
+                self.session
+                    .inner
+                    .pool
+                    .return_h1_entry(entry, slot, tls.clone(), now);
+            } else if let Ok((h, port)) = crate::wire::host_port(url) {
+                let key = h1_key(
+                    &self.session.inner.pool,
+                    self.scheme,
+                    h,
+                    port,
+                    None,
+                    self.protocol == Protocol::Http1,
+                );
+                self.session
+                    .inner
+                    .pool
+                    .return_h1_direct(None, &key, slot, tls.clone());
+            }
+        }
+        drop(permit);
+
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::Span::current().record("pool.hit", true);
+        }
+
+        let status = match crate::wire::status(head.status) {
+            Ok(s) => s,
+            Err(e) => return FastPoll::Ready(Err(e)),
+        };
+        let elapsed = now.saturating_duration_since(self.started);
+        let mut leg = TransportResponse::new(
+            http::Version::HTTP_11,
+            status,
+            head.headers,
+            http::HeaderMap::new(),
+            TransportBody::Buffered(body),
+        );
+        leg.tls = Some(tls);
+        leg.timing = ResponseTiming::measured(
+            None,
+            ResponseTiming::span(elapsed),
+            ResponseTiming::span(elapsed),
+        );
+        self.session
+            .finish_fast_response(attempt, leg, self.protocol)
+    }
+
+    #[cold]
+    fn fail_io(&mut self, err: std::io::Error) -> FastPoll<'a> {
+        self.fail_h1(H1Error::from(err))
+    }
+
+    #[cold]
+    fn fail_h1(&mut self, err: H1Error) -> FastPoll<'a> {
+        self.slot = None;
+        self.tls = None;
+        self.entry = None;
+        self.permit = None;
+        let mut attempt = self
+            .attempt
+            .take()
+            .expect("invariant: FastH1 polled after completion");
+        let is_conn = matches!(err, H1Error::Connection(_));
+        let error = err.into_error();
+        if is_conn {
+            if let Some(url) = attempt.url.as_ref()
+                && let Ok((host, port)) = crate::wire::host_port(url)
+            {
+                let key = h1_key(
+                    &self.session.inner.pool,
+                    self.scheme,
+                    host,
+                    port,
+                    None,
+                    self.protocol == Protocol::Http1,
+                );
+                self.session
+                    .inner
+                    .pool
+                    .stale_hit(&key, http::Version::HTTP_11, &error);
+            }
+            self.session.inner.pool.note(Counter::EvictionsDead);
+            if !attempt.carry.retrying {
+                attempt.carry.retrying = true;
+                return FastPoll::Fallback(self.session.execute_fallback(
+                    attempt,
+                    self.protocol,
+                    None,
+                ));
+            }
+        }
+        FastPoll::Ready(Err(error))
+    }
+}
+
+impl Session {
+    pub(in crate::core::session) fn try_fast_h1(
+        &self,
+        attempt: DraftBox,
+        protocol: Protocol,
+    ) -> std::result::Result<FastH1<'_>, DraftBox> {
+        if !matches!(protocol, Protocol::Http1 | Protocol::Auto) || !self.can_use_fast_path(&attempt)
+        {
+            return Err(attempt);
+        }
+        let Some(url) = attempt.url.as_ref() else {
+            return Err(attempt);
+        };
+        if self.check_https_only(url).is_err() {
+            return Err(attempt);
+        }
+        let Some(scheme) = Scheme::of(url) else {
+            return Err(attempt);
+        };
+        if scheme == Scheme::Http && self.hsts_upgrade(url).scheme() != "http" {
+            return Err(attempt);
+        }
+        if !matches!(self.proxy_for(url, None), Ok(None)) {
+            return Err(attempt);
+        }
+        let Ok((host, port)) = crate::wire::host_port(url) else {
+            return Err(attempt);
+        };
+        let key = h1_key(
+            &self.inner.pool,
+            scheme,
+            host,
+            port,
+            None,
+            protocol == Protocol::Http1,
+        );
+        let now = Instant::now();
+        self.inner.pool.evict_idle(now);
+        let Some((permit, mut slot, tls, idle, entry)) =
+            self.inner.pool.checkout_h1_with_permit(&key, now)
+        else {
+            return Err(attempt);
+        };
+        let fresh_ok = !attempt.carry.retrying && idle < FRESH_PROBE_SKIP;
+        if !(fresh_ok || conn_is_live(slot.io.as_mut(), attempt.carry.retrying)) {
+            self.inner.pool.note(Counter::StaleProbed);
+            drop(slot);
+            drop(permit);
+            return Err(attempt);
+        }
+        let headers = self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+        let Ok(Some(client_asked_close)) =
+            encode_bare_h1_request(&mut slot.buf, &attempt.method, url, &headers)
+        else {
+            slot.buf.clear();
+            self.inner
+                .pool
+                .return_h1_direct(Some(&entry), &key, slot, tls);
+            drop(permit);
+            return Err(attempt);
+        };
+        self.inner
+            .pool
+            .note_checkout(crate::pool::types::Proto::H1, true);
+        trace::connect(host, port, true, tls.remote_addr);
+        trace::sent(
+            host,
+            attempt.method.as_str(),
+            request_target(url),
+            http::Version::HTTP_11,
+        );
+        Ok(FastH1 {
+            session: self,
+            attempt: Some(attempt),
+            permit: Some(permit),
+            slot: Some(slot),
+            tls: Some(tls),
+            entry: Some(entry),
+            started: now,
+            written: 0,
+            head_bytes: 0,
+            response_state: ResponseState::default(),
+            phase: Phase::Writing,
+            client_asked_close,
+            protocol,
+            scheme,
+        })
+    }
+
+    #[cold]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "cold body continuation transfers owned FastH1 state off the inline future"
+    )]
+    async fn finish_fast_h1_body(
+        &self,
+        mut attempt: DraftBox,
+        mut slot: H1Slot,
+        mut head: H1Head,
+        tls: TlsInfo,
+        entry: Option<Arc<H1Entry>>,
+        permit: Option<OwnedSemaphorePermit>,
+        reusable: bool,
+        started: Instant,
+        protocol: Protocol,
+        scheme: Scheme,
+    ) -> Result<Response> {
+        let body_limit = BodyLimit::session(attempt.carry.body_rules.max_body_size);
+        let Buffered {
+            body,
+            trailers,
+            excess,
+        } = match read_h1_body(slot.io.as_mut(), &mut head, body_limit).await {
+            Ok(buffered) => buffered,
+            Err(err) => {
+                drop(slot);
+                drop(permit);
+                let is_conn = matches!(err, H1Error::Connection(_));
+                let error = err.into_error();
+                if is_conn {
+                    if let Some(url) = attempt.url.as_ref()
+                        && let Ok((h, port)) = crate::wire::host_port(url)
+                    {
+                        let key = h1_key(
+                            &self.inner.pool,
+                            scheme,
+                            h,
+                            port,
+                            None,
+                            protocol == Protocol::Http1,
+                        );
+                        self.inner.pool.stale_hit(&key, http::Version::HTTP_11, &error);
+                    }
+                    self.inner.pool.note(Counter::EvictionsDead);
+                    if !attempt.carry.retrying {
+                        attempt.carry.retrying = true;
+                        return self.execute_fallback(attempt, protocol, None).await;
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let url = attempt
+            .url
+            .as_ref()
+            .expect("invariant: send stores the prepared URL before the attempt");
+        if reusable
+            && !excess
+            && let Ok((h, port)) = crate::wire::host_port(url)
+        {
+            let key = h1_key(
+                &self.inner.pool,
+                scheme,
+                h,
+                port,
+                None,
+                protocol == Protocol::Http1,
+            );
+            slot.buf = head.initial_body;
+            self.inner
+                .pool
+                .return_h1_direct(entry.as_ref(), &key, slot, tls.clone());
+        }
+        drop(permit);
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::Span::current().record("pool.hit", true);
+        }
+        let status = crate::wire::status(head.status)?;
+        let elapsed = Instant::now().saturating_duration_since(started);
+        let mut leg = TransportResponse::new(
+            http::Version::HTTP_11,
+            status,
+            head.headers,
+            trailers,
+            TransportBody::Buffered(body),
+        );
+        leg.tls = Some(tls);
+        leg.timing = ResponseTiming::measured(
+            None,
+            ResponseTiming::span(elapsed),
+            ResponseTiming::span(elapsed),
+        );
+        match self.finish_fast_response(attempt, leg, protocol) {
+            FastPoll::Ready(res) => res,
+            FastPoll::Fallback(fut) => fut.await,
+            FastPoll::Pending => unreachable!("finish_fast_response never returns Pending"),
+        }
+    }
+}

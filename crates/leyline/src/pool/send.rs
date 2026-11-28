@@ -41,7 +41,7 @@ const STANDARD_METHODS: [&str; 9] = [
     "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "TRACE", "CONNECT",
 ];
 
-fn method_header(method: &Method) -> HeaderStr {
+pub(crate) fn method_header(method: &Method) -> HeaderStr {
     let method = method.as_str();
     STANDARD_METHODS
         .iter()
@@ -342,7 +342,8 @@ async fn send_on(
     ))))
 }
 
-pub(super) fn answered(
+#[inline]
+pub(crate) fn answered(
     mut resp: TransportResponse,
     host: &str,
     tls: TlsInfo,
@@ -362,7 +363,7 @@ pub(super) fn answered(
     resp
 }
 
-fn h2_failure(e: &H2Error) -> Failure {
+pub(crate) fn h2_failure(e: &H2Error) -> Failure {
     if matches!(e, H2Error::NotSent) {
         Failure::Unsent
     } else if e.refused() {

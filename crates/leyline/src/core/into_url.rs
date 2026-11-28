@@ -49,13 +49,21 @@ fn parse_with_base(raw: &str, base: Option<&Url>) -> Result<Url> {
 }
 
 fn shared_with_base(raw: &str, base: Option<&Url>) -> Result<Arc<Url>> {
+    if let Some(url) = LAST.with_borrow(|slots| {
+        slots[0]
+            .as_ref()
+            .filter(|u| u.as_str() == raw)
+            .map(Arc::clone)
+    }) {
+        return Ok(url);
+    }
     if let Some(url) = LAST.with_borrow_mut(|slots| {
         let pos = slots
             .iter()
-            .position(|slot| slot.as_ref().is_some_and(|u| u.as_str() == raw))?;
-        if pos > 0 {
-            slots[..=pos].rotate_right(1);
-        }
+            .skip(1)
+            .position(|slot| slot.as_ref().is_some_and(|u| u.as_str() == raw))?
+            + 1;
+        slots[..=pos].rotate_right(1);
         slots[0].clone()
     }) {
         return Ok(url);

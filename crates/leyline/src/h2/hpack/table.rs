@@ -100,6 +100,7 @@ pub struct DynamicTable {
     size: usize,
     max_size: usize,
     inserted: u64,
+    mutations: u64,
 }
 
 impl DynamicTable {
@@ -109,6 +110,7 @@ impl DynamicTable {
             size: 0,
             max_size: DEFAULT_HEADER_TABLE_SIZE as usize,
             inserted: 0,
+            mutations: 0,
         }
     }
 
@@ -124,6 +126,7 @@ impl DynamicTable {
     pub fn insert_typed(&mut self, name: Bytes, value: Bytes, typed: Typed) {
         let entry_size = name.len() + value.len() + ENTRY_OVERHEAD;
         self.inserted += 1;
+        self.mutations = self.mutations.wrapping_add(1);
 
         if entry_size > self.max_size {
             self.entries.clear();
@@ -152,6 +155,10 @@ impl DynamicTable {
         self.max_size
     }
 
+    pub fn mutations(&self) -> u64 {
+        self.mutations
+    }
+
     pub fn position(&self, insertion: u64) -> Option<usize> {
         let age = usize::try_from(self.inserted.checked_sub(insertion)?.checked_sub(1)?).ok()?;
         (age < self.entries.len()).then_some(age)
@@ -161,6 +168,7 @@ impl DynamicTable {
         while self.size > self.max_size {
             if let Some(old) = self.entries.pop_back() {
                 self.size -= old.name.len() + old.value.len() + ENTRY_OVERHEAD;
+                self.mutations = self.mutations.wrapping_add(1);
             } else {
                 break;
             }

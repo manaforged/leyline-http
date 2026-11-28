@@ -1,4 +1,4 @@
-use super::Draft;
+use super::{Draft, DraftBox};
 use crate::core::config::Origin;
 use crate::core::proxy_pool::{Leased, ProxyPool};
 use crate::core::response::Response;
@@ -43,13 +43,18 @@ impl<'a> Route<'a> {
         Ok(())
     }
 
-    pub(super) async fn send(&mut self, mut this: Box<Draft>) -> Result<Response> {
-        self.hook(&mut this)?;
-        self.send_hooked(this).await
+    pub(super) fn send<'b>(
+        &'b mut self,
+        mut this: DraftBox,
+    ) -> impl std::future::Future<Output = Result<Response>> + Send + 'b {
+        match self.hook(&mut this) {
+            Ok(()) => futures_util::future::Either::Left(self.send_hooked(this)),
+            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(err))),
+        }
     }
 
-    pub(super) async fn send_hooked(&mut self, mut this: Box<Draft>) -> Result<Response> {
-        let leased = self.acquire(&mut this)?;
+    pub(super) async fn send_hooked(&mut self, mut this: DraftBox) -> Result<Response> {
+        let leased = self.acquire(&mut this)?.map(Box::new);
         let used = self.used_proxy(&mut this)?;
         crate::trace::note_proxy(used.as_deref());
         let session = leased.as_ref().map_or(self.session, |l| &l.session);

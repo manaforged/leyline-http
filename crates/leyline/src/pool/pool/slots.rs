@@ -104,6 +104,7 @@ impl Pool {
             {
                 entries.mux.remove(key);
                 self.conns.shards.removed(1);
+                self.conns.bump_gen();
                 self.conns.counters.add(counter, 1);
             }
         }
@@ -132,6 +133,7 @@ impl Pool {
         let removed_h1 = entries.h1.remove(&key);
         if let Some(old) = &removed_h1 {
             old.detach();
+            self.conns.bump_gen();
         }
         let replaces = removed_h1.is_some() || entries.mux.contains_key(&key);
         let evicted = if replaces {
@@ -173,8 +175,41 @@ impl Pool {
         Duration,
         Arc<H1Entry>,
     )> {
-        let entries = read(&self.conns.shards.of(key).entries);
-        let entry = entries.h1.get(key)?;
+        struct CachedH1 {
+            pool_id: u64,
+            epoch: u64,
+            key: PoolKey,
+            entry: std::sync::Weak<H1Entry>,
+        }
+        thread_local! {
+            static LAST_H1: std::cell::RefCell<[Option<CachedH1>; 8]> =
+                const { std::cell::RefCell::new([const { None }; 8]) };
+        }
+        let pool_id = self.pool_id();
+        let epoch = self.pool_gen();
+        let idx = (pool_id as usize) & 7;
+        let entry = if let Some(cached) = LAST_H1.with_borrow(|slots| {
+            slots[idx]
+                .as_ref()
+                .filter(|c| c.pool_id == pool_id && c.epoch == epoch && c.key == *key)
+                .and_then(|c| c.entry.upgrade())
+                .filter(|e| !e.is_detached())
+        }) {
+            cached
+        } else {
+            let entries = read(&self.conns.shards.of(key).entries);
+            let entry = Arc::clone(entries.h1.get(key)?);
+            drop(entries);
+            LAST_H1.with_borrow_mut(|slots| {
+                slots[idx] = Some(CachedH1 {
+                    pool_id,
+                    epoch,
+                    key: key.clone(),
+                    entry: Arc::downgrade(&entry),
+                });
+            });
+            entry
+        };
         let permit = Arc::clone(&entry.permits).try_acquire_owned().ok()?;
         let hit = entry.idle.pop_with(|slot, returned_at| {
             if let Some(counter) = h1_stale_for(
@@ -195,13 +230,12 @@ impl Pool {
             return None;
         };
         entry.last_use.touch(now);
-        self.conns.counters.checkout(Proto::H1, true);
         Some((
             permit,
             slot,
             tls,
             now.saturating_duration_since(returned_at),
-            Arc::clone(entry),
+            entry,
         ))
     }
 
@@ -245,6 +279,26 @@ impl Pool {
         self.park_h1(key, slot, tls)
     }
 
+    pub(crate) fn return_h1_entry(
+        &self,
+        entry: &H1Entry,
+        slot: H1Slot,
+        tls: TlsInfo,
+        now: Instant,
+    ) -> bool {
+        if !self.config.keepalive || self.past_lifetime(slot.opened_at, now) {
+            return false;
+        }
+        entry.idle.push((slot, tls, now));
+        if entry.is_detached() {
+            entry.idle.retain(|_, _| false);
+            return false;
+        }
+        entry.last_use.touch(now);
+        self.watch_idle();
+        true
+    }
+
     pub(crate) fn return_h1_direct(
         &self,
         entry: Option<&Arc<H1Entry>>,
@@ -262,10 +316,7 @@ impl Pool {
         if let Some(entry) = entry
             && !entry.is_detached()
         {
-            entry.idle.push((slot, tls, now));
-            entry.last_use.touch(now);
-            self.watch_idle();
-            return true;
+            return self.return_h1_entry(entry, slot, tls, now);
         }
         let parked = self.park_h1_locked(key, slot, tls, now);
         self.watch_idle();
@@ -341,6 +392,7 @@ impl Pool {
             let removed = entries.evict_lru(excess);
             if !removed.is_empty() {
                 shards.removed(removed.len());
+                self.conns.bump_gen();
                 self.conns
                     .counters
                     .add(Counter::EvictionsLru, removed.len() as u64);
@@ -359,6 +411,7 @@ impl Pool {
         let evicted = entries.evict_lru(shards.over_limit_with_one_more());
         if !evicted.is_empty() {
             shards.removed(evicted.len());
+            self.conns.bump_gen();
             self.conns
                 .counters
                 .add(Counter::EvictionsLru, evicted.len() as u64);

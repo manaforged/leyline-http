@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+
+pub(crate) mod slab;
+pub(crate) use slab::{SlabBox, SlabItem, SlabPool};
 /// Returns the URL with its credentials and query masked as `***` and its fragment removed.
 pub fn redact(raw: &str) -> String {
     let Ok(parsed) = url::Url::parse(raw) else {

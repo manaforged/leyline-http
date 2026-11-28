@@ -328,12 +328,21 @@ impl Drop for StreamActor {
 
 type BodyChunkIn = crate::util::upload::BodyChunk<u32>;
 
+struct CachedResponse {
+    fragment: Bytes,
+    mutations: u64,
+    status: http::StatusCode,
+    fields: Arc<crate::wire::SharedFields>,
+    length: Option<u64>,
+}
+
 struct Driver<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> {
     io: T,
     reader: FrameReader,
     writer: FrameWriter,
     encoder: hpack::Encoder,
     decoder: hpack::Decoder,
+    cached_response: Option<CachedResponse>,
     peer_settings: PeerSettings,
     peer_greeted: bool,
     local_settings_acked: bool,

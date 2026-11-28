@@ -6,15 +6,40 @@ use crate::core::FetchSite;
 use crate::profile::RequestKind;
 use crate::wire::{HeaderBlock, HeaderPair, RequestHeaders};
 
-/// Per-session cache for bare GET/HEAD headers; resets when the session is cloned.
+/// Per-session cache for bare and primary browser-profile headers; resets when the session is cloned.
 #[derive(Default)]
-pub(crate) struct BareHeaderCache(OnceLock<Arc<HeaderBlock>>);
+pub(crate) struct BareHeaderCache {
+    bare: OnceLock<Arc<HeaderBlock>>,
+    keyed: OnceLock<(CachedKey, Arc<HeaderBlock>)>,
+}
 
 impl BareHeaderCache {
     pub(crate) fn get_or_init(&self, build: impl FnOnce() -> Vec<HeaderPair>) -> RequestHeaders {
         RequestHeaders::Shared(Arc::clone(
-            self.0.get_or_init(|| Arc::new(HeaderBlock::new(build()))),
+            self.bare.get_or_init(|| Arc::new(HeaderBlock::new(build()))),
         ))
+    }
+
+    pub(crate) fn get_or_init_keyed(
+        &self,
+        key: &HeaderKey<'_>,
+        build: impl FnOnce() -> Vec<HeaderPair>,
+    ) -> RequestHeaders {
+        if let Some((cached_key, block)) = self.keyed.get() {
+            if cached_key.matches(key) {
+                return RequestHeaders::Shared(Arc::clone(block));
+            }
+            return cached(key, build);
+        }
+        let block = Arc::new(HeaderBlock::new(build()));
+        let entry = (CachedKey::new(key), Arc::clone(&block));
+        if self.keyed.set(entry).is_err()
+            && let Some((cached_key, shared)) = self.keyed.get()
+            && cached_key.matches(key)
+        {
+            return RequestHeaders::Shared(Arc::clone(shared));
+        }
+        RequestHeaders::Shared(block)
     }
 }
 

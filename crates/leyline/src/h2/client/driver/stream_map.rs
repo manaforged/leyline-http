@@ -50,10 +50,10 @@ impl StreamMap {
         }
     }
 
-    fn publish(&self) {
+    fn publish_after_remove(&self, removed: bool) {
         let len = self.inner.len();
-        let prev = self.open.open.swap(len, Ordering::Relaxed);
-        if prev > 0 && len == 0 {
+        self.open.open.store(len, Ordering::Relaxed);
+        if removed && len == 0 {
             self.open.last_idle.touch(std::time::Instant::now());
         }
     }
@@ -144,7 +144,7 @@ impl StreamMap {
 
     pub(super) fn insert(&mut self, stream_id: u32, actor: StreamActor) {
         self.inner.insert(stream_id, actor);
-        self.publish();
+        self.open.open.store(self.inner.len(), Ordering::Relaxed);
     }
 
     pub(super) fn remove(&mut self, stream_id: u32) -> Option<StreamActor> {
@@ -155,8 +155,10 @@ impl StreamMap {
                 self.stalled_ids.retain(|&id| id != stream_id);
             }
         }
-        self.unpark(stream_id);
-        self.publish();
+        if !self.parked.is_empty() {
+            self.unpark(stream_id);
+        }
+        self.publish_after_remove(actor.is_some());
         actor
     }
 

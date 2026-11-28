@@ -38,27 +38,28 @@ fn enforce_odd(sid: u32) -> Result<(), H2Error> {
 }
 
 impl StreamActor {
-    fn forward_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn forward_chunk(&mut self, stream_id: u32, data: Bytes) -> Result<usize, Failure> {
         let Some(ResponseSink::StreamingEx(sink)) = self.response_tx.as_ref() else {
             return Ok(0);
         };
-        if d.data.is_empty() {
+        if data.is_empty() {
             return Ok(0);
         }
         let sent = if self.stalled.is_empty() {
-            sink.body_tx.try_send(Ok(d.data.clone()))
+            sink.body_tx.try_send(Ok(data))
         } else {
-            Err(mpsc::error::TrySendError::Full(Ok(d.data.clone())))
+            Err(mpsc::error::TrySendError::Full(Ok(data)))
         };
         match sent {
             Ok(()) => Ok(0),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.stalled.push_back(d.data.clone());
+            Err(mpsc::error::TrySendError::Full(Ok(data))) => {
+                self.stalled.push_back(data);
                 Ok(1)
             }
+            Err(mpsc::error::TrySendError::Full(Err(_))) => unreachable!("sent Ok(data)"),
             Err(mpsc::error::TrySendError::Closed(_)) => Err((
                 H2Error::Stream {
-                    stream_id: d.stream_id,
+                    stream_id,
                     code: ErrorCode::Cancel,
                 },
                 ErrorCode::Cancel,
@@ -66,21 +67,21 @@ impl StreamActor {
         }
     }
 
-    fn buffer_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn buffer_chunk(&mut self, data: Bytes) -> Result<usize, Failure> {
         self.body_limit
-            .admit(self.body.len(), d.data.len())
+            .admit(self.body.len(), data.len())
             .map_err(|limit| (H2Error::BodyLimit(limit), ErrorCode::Cancel))?;
-        self.body.push(d.data.clone());
+        self.body.push(data);
         Ok(0)
     }
 
-    fn store_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn store_chunk(&mut self, stream_id: u32, data: Bytes) -> Result<usize, Failure> {
         if !self.has_body {
             Ok(0)
         } else if matches!(self.response_tx, Some(ResponseSink::StreamingEx(_))) {
-            self.forward_chunk(d)
+            self.forward_chunk(stream_id, data)
         } else {
-            self.buffer_chunk(d)
+            self.buffer_chunk(data)
         }
     }
 
@@ -98,7 +99,7 @@ impl StreamActor {
         ))
     }
 
-    fn accept_data(&mut self, d: &DataFrame, len: i64) -> Intake {
+    fn accept_data(&mut self, d: DataFrame, len: i64) -> Intake {
         if self.response.data().is_err() {
             self.recv_window -= len;
             return Intake::Taken {
@@ -120,8 +121,9 @@ impl StreamActor {
             return Intake::Illegal(map_state_err(d.stream_id, e));
         }
         self.recv_len = self.recv_len.saturating_add(d.data.len() as u64);
-        let stored = self.store_chunk(d);
-        let overrun = self.charge_stream_window(d.stream_id, len);
+        let stream_id = d.stream_id;
+        let stored = self.store_chunk(stream_id, d.data);
+        let overrun = self.charge_stream_window(stream_id, len);
         match stored {
             Ok(queued) => Intake::Taken {
                 queued,
@@ -181,9 +183,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 
     pub(super) fn on_data(&mut self, d: DataFrame) -> Result<(), H2Error> {
         let stream_id = d.stream_id;
+        let end_stream = d.end_stream;
         let len = d.wire_len as i64;
         self.charge_conn_window(len)?;
-        match self.receive_data(&d, len) {
+        match self.receive_data(d, len) {
             Intake::NoStream => {
                 self.maybe_top_up_conn_window();
                 Ok(())
@@ -199,7 +202,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         self.maybe_top_up_conn_window();
                         Ok(())
                     }
-                    None => self.settle_data(stream_id, d.end_stream),
+                    None => self.settle_data(stream_id, end_stream),
                 }
             }
         }
@@ -219,7 +222,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         Ok(())
     }
 
-    fn receive_data(&mut self, d: &DataFrame, len: i64) -> Intake {
+    fn receive_data(&mut self, d: DataFrame, len: i64) -> Intake {
         match self.streams.get_mut(d.stream_id) {
             Some(actor) if !actor.state.is_reset_local() => actor.accept_data(d, len),
             Some(_) => Intake::NoStream,

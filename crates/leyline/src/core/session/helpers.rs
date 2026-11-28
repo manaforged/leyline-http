@@ -145,6 +145,13 @@ impl Session {
         self.inner.inputs.proxy_pool.as_ref()
     }
 
+    pub(crate) fn has_no_proxy_rules(&self) -> bool {
+        self.inner.inputs.proxy_config.rules().is_empty()
+            && !self.inner.inputs.proxy_config.is_custom()
+            && !self.inner.inputs.proxy_config.rejects()
+            && self.inner.inputs.proxy_pool.is_none()
+    }
+
     pub(crate) fn without_proxy_pool(&self) -> Self {
         self.changed(|inner| {
             inner.inputs.proxy_pool = None;

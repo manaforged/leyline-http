@@ -156,30 +156,36 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
 
         self.streams.insert(stream_id, actor);
+        let max_frame = self.peer_settings.max_frame_size as usize;
+        let priority = self.config.default_priority;
+        let prio_overhead = if priority.is_some() {
+            crate::h2::frame::PRIORITY_LEN
+        } else {
+            0
+        };
+        let encode_headers =
+            |writer: &mut FrameWriter, fragment: &[u8]| -> Option<Vec<u8>> {
+                if fragment.len() + prio_overhead <= max_frame {
+                    HeadersFrame {
+                        stream_id,
+                        end_stream,
+                        end_headers: true,
+                        priority,
+                        fragment,
+                    }
+                    .encode(writer.out());
+                    None
+                } else {
+                    Some(fragment.to_vec())
+                }
+            };
         if cached_hit {
             let (method, url) = head.url_target().expect("checked cached_hit above");
-            let max_frame = self.peer_settings.max_frame_size as usize;
-            let priority = self.config.default_priority;
-            let prio_overhead = if priority.is_some() {
-                crate::h2::frame::PRIORITY_LEN
-            } else {
-                0
-            };
             let fragment = self
                 .encoder
                 .try_cached_request(method, url, &head.headers, limit)
                 .expect("checked cached_hit above");
-            if fragment.len() + prio_overhead <= max_frame {
-                HeadersFrame {
-                    stream_id,
-                    end_stream,
-                    end_headers: true,
-                    priority,
-                    fragment,
-                }
-                .encode(self.writer.out());
-            } else {
-                let owned = fragment.to_vec();
+            if let Some(owned) = encode_headers(&mut self.writer, fragment) {
                 self.write_encoded_headers(stream_id, end_stream, &owned);
             }
         } else {
@@ -190,24 +196,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 pseudo,
                 &head.headers,
             );
-            let max_frame = self.peer_settings.max_frame_size as usize;
-            let priority = self.config.default_priority;
-            let prio_overhead = if priority.is_some() {
-                crate::h2::frame::PRIORITY_LEN
-            } else {
-                0
-            };
-            if fragment.len() + prio_overhead <= max_frame {
-                HeadersFrame {
-                    stream_id,
-                    end_stream,
-                    end_headers: true,
-                    priority,
-                    fragment,
-                }
-                .encode(self.writer.out());
-            } else {
-                let owned = fragment.to_vec();
+            if let Some(owned) = encode_headers(&mut self.writer, fragment) {
                 self.write_encoded_headers(stream_id, end_stream, &owned);
             }
             if self.encoder.dynamic_inserted() == before

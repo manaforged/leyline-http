@@ -16,6 +16,7 @@ pub(crate) mod types;
 
 pub(crate) use config::{Io, PoolConfig};
 pub use connect::checkout_handle;
+pub(crate) use connect::try_checkout_warm_h2;
 #[cfg(feature = "http3")]
 pub(crate) use connect::{H3Target, checkout_h3_handle};
 pub(crate) use h1::send_http1;
@@ -35,7 +36,7 @@ pub(crate) use route::{Route, send};
 pub(crate) use send::open_extended_connect;
 #[cfg(feature = "http3")]
 pub(crate) use send::send_h3;
-pub(crate) use send::send_request as send_h2;
+pub(crate) use send::{Attempt, answered, h2_failure, method_header, send_request as send_h2};
 pub use types::{ConnectionStats, H1Slot};
 
 #[cfg(test)]

@@ -23,10 +23,22 @@ impl StreamActor {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
-    pub(super) async fn on_headers(&mut self, h: HeadersFrame) -> Result<(), H2Error> {
-        let full_fragment = self
-            .reassemble_fragment(h.stream_id, h.end_headers, &h.fragment)
-            .await?;
+    pub(super) async fn on_headers(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
+        let full_fragment = if h.end_headers {
+            let max_header_block = self.decoder.max_header_list_size();
+            if h.fragment.len() > max_header_block {
+                return Err(H2Error::Connection {
+                    code: ErrorCode::CompressionError,
+                    reason: format!(
+                        "header block exceeds the header list limit ({max_header_block})"
+                    ),
+                });
+            }
+            std::mem::take(&mut h.fragment)
+        } else {
+            self.reassemble_fragment(h.stream_id, false, &h.fragment)
+                .await?
+        };
 
         let Some(response) = self
             .streams
@@ -39,16 +51,38 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .decode_block(&full_fragment, |_, _, _| {})
                 .map_err(H2Error::Hpack);
         };
+        if response == crate::wire::ResponseState::Initial(0)
+            && let Some(cached) = &self.cached_response
+            && cached.mutations == self.decoder.dynamic_mutations()
+            && cached.fragment.as_ref() == full_fragment.as_ref()
+        {
+            let status = cached.status;
+            let fields = crate::wire::Fields::shared(Arc::clone(&cached.fields));
+            let length = cached.length;
+            if let Some(actor) = self.streams.get_mut(h.stream_id) {
+                actor.response = crate::wire::ResponseState::Final;
+            }
+            return self.respond(&h, Some((status, fields, length)));
+        }
+        let before_mutations = self.decoder.dynamic_mutations();
         let mut block = BlockReader::new(response);
         self.decoder
             .decode_block(&full_fragment, |name, value, typed| {
                 block.field_hpack(name, value, typed);
             })
             .map_err(H2Error::Hpack)?;
-        self.on_block(&h, block)
+        let cacheable = response == crate::wire::ResponseState::Initial(0)
+            && full_fragment.len() <= 512
+            && self.decoder.dynamic_mutations() == before_mutations;
+        self.on_block(&h, block, cacheable.then_some(full_fragment))
     }
 
-    fn on_block(&mut self, h: &HeadersFrame, block: BlockReader) -> Result<(), H2Error> {
+    fn on_block(
+        &mut self,
+        h: &HeadersFrame,
+        block: BlockReader,
+        cache_fragment: Option<Bytes>,
+    ) -> Result<(), H2Error> {
         let Some(actor) = self.streams.get_mut(h.stream_id) else {
             return Ok(());
         };
@@ -58,7 +92,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 status,
                 headers,
                 length,
-            }) => self.respond(h, Some((status, headers, length))),
+            }) => {
+                let headers = if let Some(fragment) = cache_fragment {
+                    match headers.into_shared() {
+                        Ok(shared) => {
+                            self.cached_response = Some(CachedResponse {
+                                fragment: Bytes::copy_from_slice(&fragment),
+                                mutations: self.decoder.dynamic_mutations(),
+                                status,
+                                fields: Arc::clone(&shared),
+                                length,
+                            });
+                            crate::wire::Fields::shared(shared)
+                        }
+                        Err(headers) => headers,
+                    }
+                } else {
+                    headers
+                };
+                self.respond(h, Some((status, headers, length)))
+            }
             Ok(ResponseBlock::Trailers(trailers)) if h.end_stream => self.on_trailers(h, trailers),
             _ => self.reset_protocol(h.stream_id),
         }

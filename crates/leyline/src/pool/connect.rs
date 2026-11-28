@@ -335,27 +335,85 @@ pub(crate) fn try_checkout_warm_h2(
     pool.evict_idle(now);
     let lanes = pool.h2_lanes();
     let start = if lanes > 1 {
+        static NEXT_HOME_LANE: std::sync::atomic::AtomicU8 =
+            std::sync::atomic::AtomicU8::new(0);
         thread_local! {
-            static WARM_LANE_CURSOR: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+            static WARM_HOME_LANE: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) };
         }
-        WARM_LANE_CURSOR.with(|c| {
-            let cur = c.get() % lanes;
-            c.set(cur.wrapping_add(1));
-            cur
+        WARM_HOME_LANE.with(|c| {
+            let mut home = c.get();
+            if home == u8::MAX {
+                home = NEXT_HOME_LANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                c.set(home);
+            }
+            home % lanes
         })
     } else {
         0
     };
     key.lane = start;
-    if let Some((conn, tls)) = super::liveness::checkout_warm_h2(pool, key, now)
-        && let Some(slot) = conn.reserve()
+    struct CachedH2 {
+        pool_id: u64,
+        epoch: u64,
+        key: PoolKey,
+        conn: crate::h2::client::WeakH2Client,
+        tls: TlsInfo,
+        last_touch: Instant,
+    }
+    thread_local! {
+        static LAST_H2: std::cell::RefCell<[Option<CachedH2>; 8]> =
+            const { std::cell::RefCell::new([const { None }; 8]) };
+    }
+    let pool_id = pool.pool_id();
+    let epoch = pool.pool_gen();
+    let idx = ((pool_id as usize) ^ (start as usize)) & 7;
+    let touch_window = pool
+        .config()
+        .h2_ping_after_idle
+        .unwrap_or(std::time::Duration::from_secs(1))
+        .min(std::time::Duration::from_secs(1));
+    if pool.config().max_lifetime.is_none()
+        && let Some((conn, tls)) = LAST_H2.with_borrow(|slots| {
+            let c = slots[idx].as_ref()?;
+            if c.pool_id == pool_id
+                && c.epoch == epoch
+                && c.key == *key
+                && now.saturating_duration_since(c.last_touch) < touch_window
+            {
+                let conn = c.conn.upgrade()?;
+                if !conn.is_closed() && !conn.take_unanswered_timeout() {
+                    return Some((conn, c.tls.clone()));
+                }
+            }
+            None
+        })
     {
-        pool.note_checkout(Proto::H2, true);
-        return Some(
-            Opened::pooled((conn, tls))
-                .on_lane(start)
-                .with_slot(Some(slot)),
-        );
+        let slot = if lanes > 1 {
+            Some(conn.reserve()?)
+        } else {
+            None
+        };
+        return Some(Opened::pooled((conn, tls)).on_lane(start).with_slot(slot));
+    }
+    if let Some((conn, tls)) = super::liveness::checkout_warm_h2(pool, key, now) {
+        let slot = if lanes > 1 {
+            Some(conn.reserve()?)
+        } else {
+            None
+        };
+        if pool.config().max_lifetime.is_none() {
+            LAST_H2.with_borrow_mut(|slots| {
+                slots[idx] = Some(CachedH2 {
+                    pool_id,
+                    epoch,
+                    key: key.clone(),
+                    conn: conn.downgrade(),
+                    tls: tls.clone(),
+                    last_touch: now,
+                });
+            });
+        }
+        return Some(Opened::pooled((conn, tls)).on_lane(start).with_slot(slot));
     }
     None
 }
@@ -368,6 +426,7 @@ pub(crate) async fn checkout_h2(
     now: Instant,
 ) -> Result<H2Leg, Error> {
     if let Some(opened) = try_checkout_warm_h2(pool, key, now) {
+        pool.note_checkout(Proto::H2, true);
         return Ok(H2Leg::Mux(opened));
     }
     let leg = Box::pin(pick_h2_lane(pool, connector, h2_config, key, now)).await;

@@ -30,7 +30,17 @@ pub(crate) enum ResponseBody {
 
 #[doc = include_str!("../../docs/response.md")]
 pub struct Response {
-    pub(crate) parts: Box<Parts>,
+    pub(crate) parts: crate::util::SlabBox<Parts>,
+}
+
+impl crate::util::SlabItem for Parts {
+    fn slab() -> &'static std::thread::LocalKey<std::cell::RefCell<crate::util::SlabPool<Self>>> {
+        thread_local! {
+            static PARTS_SLAB: std::cell::RefCell<crate::util::SlabPool<Parts>> =
+                const { std::cell::RefCell::new(crate::util::SlabPool::new()) };
+        }
+        &PARTS_SLAB
+    }
 }
 
 pub(crate) struct Parts {
@@ -54,9 +64,10 @@ pub(crate) struct Parts {
 }
 
 impl Response {
+    #[inline]
     pub(crate) fn from_parts(parts: Parts) -> Self {
         Self {
-            parts: Box::new(parts),
+            parts: crate::util::SlabBox::new(parts),
         }
     }
 

@@ -105,7 +105,11 @@ struct ReapState {
     reaping: AtomicBool,
 }
 
+static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Conns {
+    id: u64,
+    generation: AtomicU64,
     shards: Shards,
     inflight_h2: Inflight<H2Dial>,
     #[cfg(feature = "http3")]
@@ -116,6 +120,9 @@ struct Conns {
 }
 
 impl Conns {
+    fn bump_gen(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+    }
     fn evict(
         &self,
         idle_timeout: Duration,
@@ -169,7 +176,10 @@ impl Conns {
                     }
                 }
             });
-            self.shards.removed(before - entries.len());
+            if before > entries.len() {
+                self.shards.removed(before - entries.len());
+                self.bump_gen();
+            }
             empty &= entries.h1.is_empty() && entries.mux.is_empty();
             drop(entries);
             write(&shard.h1_permits).retain(|_, slots| Arc::strong_count(&slots.permits) > 1);
@@ -196,6 +206,8 @@ impl Conns {
 impl Conns {
     fn new(max_connections: usize) -> Self {
         Self {
+            id: NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed),
+            generation: AtomicU64::new(0),
             shards: Shards::new(max_connections),
             inflight_h2: Inflight::default(),
             #[cfg(feature = "http3")]
@@ -228,6 +240,14 @@ pub struct Pool {
 const MAX_DRAIN_WAIT: Duration = Duration::from_millis(250);
 
 impl Pool {
+    pub(crate) fn pool_id(&self) -> u64 {
+        self.conns.id
+    }
+
+    pub(crate) fn pool_gen(&self) -> u64 {
+        self.conns.generation.load(Ordering::Acquire)
+    }
+
     pub(crate) fn config(&self) -> &PoolConfig {
         &self.config
     }
@@ -499,6 +519,7 @@ impl Pool {
         if holds {
             entries.mux.remove(key);
             self.conns.shards.removed(1);
+            self.conns.bump_gen();
             self.conns.counters.add(Counter::EvictionsDead, 1);
         }
     }

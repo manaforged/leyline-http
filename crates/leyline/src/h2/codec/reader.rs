@@ -16,6 +16,7 @@ pub struct FrameReader {
     max_frame_size: u32,
     buf: BytesMut,
     header: Option<FrameHeader>,
+    burst: bool,
 }
 
 impl Default for FrameReader {
@@ -30,6 +31,7 @@ impl FrameReader {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             buf: BytesMut::with_capacity(SLACK),
             header: None,
+            burst: false,
         }
     }
 
@@ -63,7 +65,11 @@ impl FrameReader {
         want: usize,
     ) -> Poll<Result<bool, H2Error>> {
         while self.buf.len() < want {
-            let slack = if want > BULK_AT { BULK_SLACK } else { SLACK };
+            let slack = if self.burst || want > BULK_AT {
+                BULK_SLACK
+            } else {
+                SLACK
+            };
             self.buf.reserve(want - self.buf.len() + slack);
             let n = ready!(tokio_util::io::poll_read_buf(
                 Pin::new(&mut io),
@@ -73,6 +79,9 @@ impl FrameReader {
             .map_err(H2Error::Io)?;
             if n == 0 {
                 return Poll::Ready(Ok(false));
+            }
+            if n >= SLACK {
+                self.burst = true;
             }
         }
         Poll::Ready(Ok(true))

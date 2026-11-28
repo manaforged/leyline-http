@@ -112,29 +112,7 @@ impl Session {
             && self.caches_headers(journey, has_cookies)
             && matches!(journey.method, Method::GET | Method::HEAD)
         {
-            return self.inner.bare_headers.get_or_init(|| {
-                let plan = self.inner.header_plan.plan(None);
-                self.attempt_headers(
-                    plan,
-                    RequestContext {
-                        origin: "",
-                        origin_downgrade: false,
-                        referer: "",
-                        initiated: false,
-                        site: SiteContext {
-                            fetch_site: FetchSite::CrossSite,
-                            initiator: None,
-                            chain: &[],
-                        },
-                    },
-                    &journey.url,
-                    &journey.method,
-                    &journey.body,
-                    None,
-                    false,
-                    None,
-                )
-            });
+            return self.bare_headers_for(&journey.url, &journey.method, &journey.body);
         }
         let plan = self.inner.header_plan.plan(preset);
         let origin = journey.origin_of(&journey.url);
@@ -194,6 +172,92 @@ impl Session {
             downgrade,
         };
         request_headers::cached(&key, build)
+    }
+
+    pub(super) fn fast_headers_for(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+    ) -> RequestHeaders {
+        if !self.impersonates() && preset.is_none() {
+            return self.bare_headers_for(url, method, body);
+        }
+        let plan = self.inner.header_plan.plan(preset);
+        let origin = Origin::ascii(url);
+        let referrer = plan.reads_referer().then(|| match &origin {
+            Cow::Borrowed(orig) if url.path().starts_with('/') => {
+                Cow::Borrowed(&url.as_str()[..=orig.len()])
+            }
+            orig => Cow::Owned(format!("{orig}/")),
+        });
+        let referer = referrer.as_deref().map_or(Cow::Borrowed(""), |r| {
+            referer_for(Some(r), url, &origin)
+        });
+        let fetch_site = FetchSite::CrossSite;
+        let key = HeaderKey {
+            session: self.inner.header_id.get(),
+            preset,
+            method: method.as_str(),
+            origin: &origin,
+            referer: &referer,
+            site: fetch_site,
+            downgrade: false,
+        };
+        self.inner.bare_headers.get_or_init_keyed(&key, || {
+            self.attempt_headers(
+                plan,
+                RequestContext {
+                    origin: &origin,
+                    origin_downgrade: false,
+                    referer: &referer,
+                    initiated: false,
+                    site: SiteContext {
+                        fetch_site,
+                        initiator: None,
+                        chain: &[],
+                    },
+                },
+                url,
+                method,
+                body,
+                None,
+                false,
+                None,
+            )
+        })
+    }
+
+    pub(super) fn bare_headers_for(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+    ) -> RequestHeaders {
+        self.inner.bare_headers.get_or_init(|| {
+            let plan = self.inner.header_plan.plan(None);
+            self.attempt_headers(
+                plan,
+                RequestContext {
+                    origin: "",
+                    origin_downgrade: false,
+                    referer: "",
+                    initiated: false,
+                    site: SiteContext {
+                        fetch_site: FetchSite::CrossSite,
+                        initiator: None,
+                        chain: &[],
+                    },
+                },
+                url,
+                method,
+                body,
+                None,
+                false,
+                None,
+            )
+        })
     }
 
     fn caches_headers(&self, journey: &Journey, has_cookies: bool) -> bool {

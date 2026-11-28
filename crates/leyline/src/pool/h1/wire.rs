@@ -132,7 +132,31 @@ async fn response_head(
         },
     }
 }
-pub(super) fn compute_reusable(
+pub(crate) fn encode_bare_h1_request(
+    buf: &mut bytes::BytesMut,
+    method: &Method,
+    url: &url::Url,
+    headers: &RequestHeaders,
+) -> Result<Option<bool>, Error> {
+    crate::wire::check_framing(headers)?;
+    let Some(lines) = headers.h1_lines() else {
+        return Ok(None);
+    };
+    let (request_target, authority) = head::target(url, H1Target::OriginForm)?;
+    head::Head {
+        method: method.as_str(),
+        target: &request_target,
+        host: (!contains_header(headers, "host")).then_some(&*authority),
+        headers,
+        lines: Some(lines),
+        length: head::Length::None,
+        keep_alive: !contains_header(headers, "connection"),
+    }
+    .encode(buf);
+    Ok(Some(header_contains_token(headers, "connection", "close")))
+}
+
+pub(crate) fn compute_reusable(
     client_asked_close: bool,
     seen: crate::wire::Seen,
     minor: u8,

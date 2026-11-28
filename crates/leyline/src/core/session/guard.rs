@@ -1,6 +1,6 @@
 use super::Session;
 use crate::core::BodyRules;
-use crate::core::request::Draft;
+use crate::core::request::DraftBox;
 use crate::core::response::Response;
 use crate::core::shutdown::{Shutdown, Wake};
 use crate::deadline::{Deadline, Timeout, Timer};
@@ -23,7 +23,7 @@ impl Session {
 
     pub(crate) fn attempt(
         &self,
-        attempt: Box<Draft>,
+        attempt: DraftBox,
     ) -> impl std::future::Future<Output = Result<Response>> + '_ {
         let timer = attempt.deadline().timer();
         let span = tracing::debug_span!(
@@ -36,15 +36,14 @@ impl Session {
             .carry
             .protocol
             .unwrap_or(self.inner.inputs.protocol_policy);
-        let direct = self.inner.cache.is_none() && self.proxy_pool().is_none();
-        let fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Response>> + Send + '_>,
-        > = if direct && effective_protocol == super::Protocol::Http2 {
-            Box::pin(self.execute_inner::<super::execute::H2DirectMode>(attempt))
-        } else if direct && effective_protocol == super::Protocol::Http1 {
-            Box::pin(self.execute_inner::<super::execute::H1DirectMode>(attempt))
-        } else {
-            Box::pin(self.execute_inner::<super::execute::FullMode>(attempt))
+        let fut = match self.try_fast_h2(attempt, effective_protocol) {
+            Ok(fast) => AttemptInner::FastH2 { fut: fast },
+            Err(attempt) => match self.try_fast_h1(attempt, effective_protocol) {
+                Ok(fast) => AttemptInner::FastH1 { fut: fast },
+                Err(attempt) => AttemptInner::Slow {
+                    fut: self.execute_fallback(attempt, effective_protocol, None),
+                },
+            },
         };
         let stop = match &timer {
             Some(Timer::Coarse(at)) => self.inner.shutdown.wait_coarse(*at),
@@ -177,21 +176,66 @@ where
 }
 
 pin_project_lite::pin_project! {
-    struct Guarded<'a, F> {
+    #[project = AttemptInnerProj]
+    enum AttemptInner<'a> {
+        FastH2 {
+            #[pin]
+            fut: super::execute::FastH2<'a>,
+        },
+        FastH1 {
+            #[pin]
+            fut: super::execute::FastH1<'a>,
+        },
+        Slow {
+            #[pin]
+            fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send + 'a>>,
+        },
+    }
+}
+
+impl AttemptInner<'_> {
+    fn poll_with_expiry(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        at: Option<tokio::time::Instant>,
+    ) -> std::task::Poll<Result<Response>> {
+        loop {
+            match self.as_mut().project() {
+                AttemptInnerProj::FastH2 { fut } => match fut.poll_step(cx) {
+                    super::execute::FastPoll::Ready(out) => return std::task::Poll::Ready(out),
+                    super::execute::FastPoll::Pending => return std::task::Poll::Pending,
+                    super::execute::FastPoll::Fallback(fallback) => {
+                        self.set(AttemptInner::Slow { fut: fallback });
+                    }
+                },
+                AttemptInnerProj::FastH1 { fut } => match fut.poll_step(cx) {
+                    super::execute::FastPoll::Ready(out) => return std::task::Poll::Ready(out),
+                    super::execute::FastPoll::Pending => return std::task::Poll::Pending,
+                    super::execute::FastPoll::Fallback(fallback) => {
+                        self.set(AttemptInner::Slow { fut: fallback });
+                    }
+                },
+                AttemptInnerProj::Slow { fut } => {
+                    return crate::deadline::expiring(at, || fut.poll(cx));
+                }
+            }
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    struct Guarded<'a> {
         shutdown: &'a std::sync::Arc<Shutdown>,
         #[pin]
         stop: crate::core::shutdown::Wait<'a>,
         #[pin]
-        fut: F,
+        fut: AttemptInner<'a>,
         timer: Option<Timer>,
         span: tracing::Span,
     }
 }
 
-impl<F> std::future::Future for Guarded<'_, F>
-where
-    F: std::future::Future<Output = Result<Response>>,
-{
+impl std::future::Future for Guarded<'_> {
     type Output = Result<Response>;
 
     fn poll(
@@ -202,13 +246,11 @@ where
         let at = this.timer.as_ref().map(Timer::deadline);
         let out = if this.stop.shutdown().is_stopped() {
             Err(Error::shut_down())
-        } else if let std::task::Poll::Ready(out) = crate::deadline::expiring(at, || {
-            if this.span.is_disabled() {
-                this.fut.poll(cx)
-            } else {
-                this.span.in_scope(|| this.fut.poll(cx))
-            }
-        }) {
+        } else if let std::task::Poll::Ready(out) = if this.span.is_disabled() {
+            this.fut.poll_with_expiry(cx, at)
+        } else {
+            this.span.in_scope(|| this.fut.poll_with_expiry(cx, at))
+        } {
             out
         } else {
             loop {

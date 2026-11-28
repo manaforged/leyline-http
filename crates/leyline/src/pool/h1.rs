@@ -96,7 +96,7 @@ pub(crate) fn closed(message: &str) -> H1Error {
     H1Error::Connection(Error::new(Kind::Io).with_source(source))
 }
 
-fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
+pub(crate) fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
     use std::task::{Context, Poll};
     use tokio::io::ReadBuf;
 
@@ -110,7 +110,7 @@ fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
     }
 }
 
-const FRESH_PROBE_SKIP: std::time::Duration = std::time::Duration::from_millis(50);
+pub(crate) const FRESH_PROBE_SKIP: std::time::Duration = std::time::Duration::from_millis(50);
 
 fn checkout_live_h1(
     pool: &Arc<Pool>,
@@ -254,7 +254,7 @@ fn proxy_target(
     (H1Target::AbsoluteForm, extra)
 }
 
-fn h1_key(
+pub(crate) fn h1_key(
     pool: &Pool,
     scheme: Scheme,
     host: &str,
@@ -290,13 +290,14 @@ pub(super) async fn send_h1<W: Copy + Send>(
         req.proxy,
         offer.is_none(),
     );
-    let resendable = !body.is_stream() && is_idempotent(req.method);
+    let resendable = req.stale_resend && !body.is_stream() && is_idempotent(req.method);
     let now = Instant::now();
     pool.evict_idle(now);
     let (permit, started, first, h1_entry) = if opened.is_none()
         && let Some((permit, mut slot, tls, idle, entry)) = pool.checkout_h1_with_permit(&key, now)
     {
         if (resendable && idle < FRESH_PROBE_SKIP) || conn_is_live(slot.io.as_mut(), !resendable) {
+            pool.note_checkout(crate::pool::types::Proto::H1, true);
             (
                 permit,
                 now,
@@ -451,12 +452,12 @@ fn resend_after_failure(
     )
 }
 
-struct H1Head {
-    status: u16,
-    headers: crate::wire::Fields,
-    minor: u8,
-    framing: BodyFraming,
-    initial_body: bytes::BytesMut,
+pub(crate) struct H1Head {
+    pub(crate) status: u16,
+    pub(crate) headers: crate::wire::Fields,
+    pub(crate) minor: u8,
+    pub(crate) framing: BodyFraming,
+    pub(crate) initial_body: bytes::BytesMut,
 }
 
 struct H1StreamPump {
@@ -494,6 +495,7 @@ use read::*;
 use streaming::*;
 use wire::*;
 
+pub(crate) use wire::{compute_reusable, encode_bare_h1_request};
 #[cfg(feature = "websocket")]
 pub(crate) use wire::upgrade_on_stream;
 

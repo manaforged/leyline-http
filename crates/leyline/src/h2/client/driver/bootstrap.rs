@@ -77,6 +77,7 @@ where
         writer,
         encoder,
         decoder,
+        cached_response: None,
         peer_settings,
         peer_greeted: false,
         local_settings_acked: false,

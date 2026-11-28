@@ -115,6 +115,65 @@ impl Session {
         }
     }
 
+    pub(super) fn record_response_headers(&self, leg: &TransportResponse, url: &Url) {
+        let seen = leg.headers.seen();
+        if seen.cookies {
+            self.store_cookies(leg.headers.map(), url);
+        }
+        if seen.hsts {
+            self.note_hsts(url, leg.headers.map());
+        }
+        #[cfg(feature = "http3")]
+        if seen.alt_svc {
+            self.note_alt_svc(url, leg.headers.map());
+        }
+        #[cfg(not(feature = "http3"))]
+        let _ = seen.alt_svc;
+    }
+
+    #[inline]
+    pub(super) fn assemble_fast_response(
+        &self,
+        leg: TransportResponse,
+        url: Arc<Url>,
+        rules: BodyRules,
+        deadline: &Deadline,
+    ) -> Result<Response> {
+        let TransportResponse {
+            status,
+            headers,
+            trailers,
+            body,
+            version,
+            tls,
+            timing: leg_timing,
+        } = leg;
+        let (body, headers) = self.finalize_sync_body(body, headers, false, &rules, deadline)?;
+        let mut timing = crate::wire::ResponseTiming::accumulator();
+        timing.add_leg(&leg_timing);
+        let mut response = Response::from_parts(crate::core::response::Parts {
+            status,
+            headers,
+            body,
+            url,
+            redirect_chain: Vec::new(),
+            version,
+            trailers,
+            request_headers: Vec::new(),
+            tls,
+            request_method: None,
+            audit_tls: None,
+            audit_cache: std::sync::OnceLock::new(),
+            compression: rules,
+            timing,
+            attempts: 1,
+            proxy: None,
+            block: None,
+        });
+        response.parts.block = self.inner.inputs.block_rules.check(&response).map(Box::new);
+        Ok(response)
+    }
+
     pub(super) fn assemble_sync_response(
         &self,
         leg: TransportResponse,

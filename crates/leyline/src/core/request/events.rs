@@ -8,7 +8,7 @@ use bytes::Bytes;
 use futures_util::Stream;
 use http::{Method, StatusCode, header};
 
-use super::{Draft, RequestBuilder};
+use super::RequestBuilder;
 use crate::core::retry::{Retry, RetryPlan};
 use crate::core::session::Session;
 use crate::error::{Error, Kind, Result};
@@ -80,7 +80,7 @@ enum State {
 
 struct Source {
     session: Session,
-    request: Box<Draft>,
+    request: super::DraftBox,
     body: Option<Body>,
     bytes: Bytes,
     parser: Parser,

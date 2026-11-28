@@ -17,6 +17,17 @@ pub struct H2Client {
     pub(super) shared: Arc<Shared>,
 }
 
+#[derive(Clone)]
+pub(crate) struct WeakH2Client {
+    shared: std::sync::Weak<Shared>,
+}
+
+impl WeakH2Client {
+    pub(crate) fn upgrade(&self) -> Option<H2Client> {
+        self.shared.upgrade().map(|shared| H2Client { shared })
+    }
+}
+
 const _: () = assert!(
     size_of::<H2Client>() == size_of::<usize>(),
     "the pool clones H2Client for every request; keep it one shared pointer"
@@ -34,6 +45,12 @@ impl H2Client {
     /// Returns whether both handles drive the same connection.
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakH2Client {
+        WeakH2Client {
+            shared: Arc::downgrade(&self.shared),
+        }
     }
 
     /// Returns the streams open or reserved on this connection.
@@ -72,6 +89,36 @@ impl H2Client {
         mode: impl Into<ResponseMode>,
     ) -> impl std::future::Future<Output = Result<TransportResponse, H2Error>> {
         self.send_reserved(head, body, mode.into(), None)
+    }
+
+    pub(crate) fn try_send_buffered(
+        &self,
+        head: Arc<Head>,
+        body: Body,
+        slot: Option<Slot>,
+    ) -> std::result::Result<oneshot::Receiver<Result<TransportResponse, H2Error>>, Body> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(body);
+        }
+        let (response_tx, response_rx) = oneshot::channel::<Result<TransportResponse, H2Error>>();
+        let cmd = DriverCommand::SendRequest {
+            head,
+            body,
+            sink: ResponseSink::Buffered(response_tx),
+            slot,
+        };
+        match self.shared.tx.try_send(cmd) {
+            Ok(()) => Ok(response_rx),
+            Err(
+                super::driver::CommandSendError::Closed(DriverCommand::SendRequest {
+                    body, ..
+                })
+                | super::driver::CommandSendError::Full(DriverCommand::SendRequest {
+                    body, ..
+                }),
+            ) => Err(body),
+            Err(_) => unreachable!("only SendRequest was sent"),
+        }
     }
 
     pub(crate) async fn send_reserved(

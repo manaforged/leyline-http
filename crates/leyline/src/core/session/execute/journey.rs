@@ -12,7 +12,7 @@ use crate::wire::Body;
 use crate::wire::ResponseTiming;
 use crate::wire::Scheme;
 
-pub(super) struct Journey {
+pub(in crate::core::session) struct Journey {
     original: Arc<Url>,
     original_origin_len: Option<usize>,
     referrer: Option<String>,

@@ -41,7 +41,7 @@ use crate::wire::ResponseMode;
 #[must_use = "builders are lazy: nothing happens until `.await` or `.send()`"]
 pub struct RequestBuilder {
     session: Session,
-    draft: Box<Draft>,
+    draft: DraftBox,
 }
 
 #[derive(Default)]
@@ -50,6 +50,18 @@ struct BuildExtras {
     builder_error: Option<Error>,
     compress: Option<Encoding>,
     download: Option<Box<download::Download>>,
+}
+
+pub(crate) type DraftBox = crate::util::SlabBox<Draft>;
+
+impl crate::util::SlabItem for Draft {
+    fn slab() -> &'static std::thread::LocalKey<std::cell::RefCell<crate::util::SlabPool<Self>>> {
+        thread_local! {
+            static DRAFT_SLAB: std::cell::RefCell<crate::util::SlabPool<Draft>> =
+                const { std::cell::RefCell::new(crate::util::SlabPool::new()) };
+        }
+        &DRAFT_SLAB
+    }
 }
 
 pub(crate) struct Draft {
@@ -170,8 +182,8 @@ impl Draft {
         self.build.get_or_insert_with(Box::default)
     }
 
-    fn again(&self, body: Body, headers: HeaderList) -> Box<Draft> {
-        Box::new(Draft {
+    fn again(&self, body: Body, headers: HeaderList) -> DraftBox {
+        DraftBox::new(Draft {
             method: self.method.clone(),
             url: self.url.clone(),
             body,
@@ -222,7 +234,7 @@ impl RequestBuilder {
     ) -> Self {
         Self {
             session: session.clone(),
-            draft: Box::new(Draft::new(session, method, url)),
+            draft: DraftBox::new(Draft::new(session, method, url)),
         }
     }
 
@@ -276,7 +288,7 @@ impl RequestBuilder {
     /// Converts this request into an `http::Request` with its absolute URL, the headers set on it and its options in the extensions, or returns the error a setter recorded; `Session::request_from` converts it back.
     pub fn build(mut self) -> crate::error::Result<http::Request<Body>> {
         self.prepare_in_place()?;
-        self.draft.into_http(self.session.default_retry())
+        self.draft.into_inner().into_http(self.session.default_retry())
     }
 
     fn infer_from_content_type(&mut self) {

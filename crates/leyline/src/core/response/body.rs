@@ -62,8 +62,8 @@ impl Response {
     }
 
     /// Reads the whole decoded body and fails when it exceeds the size limit.
-    pub async fn bytes(self) -> crate::error::Result<Bytes> {
-        let stream = match self.parts.body {
+    pub async fn bytes(mut self) -> crate::error::Result<Bytes> {
+        let stream = match std::mem::replace(&mut self.parts.body, ResponseBody::Taken) {
             ResponseBody::Buffered(b) => return Ok(b),
             ResponseBody::Taken => {
                 return Err(Error::new(Kind::Body).with_message(

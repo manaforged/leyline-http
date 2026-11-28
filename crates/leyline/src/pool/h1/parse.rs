@@ -4,8 +4,8 @@ use super::*;
 use crate::error::BodyLimit;
 use crate::wire::{Fields, ResponseState, Seen, has_body};
 
-const READ_SLAB_MIN_SPARE: usize = 8 * 1024;
-const READ_SLAB_SIZE: usize = 16 * 1024;
+pub(crate) const READ_SLAB_MIN_SPARE: usize = 8 * 1024;
+pub(crate) const READ_SLAB_SIZE: usize = 16 * 1024;
 
 pub(super) async fn read_h1_head<S>(
     stream: &mut S,
@@ -42,7 +42,7 @@ where
     }
 }
 
-fn final_head(
+pub(crate) fn final_head(
     head: &[u8],
     method: &Method,
     state: &mut ResponseState,
@@ -81,13 +81,13 @@ pub fn parse_validated_h1_head(head: &[u8]) -> Result<(u16, http::HeaderMap, u8)
     Ok((status, headers, minor))
 }
 
-pub(super) struct Buffered {
-    pub(super) body: Bytes,
-    pub(super) trailers: http::HeaderMap,
-    pub(super) excess: bool,
+pub(crate) struct Buffered {
+    pub(crate) body: Bytes,
+    pub(crate) trailers: http::HeaderMap,
+    pub(crate) excess: bool,
 }
 
-pub(super) async fn read_h1_body<S>(
+pub(crate) async fn read_h1_body<S>(
     stream: &mut S,
     head: &mut H1Head,
     limit: BodyLimit,
@@ -139,7 +139,7 @@ where
     })
 }
 
-fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Bytes> {
+pub(crate) fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Bytes> {
     let len = match head.framing {
         BodyFraming::None => 0,
         BodyFraming::Fixed(len) => usize::try_from(len)
@@ -159,7 +159,7 @@ fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Bytes> {
     Some(body)
 }
 
-pub(super) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
+pub(crate) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
     match framing {
         BodyFraming::None => buffered > 0,
         BodyFraming::Fixed(len) => buffered as u64 > len,
@@ -317,7 +317,7 @@ where
     }
 }
 
-fn headers_too_large() -> H1Error {
+pub(crate) fn headers_too_large() -> H1Error {
     malformed(format!(
         "HTTP/1.1 headers exceed {MAX_H1_HEADER_BYTES} bytes"
     ))

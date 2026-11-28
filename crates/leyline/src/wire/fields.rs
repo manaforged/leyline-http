@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
@@ -101,6 +101,12 @@ impl Seen {
     }
 }
 
+pub(crate) struct SharedFields {
+    pairs: Vec<(HeaderName, HeaderValue)>,
+    seen: Seen,
+    map: OnceLock<Box<HeaderMap>>,
+}
+
 /// Response header fields, parsed into a map on first read.
 pub struct Fields(Repr);
 
@@ -116,6 +122,7 @@ enum Repr {
         seen: Seen,
         map: OnceLock<Box<HeaderMap>>,
     },
+    Shared(Arc<SharedFields>),
 }
 
 impl Fields {
@@ -135,6 +142,18 @@ impl Fields {
         })
     }
 
+    pub(crate) fn shared(shared: Arc<SharedFields>) -> Self {
+        Self(Repr::Shared(shared))
+    }
+
+    pub(crate) fn into_shared(self) -> Result<Arc<SharedFields>, Self> {
+        match self.0 {
+            Repr::List { pairs, seen, map } => Ok(Arc::new(SharedFields { pairs, seen, map })),
+            Repr::Shared(shared) => Ok(shared),
+            other => Err(Self(other)),
+        }
+    }
+
     /// Returns the fields as a header map, parsing them on the first call.
     pub fn map(&self) -> &HeaderMap {
         match &self.0 {
@@ -144,6 +163,12 @@ impl Fields {
                 Box::new(pairs_to_map(
                     pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
                     pairs.len(),
+                ))
+            }),
+            Repr::Shared(shared) => shared.map.get_or_init(|| {
+                Box::new(pairs_to_map(
+                    shared.pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
+                    shared.pairs.len(),
                 ))
             }),
         }
@@ -163,6 +188,16 @@ impl Fields {
                 },
                 |map| *map,
             ),
+            Repr::Shared(shared) => shared
+                .map
+                .get_or_init(|| {
+                    Box::new(pairs_to_map(
+                        shared.pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
+                        shared.pairs.len(),
+                    ))
+                })
+                .as_ref()
+                .clone(),
         }
     }
 
@@ -176,6 +211,7 @@ impl Fields {
         match &self.0 {
             Repr::Map(map) => Seen::of(map),
             Repr::Raw { seen, .. } | Repr::List { seen, .. } => *seen,
+            Repr::Shared(shared) => shared.seen,
         }
     }
 
@@ -183,6 +219,11 @@ impl Fields {
         match &self.0 {
             Repr::Raw { head, map, .. } if map.get().is_none() => find_values(head, name, hit),
             Repr::List { pairs, map, .. } if map.get().is_none() => pairs
+                .iter()
+                .filter(|(k, _)| k == name)
+                .any(|(_, v)| hit(v.as_bytes())),
+            Repr::Shared(shared) if shared.map.get().is_none() => shared
+                .pairs
                 .iter()
                 .filter(|(k, _)| k == name)
                 .any(|(_, v)| hit(v.as_bytes())),
