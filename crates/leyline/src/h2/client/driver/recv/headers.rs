@@ -188,11 +188,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     match headers.into_shared() {
                         Ok(shared) => {
                             let mutations = self.decoder.dynamic_mutations();
-                            actor.apply_response_head(
-                                status,
-                                crate::wire::Fields::shared(Arc::clone(&shared)),
-                                length,
-                            );
+                            let out = crate::wire::Fields::shared(Arc::clone(&shared));
                             self.cached_response = Some(CachedResponse {
                                 fragment,
                                 mutations,
@@ -200,10 +196,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                                 fields: shared,
                                 length,
                             });
-                            if end_stream {
-                                self.finish_remote(stream_id)?;
-                            }
-                            return Ok(());
+                            out
                         }
                         Err(headers) => headers,
                     }

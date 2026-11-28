@@ -5,7 +5,8 @@ use std::task::{Context, Poll};
 
 use leyline_bssl::error::ErrorStack;
 use leyline_bssl::records::{
-    PostHandshake, Records, ALERT, APPLICATION_DATA, HANDSHAKE, HEADER_LEN, MAX_BODY, MAX_PLAINTEXT,
+    PostHandshake, Records, ALERT, APPLICATION_DATA, HANDSHAKE, HEADER_LEN, MAX_BODY,
+    MAX_PLAINTEXT, TAG_LEN,
 };
 use leyline_bssl::ssl::Ssl;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -122,7 +123,7 @@ impl<S> RecordStream<S> {
         })
     }
 
-    fn next_record(&mut self) -> io::Result<bool> {
+    fn next_record_into(&mut self, buf: &mut ReadBuf<'_>) -> io::Result<bool> {
         let buffered = &self.inbound[self.start..self.end];
         if buffered.len() < HEADER_LEN {
             return Ok(false);
@@ -140,17 +141,51 @@ impl<S> RecordStream<S> {
         if end > self.end {
             return Ok(false);
         }
+        if body > TAG_LEN && buf.remaining() >= body - TAG_LEN {
+            let record = &self.inbound[self.start..end];
+            // SAFETY: `open_into` only writes initialized bytes into `unfilled_mut` and never de-initializes it.
+            let (kind, plain_len) = {
+                let out = unsafe { buf.unfilled_mut() };
+                self.records.open_into(record, out).map_err(invalid)?
+            };
+            self.start = end;
+            if kind == APPLICATION_DATA {
+                // SAFETY: `open_into` initialized the first `plain_len` bytes of `buf.unfilled_mut()`.
+                unsafe {
+                    buf.assume_init(plain_len);
+                }
+                buf.advance(plain_len);
+                return Ok(true);
+            }
+            // SAFETY: `open_into` initialized the first `plain_len` bytes of `buf.unfilled_mut()`.
+            let payload = unsafe {
+                let out = buf.unfilled_mut();
+                std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), plain_len)
+            };
+            self.handle_control_record(kind, payload)?;
+            return Ok(true);
+        }
         let record = &mut self.inbound[self.start..end];
         let (kind, range) = self.records.open(record).map_err(invalid)?;
         let plain = self.start + range.start..self.start + range.end;
         self.start = end;
+        if kind == APPLICATION_DATA {
+            self.plain = plain;
+        } else {
+            let mut copy = Vec::with_capacity(plain.len());
+            copy.extend_from_slice(&self.inbound[plain]);
+            self.handle_control_record(kind, &copy)?;
+        }
+        Ok(true)
+    }
+
+    fn handle_control_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
         match kind {
-            APPLICATION_DATA => self.plain = plain,
             HANDSHAKE => {
-                self.handshake.extend_from_slice(&self.inbound[plain]);
+                self.handshake.extend_from_slice(payload);
                 self.post_handshake()?;
             }
-            ALERT => match &self.inbound[plain] {
+            ALERT => match payload {
                 [_, 0] => self.eof = true,
                 [_, USER_CANCELED] => {}
                 [_, code] => {
@@ -160,7 +195,7 @@ impl<S> RecordStream<S> {
             },
             _ => return Err(protocol("TLS record has an unknown content type")),
         }
-        Ok(true)
+        Ok(())
     }
 
     fn post_handshake(&mut self) -> io::Result<()> {
@@ -263,7 +298,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RecordStream<S> {
             if this.eof {
                 return Poll::Ready(Ok(()));
             }
-            if this.next_record()? {
+            if this.next_record_into(buf)? {
+                if buf.remaining() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
                 continue;
             }
             if buf.filled().len() > before {

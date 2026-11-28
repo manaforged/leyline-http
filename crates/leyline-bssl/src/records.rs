@@ -22,7 +22,8 @@ pub const MAX_BODY: usize = MAX_PLAINTEXT + 256;
 /// The error message used when a TLS peer closes the transport without `close_notify`.
 pub const UNCLEAN_EOF_MESSAGE: &str = "TLS peer closed connection without close_notify";
 
-const TAG_LEN: usize = 16;
+/// The AEAD authentication tag length in bytes.
+pub const TAG_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const MAX_SECRET: usize = 48;
 const KEY_UPDATE: u8 = 24;
@@ -309,6 +310,53 @@ impl Records {
             self.key_updates = 0;
         }
         Ok((body[inner], HEADER_LEN..HEADER_LEN + inner))
+    }
+
+    /// Decrypts one whole record directly into `out` and returns its content type and plaintext length.
+    pub fn open_into(
+        &mut self,
+        record: &[u8],
+        out: &mut [std::mem::MaybeUninit<u8>],
+    ) -> Result<(u8, usize), ErrorStack> {
+        if record.len() < HEADER_LEN + 1 + TAG_LEN {
+            return Err(ErrorStack::internal_error_str(
+                "TLS record shorter than header and tag",
+            ));
+        }
+        let (header, body) = record.split_at(HEADER_LEN);
+        if out.len() < body.len() - TAG_LEN {
+            return Err(ErrorStack::internal_error_str(
+                "output buffer smaller than TLS record plaintext",
+            ));
+        }
+        let nonce = self.read.nonce()?;
+        let mut len = 0;
+        // SAFETY: the context is live; `out` is disjoint from `record` and has at least `body.len() - TAG_LEN` writable bytes.
+        cvt(unsafe {
+            ffi::EVP_AEAD_CTX_open(
+                self.read.ctx.as_ptr(),
+                out.as_mut_ptr().cast::<u8>(),
+                &mut len,
+                out.len(),
+                nonce.as_ptr(),
+                NONCE_LEN,
+                body.as_ptr(),
+                body.len(),
+                header.as_ptr(),
+                HEADER_LEN,
+            )
+        })?;
+        // SAFETY: `EVP_AEAD_CTX_open` initialized the first `len` bytes of `out`.
+        let decrypted = unsafe { std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), len) };
+        let inner = decrypted
+            .iter()
+            .rposition(|&b| b != 0)
+            .ok_or_else(ErrorStack::get)?;
+        let kind = decrypted[inner];
+        if kind == APPLICATION_DATA {
+            self.key_updates = 0;
+        }
+        Ok((kind, inner))
     }
 
     /// Appends one record of `content_type` that carries `plaintext` (at most 16 KiB) to `out`.

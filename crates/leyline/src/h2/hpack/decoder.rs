@@ -205,13 +205,18 @@ impl Decoder {
             ));
         }
         *total_size += total_add + table::ENTRY_OVERHEAD;
-        let valid = name_valid && crate::wire::is_valid_h2_value(value_slice);
+        let valid = crate::wire::is_valid_h2_field_with(name_valid, value_slice);
         each(name_slice, value_slice, valid);
         if add_to_table {
-            let name = table::name_bytes(name_index, &self.dynamic)
-                .unwrap_or_else(|| alloc_from_slab(&mut self.value_slab, name_slice));
-            let value = alloc_from_slab(&mut self.value_slab, value_slice);
-            self.dynamic.insert_checked(name, value, name_valid, valid);
+            let entry_size = total_add + table::ENTRY_OVERHEAD;
+            if entry_size > self.dynamic.max_size() {
+                self.dynamic.clear_oversized();
+            } else {
+                let name = table::name_bytes(name_index, &self.dynamic)
+                    .unwrap_or_else(|| alloc_from_slab(&mut self.value_slab, name_slice));
+                let value = alloc_from_slab(&mut self.value_slab, value_slice);
+                self.dynamic.insert_checked(name, value, name_valid, valid);
+            }
         }
 
         Ok(offset - pos)
@@ -220,11 +225,11 @@ impl Decoder {
 
 #[inline]
 fn alloc_from_slab(slab: &mut BytesMut, value_slice: &[u8]) -> Bytes {
-    if slab.capacity() - slab.len() < value_slice.len() {
-        let cap = value_slice.len().max(VALUE_SLAB_SIZE);
-        if !slab.try_reclaim(cap) {
-            *slab = BytesMut::with_capacity(cap);
-        }
+    if value_slice.len() > VALUE_SLAB_SIZE {
+        return Bytes::copy_from_slice(value_slice);
+    }
+    if slab.capacity() - slab.len() < value_slice.len() && !slab.try_reclaim(VALUE_SLAB_SIZE) {
+        *slab = BytesMut::with_capacity(VALUE_SLAB_SIZE);
     }
     slab.extend_from_slice(value_slice);
     slab.split_to(value_slice.len()).freeze()

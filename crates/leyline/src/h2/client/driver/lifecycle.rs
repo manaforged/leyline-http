@@ -104,17 +104,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     ) -> Result<ControlFlow<()>, H2Error> {
         let header = match header {
             Ok(Some(h)) => h,
-            Ok(None) => {
-                return match self.on_read_sync(Ok(None))? {
-                    ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
-                    ControlFlow::Continue(_) => Ok(ControlFlow::Continue(())),
-                };
-            }
-            Err(err) => {
-                return match self.on_read_sync(Err(err))? {
-                    ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
-                    ControlFlow::Continue(_) => Ok(ControlFlow::Continue(())),
-                };
+            other => {
+                return Ok(match self.on_read_sync(other.map(|_| None))? {
+                    ControlFlow::Break(()) => ControlFlow::Break(()),
+                    ControlFlow::Continue(_) => ControlFlow::Continue(()),
+                });
             }
         };
         if self.can_inline_headers(&header) {

@@ -125,8 +125,10 @@ impl<'a> BlockReader<'a> {
                 } else if let (Ok(n), Ok(v)) =
                     (HeaderName::from_bytes(name), HeaderValue::from_bytes(value))
                 {
-                    fields.append(n, v);
-                    Ok(())
+                    fields
+                        .try_append(n, v)
+                        .map(|_| ())
+                        .map_err(|_full| "response contains too many fields")
                 } else {
                     Err("response contains malformed fields")
                 }
@@ -142,16 +144,23 @@ impl<'a> BlockReader<'a> {
                     head.slab.clear();
                     return Err(error);
                 }
-                let (status, headers, length) = head.finish()?;
-                state.head(status)?;
-                Ok(if status.is_informational() {
-                    ResponseBlock::Informational
-                } else {
-                    ResponseBlock::Final {
-                        status,
-                        headers,
-                        length,
-                    }
+                let Some(status) = head.status else {
+                    head.slab.clear();
+                    return Err("response missing :status pseudo-header");
+                };
+                if let Err(err) = state.head(status) {
+                    head.slab.clear();
+                    return Err(err);
+                }
+                if status.is_informational() {
+                    head.slab.clear();
+                    return Ok(ResponseBlock::Informational);
+                }
+                let data = head.slab.split().freeze();
+                Ok(ResponseBlock::Final {
+                    status,
+                    headers: Fields::packed(data, head.seen),
+                    length: head.length,
                 })
             }
             Collect::Trailers(fields) => {
@@ -203,12 +212,15 @@ const H2_NAME_LUT: [bool; 256] = {
 
 #[inline]
 pub(crate) fn is_valid_h2_name(name: &[u8]) -> bool {
-    !name.is_empty() && name.iter().all(|&b| H2_NAME_LUT[b as usize])
+    !name.is_empty()
+        && name.len() <= u16::MAX as usize
+        && name.iter().all(|&b| H2_NAME_LUT[b as usize])
 }
 
 #[inline]
 pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
-    !matches!(value.first(), Some(b' ' | b'\t'))
+    value.len() <= u32::MAX as usize
+        && !matches!(value.first(), Some(b' ' | b'\t'))
         && !matches!(value.last(), Some(b' ' | b'\t'))
         && value
             .iter()
@@ -216,8 +228,13 @@ pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
 }
 
 #[inline]
+pub(crate) fn is_valid_h2_field_with(name_valid: bool, value: &[u8]) -> bool {
+    name_valid && is_valid_h2_value(value)
+}
+
+#[inline]
 pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
-    is_valid_h2_name(name) && is_valid_h2_value(value)
+    is_valid_h2_field_with(is_valid_h2_name(name), value)
 }
 
 impl ResponseHead<'_> {
@@ -258,15 +275,6 @@ impl ResponseHead<'_> {
         self.seen.note_name(name);
         pack_field(self.slab, name, value);
         Ok(())
-    }
-
-    fn finish(self) -> Result<(StatusCode, Fields, Option<u64>), &'static str> {
-        let Some(status) = self.status else {
-            self.slab.clear();
-            return Err("response missing :status pseudo-header");
-        };
-        let data = self.slab.split().freeze();
-        Ok((status, Fields::packed(data, self.seen), self.length))
     }
 }
 

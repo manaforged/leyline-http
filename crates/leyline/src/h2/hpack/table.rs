@@ -111,9 +111,20 @@ impl DynamicTable {
         self.evict();
     }
 
+    pub fn max_size(&self) -> usize {
+        self.max_size
+    }
+
+    pub fn clear_oversized(&mut self) {
+        self.inserted += 1;
+        self.mutations = self.mutations.wrapping_add(1);
+        self.entries.clear();
+        self.size = 0;
+    }
+
     pub fn insert(&mut self, name: Bytes, value: Bytes) {
         let name_valid = crate::wire::is_valid_h2_name(&name);
-        let valid = name_valid && crate::wire::is_valid_h2_value(&value);
+        let valid = crate::wire::is_valid_h2_field_with(name_valid, &value);
         self.insert_checked(name, value, name_valid, valid);
     }
 

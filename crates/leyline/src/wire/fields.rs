@@ -32,14 +32,7 @@ pub(crate) enum Fact {
 impl Fact {
     #[inline]
     pub(crate) fn from_header(name: &HeaderName) -> Option<Self> {
-        match name.as_str().len() {
-            7 if *name == http::header::ALT_SVC => Some(Self::AltSvc),
-            10 if *name == http::header::SET_COOKIE => Some(Self::Cookies),
-            12 if name.as_str() == "cf-mitigated" => Some(Self::CfMitigated),
-            16 if *name == http::header::CONTENT_ENCODING => Some(Self::Encoded),
-            25 if *name == http::header::STRICT_TRANSPORT_SECURITY => Some(Self::Hsts),
-            _ => None,
-        }
+        Self::named(name.as_str().as_bytes())
     }
 
     #[inline]
@@ -113,10 +106,21 @@ static EMPTY_HEADER_MAP: std::sync::LazyLock<HeaderMap> = std::sync::LazyLock::n
 
 #[inline]
 pub(crate) fn pack_field(dst: &mut BytesMut, name: &[u8], value: &[u8]) {
+    let Ok(nlen) = u32::try_from(name.len()) else {
+        return;
+    };
+    let Ok(vlen) = u32::try_from(value.len()) else {
+        return;
+    };
     let mut hdr = [0u8; 8];
-    hdr[..4].copy_from_slice(&(name.len() as u32).to_le_bytes());
-    hdr[4..].copy_from_slice(&(value.len() as u32).to_le_bytes());
-    dst.reserve(8 + name.len() + value.len());
+    hdr[..4].copy_from_slice(&nlen.to_le_bytes());
+    hdr[4..].copy_from_slice(&vlen.to_le_bytes());
+    if let Some(need) = 8usize
+        .checked_add(name.len())
+        .and_then(|n| n.checked_add(value.len()))
+    {
+        dst.reserve(need);
+    }
     dst.extend_from_slice(&hdr);
     dst.extend_from_slice(name);
     dst.extend_from_slice(value);
@@ -144,11 +148,20 @@ fn iter_packed(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 fn build_packed(data: &[u8]) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(12);
     for (name, value) in iter_packed(data) {
-        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name), HeaderValue::from_bytes(value)) {
-            out.append(n, v);
+        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name), HeaderValue::from_bytes(value))
+            && out.try_append(n, v).is_err()
+        {
+            break;
         }
     }
     out
+}
+
+fn any_packed_value(data: &[u8], name: &HeaderName, mut hit: impl FnMut(&[u8]) -> bool) -> bool {
+    let target = name.as_str().as_bytes();
+    iter_packed(data)
+        .filter(|(k, _)| *k == target)
+        .any(|(_, v)| hit(v))
 }
 
 enum SharedSource {
@@ -232,7 +245,7 @@ impl Fields {
     pub(crate) fn into_shared(self) -> Result<Arc<SharedFields>, Self> {
         match self.0 {
             Repr::Packed { data, seen, map } => Ok(Arc::new(SharedFields {
-                source: SharedSource::Packed(data),
+                source: SharedSource::Packed(Bytes::copy_from_slice(&data)),
                 seen,
                 map,
             })),
@@ -286,13 +299,11 @@ impl Fields {
         match &self.0 {
             Repr::Empty => false,
             Repr::Raw { head, map, .. } if map.get().is_none() => find_values(head, name, hit),
-            Repr::Packed { data, map, .. } if map.get().is_none() => iter_packed(data)
-                .filter(|(k, _)| *k == name.as_str().as_bytes())
-                .any(|(_, v)| hit(v)),
+            Repr::Packed { data, map, .. } if map.get().is_none() => {
+                any_packed_value(data, name, hit)
+            }
             Repr::Shared(shared) if shared.map.get().is_none() => match &shared.source {
-                SharedSource::Packed(data) => iter_packed(data)
-                    .filter(|(k, _)| *k == name.as_str().as_bytes())
-                    .any(|(_, v)| hit(v)),
+                SharedSource::Packed(data) => any_packed_value(data, name, hit),
                 SharedSource::Raw(raw) => find_values(raw, name, hit),
             },
             _ => self.map().get_all(name).iter().any(|v| hit(v.as_bytes())),
