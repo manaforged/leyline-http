@@ -127,11 +127,11 @@ impl FrameReader {
         Frame::parse(header, payload)
     }
 
-    pub fn poll_next<R: AsyncRead + Unpin + ?Sized>(
+    pub(crate) fn poll_next_header<R: AsyncRead + Unpin + ?Sized>(
         &mut self,
         io: &mut R,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<Frame>, H2Error>> {
+    ) -> Poll<Result<Option<FrameHeader>, H2Error>> {
         if self.header.is_none() {
             if self.buf.len() < FRAME_HEADER_LEN
                 && !ready!(self.poll_fill(io, cx, FRAME_HEADER_LEN))?
@@ -155,8 +155,19 @@ impl FrameReader {
             ))));
         }
 
-        let header = self.header.take().expect("header set above");
-        Poll::Ready(self.parse_buffered_payload(header).map(Some))
+        Poll::Ready(Ok(self.header.take()))
+    }
+
+    #[cfg(any(test, feature = "bench-internals"))]
+    pub fn poll_next<R: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        io: &mut R,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<Frame>, H2Error>> {
+        match ready!(self.poll_next_header(io, cx))? {
+            Some(header) => Poll::Ready(self.parse_buffered_payload(header).map(Some)),
+            None => Poll::Ready(Ok(None)),
+        }
     }
 
     #[cfg(any(test, feature = "bench-internals"))]

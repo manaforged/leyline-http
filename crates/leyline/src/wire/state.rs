@@ -126,6 +126,7 @@ impl BlockReader {
         self.error = result.err();
     }
 
+    #[inline]
     pub(crate) fn field_hpack(
         &mut self,
         name: &[u8],
@@ -136,7 +137,7 @@ impl BlockReader {
             return;
         }
         let result = match (&mut self.collect, typed) {
-            (Collect::Head(head), Some(pair)) => head.field(Ok(pair)),
+            (Collect::Head(head), Some((name, value))) => head.field_pair(name, value),
             (Collect::Trailers(fields), Some((name, value))) => {
                 fields.append(name, value);
                 Ok(())
@@ -212,6 +213,7 @@ fn response_field(
 }
 
 impl ResponseHead {
+    #[inline]
     fn pseudo(&mut self, name: &[u8], value: &[u8]) -> Result<(), &'static str> {
         if self.regular || name != b":status" || self.status.is_some() {
             return Err("response contains malformed pseudo-headers");
@@ -223,12 +225,18 @@ impl ResponseHead {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "http3"))]
     fn field(
         &mut self,
         field: Result<(HeaderName, HeaderValue), &'static str>,
     ) -> Result<(), &'static str> {
-        self.regular = true;
         let (name, value) = field?;
+        self.field_pair(name, value)
+    }
+
+    #[inline]
+    fn field_pair(&mut self, name: HeaderName, value: HeaderValue) -> Result<(), &'static str> {
+        self.regular = true;
         if name == http::header::CONTENT_LENGTH {
             if self.length.is_some() {
                 return Err("response has multiple content-length fields");

@@ -287,9 +287,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 code: ErrorCode::ProtocolError,
                 reason: format!("CONTINUATION reassembly exceeded {limit:?}"),
             })??;
-        next.ok_or_else(|| H2Error::Connection {
+        let header = next.ok_or_else(|| H2Error::Connection {
             code: ErrorCode::ProtocolError,
             reason: "connection closed during CONTINUATION".into(),
-        })
+        })?;
+        self.reader.parse_buffered_payload(header)
     }
 }

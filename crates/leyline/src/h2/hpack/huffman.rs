@@ -46,37 +46,41 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
 
     while i < src.len() {
         while i < src.len() && acc_bits <= 56 {
-            acc = (acc << 8) | src[i] as u64;
+            acc |= (src[i] as u64) << (56 - acc_bits);
             acc_bits += 8;
             i += 1;
         }
         while acc_bits >= 12 {
-            let top12 = ((acc >> (acc_bits - 12)) & 0xfff) as usize;
+            let top12 = (acc >> 52) as usize;
             let f = table.fast12[top12];
-            if f.len != 0 {
-                dst.push(f.sym as u8);
-                acc_bits -= f.len;
-                acc &= (1u64 << acc_bits) - 1;
+            if f.total > f.len0 {
+                dst.push(f.sym0);
+                dst.push(f.sym1);
+                acc <<= f.total;
+                acc_bits -= f.total;
+            } else if f.len0 != 0 {
+                dst.push(f.sym0);
+                acc <<= f.len0;
+                acc_bits -= f.len0;
             } else if let Some((symbol, bits_consumed)) = decode_symbol_long(table, acc, acc_bits) {
                 if symbol == 256 {
                     return Err("EOS symbol in Huffman stream");
                 }
                 dst.push(symbol as u8);
+                acc <<= bits_consumed;
                 acc_bits -= bits_consumed;
-                acc &= (1u64 << acc_bits) - 1;
             } else {
                 break;
             }
         }
         if i == src.len() {
             while (5..12).contains(&acc_bits) {
-                let pad = 12 - acc_bits;
-                let top12 = (((acc << pad) | ((1u64 << pad) - 1)) & 0xfff) as usize;
+                let top12 = ((acc >> 52) | ((1u64 << (12 - acc_bits)) - 1)) as usize;
                 let f = table.fast12[top12];
-                if f.len != 0 && f.len <= acc_bits {
-                    dst.push(f.sym as u8);
-                    acc_bits -= f.len;
-                    acc &= (1u64 << acc_bits) - 1;
+                if f.len0 != 0 && f.len0 <= acc_bits {
+                    dst.push(f.sym0);
+                    acc <<= f.len0;
+                    acc_bits -= f.len0;
                 } else {
                     break;
                 }
@@ -87,11 +91,8 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
     if acc_bits > 7 {
         return Err("Huffman padding exceeds 7 bits");
     }
-    if acc_bits > 0 {
-        let mask = (1u64 << acc_bits) - 1;
-        if acc & mask != mask {
-            return Err("Huffman padding is not all 1s");
-        }
+    if acc_bits > 0 && acc != (!0u64 << (64 - acc_bits)) {
+        return Err("Huffman padding is not all 1s");
     }
 
     Ok(())
@@ -99,8 +100,10 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
 
 #[derive(Clone, Copy)]
 struct FastEntry {
-    sym: u16,
-    len: u8,
+    sym0: u8,
+    sym1: u8,
+    len0: u8,
+    total: u8,
 }
 
 struct DecodeTable {
@@ -119,20 +122,48 @@ impl DecodeTable {
         for bucket in &mut by_length {
             bucket.sort_unstable_by_key(|&(code, _)| code);
         }
-        let empty = FastEntry { sym: 0, len: 0 };
+        let empty = FastEntry {
+            sym0: 0,
+            sym1: 0,
+            len0: 0,
+            total: 0,
+        };
         let mut table = Self {
             by_length,
             fast12: Box::new([empty; 4096]),
         };
         for v in 0..4096usize {
-            table.fast12[v] = (5u8..=12)
-                .find_map(|len| {
-                    let candidate = (v as u32) >> (12 - len);
-                    table
-                        .lookup(candidate, len)
-                        .map(|sym| FastEntry { sym, len })
-                })
-                .unwrap_or(empty);
+            let first = (5u8..=12).find_map(|len0| {
+                let candidate = (v as u32) >> (12 - len0);
+                table.lookup(candidate, len0).map(|sym0| (sym0 as u8, len0))
+            });
+            table.fast12[v] = match first {
+                Some((sym0, len0)) => {
+                    let rem_bits = 12 - len0;
+                    let second = (rem_bits >= 5).then(|| {
+                        let rem = (v as u32) & ((1u32 << rem_bits) - 1);
+                        (5u8..=rem_bits).find_map(|len1| {
+                            let candidate = rem >> (rem_bits - len1);
+                            table.lookup(candidate, len1).map(|sym1| (sym1 as u8, len1))
+                        })
+                    });
+                    match second.flatten() {
+                        Some((sym1, len1)) => FastEntry {
+                            sym0,
+                            sym1,
+                            len0,
+                            total: len0 + len1,
+                        },
+                        None => FastEntry {
+                            sym0,
+                            sym1: 0,
+                            len0,
+                            total: len0,
+                        },
+                    }
+                }
+                None => empty,
+            };
         }
         table
     }
@@ -159,8 +190,7 @@ fn decode_table() -> &'static DecodeTable {
 fn decode_symbol_long(table: &DecodeTable, acc: u64, acc_bits: u8) -> Option<(u16, u8)> {
     let max_len = acc_bits.min(30);
     for len in 13..=max_len {
-        let shift = acc_bits - len;
-        let candidate = (acc >> shift) as u32;
+        let candidate = (acc >> (64 - len)) as u32;
         if let Some(symbol) = table.lookup(candidate, len) {
             return Some((symbol, len));
         }

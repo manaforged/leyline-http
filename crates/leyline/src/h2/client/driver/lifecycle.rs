@@ -98,6 +98,46 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
 
+    pub(super) async fn dispatch_read_header(
+        &mut self,
+        header: Result<Option<crate::h2::frame::FrameHeader>, H2Error>,
+    ) -> Result<ControlFlow<()>, H2Error> {
+        let header = match header {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return match self.on_read_sync(Ok(None))? {
+                    ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
+                    ControlFlow::Continue(_) => Ok(ControlFlow::Continue(())),
+                };
+            }
+            Err(err) => {
+                return match self.on_read_sync(Err(err))? {
+                    ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
+                    ControlFlow::Continue(_) => Ok(ControlFlow::Continue(())),
+                };
+            }
+        };
+        if self.can_inline_headers(&header) {
+            let len = header.length as usize;
+            let mut stack = [0u8; super::recv::INLINE_HEADERS_MAX];
+            self.reader.consume_inline_payload(&mut stack, len);
+            let end_stream = (header.flags & flags::END_STREAM) != 0;
+            self.on_headers_inline(header.stream_id, end_stream, &stack[..len])?;
+            self.drain_pending();
+            return Ok(ControlFlow::Continue(()));
+        }
+        let frame = self.reader.parse_buffered_payload(header);
+        match self.on_read_sync(frame.map(Some))? {
+            ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
+            ControlFlow::Continue(None) => Ok(ControlFlow::Continue(())),
+            ControlFlow::Continue(Some(slow)) => {
+                Box::pin(self.on_inbound_frame_slow(slow)).await?;
+                self.drain_pending();
+                Ok(ControlFlow::Continue(()))
+            }
+        }
+    }
+
     async fn read_buffered_frames(&mut self) -> Result<ControlFlow<()>, H2Error> {
         for _ in 0..128 {
             if self.writer.saturated() {
@@ -106,32 +146,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let Some(header) = self.reader.try_next_buffered_header() else {
                 break;
             };
-            let header = match header {
-                Ok(h) => h,
-                Err(err) => {
-                    if self.on_read_sync(Err(err))?.is_break() {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    continue;
-                }
-            };
-            if self.can_inline_headers(&header) {
-                let len = header.length as usize;
-                let mut stack = [0u8; super::recv::INLINE_HEADERS_MAX];
-                self.reader.consume_inline_payload(&mut stack, len);
-                let end_stream = (header.flags & flags::END_STREAM) != 0;
-                self.on_headers_inline(header.stream_id, end_stream, &stack[..len])?;
-                self.drain_pending();
-                continue;
-            }
-            let frame = self.reader.parse_buffered_payload(header);
-            match self.on_read_sync(frame.map(Some))? {
-                ControlFlow::Break(()) => return Ok(ControlFlow::Break(())),
-                ControlFlow::Continue(None) => {}
-                ControlFlow::Continue(Some(slow)) => {
-                    Box::pin(self.on_inbound_frame_slow(slow)).await?;
-                    self.drain_pending();
-                }
+            if self
+                .dispatch_read_header(header.map(Some))
+                .await?
+                .is_break()
+            {
+                return Ok(ControlFlow::Break(()));
             }
         }
         Ok(ControlFlow::Continue(()))

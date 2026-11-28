@@ -4,14 +4,14 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::h2::H2Error;
-use crate::h2::frame::Frame;
+use crate::h2::frame::FrameHeader;
 
 use super::*;
 use crate::deadline::Tick;
 
 enum Event {
     Written(Result<(), H2Error>),
-    Read(Result<Option<Frame>, H2Error>),
+    Read(Result<Option<FrameHeader>, H2Error>),
     Command(Option<DriverCommand>),
     BodyChunk(BodyChunkIn),
     Ping(Ping),
@@ -21,7 +21,7 @@ enum Event {
 
 pub(super) enum Io {
     Written(Result<(), H2Error>),
-    Read(Result<Option<Frame>, H2Error>),
+    Read(Result<Option<FrameHeader>, H2Error>),
 }
 
 /// Polls a pending write when `writing`, then a frame read when `reading`, on the one connection both use.
@@ -36,8 +36,8 @@ pub(super) fn poll_io<T: AsyncRead + AsyncWrite + Unpin>(
     if writing && let Poll::Ready(written) = writer.poll_write_some(io, cx) {
         return Poll::Ready(Io::Written(written));
     }
-    if reading && let Poll::Ready(frame) = reader.poll_next(io, cx) {
-        return Poll::Ready(Io::Read(frame));
+    if reading && let Poll::Ready(header) = reader.poll_next_header(io, cx) {
+        return Poll::Ready(Io::Read(header));
     }
     Poll::Pending
 }
@@ -140,15 +140,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     async fn on_event(&mut self, event: Event) -> Result<Option<bool>, H2Error> {
         match event {
             Event::Written(written) => self.output.wrote(written)?,
-            Event::Read(frame) => {
-                return match self.on_read_sync(frame)? {
+            Event::Read(header) => {
+                return match self.dispatch_read_header(header).await? {
                     std::ops::ControlFlow::Break(()) => Ok(None),
-                    std::ops::ControlFlow::Continue(None) => Ok(Some(false)),
-                    std::ops::ControlFlow::Continue(Some(slow)) => {
-                        Box::pin(self.on_inbound_frame_slow(slow)).await?;
-                        self.drain_pending();
-                        Ok(Some(false))
-                    }
+                    std::ops::ControlFlow::Continue(()) => Ok(Some(false)),
                 };
             }
             Event::Command(cmd) => self.on_command_received(cmd),
