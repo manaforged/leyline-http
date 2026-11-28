@@ -1,8 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::LazyLock;
 
 use bytes::Bytes;
-use http::{HeaderName, HeaderValue};
 
 use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 
@@ -73,63 +71,19 @@ pub static STATIC_TABLE: &[(&str, &str)] = &[
     ("www-authenticate", ""),
 ];
 
-pub type Typed = Option<(HeaderName, HeaderValue)>;
-pub type TypedRef<'a> = Option<(&'a HeaderName, &'a HeaderValue)>;
-pub type EntryRef<'a> = (&'a [u8], &'a [u8], TypedRef<'a>);
+pub type EntryRef<'a> = (&'a [u8], &'a [u8], bool, bool);
 
-static STATIC_TYPED: LazyLock<Vec<Typed>> = LazyLock::new(|| {
-    STATIC_TABLE
-        .iter()
-        .map(|&(name, value)| {
-            (!name.is_empty() && !name.starts_with(':')).then(|| {
-                (
-                    HeaderName::from_static(name),
-                    HeaderValue::from_static(value),
-                )
-            })
-        })
-        .collect()
-});
-
-enum Entry {
-    Typed {
-        name: HeaderName,
-        value: HeaderValue,
-    },
-    Raw {
-        name: Bytes,
-        value: Bytes,
-    },
+struct Entry {
+    name: Bytes,
+    value: Bytes,
+    name_valid: bool,
+    valid: bool,
 }
 
 impl Entry {
     #[inline]
-    fn name(&self) -> &[u8] {
-        match self {
-            Self::Typed { name, .. } => name.as_str().as_bytes(),
-            Self::Raw { name, .. } => name,
-        }
-    }
-
-    #[inline]
-    fn value(&self) -> &[u8] {
-        match self {
-            Self::Typed { value, .. } => value.as_bytes(),
-            Self::Raw { value, .. } => value,
-        }
-    }
-
-    #[inline]
     fn size(&self) -> usize {
-        self.name().len() + self.value().len() + ENTRY_OVERHEAD
-    }
-
-    #[inline]
-    fn typed(&self) -> Option<(&HeaderName, &HeaderValue)> {
-        match self {
-            Self::Typed { name, value } => Some((name, value)),
-            Self::Raw { .. } => None,
-        }
+        self.name.len() + self.value.len() + ENTRY_OVERHEAD
     }
 }
 
@@ -158,14 +112,18 @@ impl DynamicTable {
     }
 
     pub fn insert(&mut self, name: Bytes, value: Bytes) {
-        self.push_entry(Entry::Raw { name, value });
+        let name_valid = crate::wire::is_valid_h2_name(&name);
+        let valid = name_valid && crate::wire::is_valid_h2_value(&value);
+        self.insert_checked(name, value, name_valid, valid);
     }
 
-    pub fn insert_typed_pair(&mut self, name: HeaderName, value: HeaderValue) {
-        self.push_entry(Entry::Typed { name, value });
-    }
-
-    fn push_entry(&mut self, entry: Entry) {
+    pub fn insert_checked(&mut self, name: Bytes, value: Bytes, name_valid: bool, valid: bool) {
+        let entry = Entry {
+            name,
+            value,
+            name_valid,
+            valid,
+        };
         let entry_size = entry.size();
         self.inserted += 1;
         self.mutations = self.mutations.wrapping_add(1);
@@ -182,7 +140,7 @@ impl DynamicTable {
     }
 
     pub fn get(&self, index: usize) -> Option<(&[u8], &[u8])> {
-        self.entries.get(index).map(|e| (e.name(), e.value()))
+        self.entries.get(index).map(|e| (&e.name[..], &e.value[..]))
     }
 
     pub fn len(&self) -> usize {
@@ -229,27 +187,36 @@ pub fn lookup(index: usize, dynamic: &DynamicTable) -> Option<(Bytes, Bytes)> {
         ))
     } else {
         let dyn_index = index - STATIC_TABLE.len();
-        dynamic.entries.get(dyn_index).map(|e| match e {
-            Entry::Raw { name, value } => (name.clone(), value.clone()),
-            Entry::Typed { name, value } => (
-                Bytes::copy_from_slice(name.as_str().as_bytes()),
-                Bytes::copy_from_slice(value.as_bytes()),
-            ),
-        })
+        dynamic
+            .entries
+            .get(dyn_index)
+            .map(|e| (e.name.clone(), e.value.clone()))
+    }
+}
+
+pub fn name_bytes(index: usize, dynamic: &DynamicTable) -> Option<Bytes> {
+    if index == 0 {
+        return None;
+    }
+    match STATIC_TABLE.get(index) {
+        Some((name, _)) => Some(Bytes::from_static(name.as_bytes())),
+        None => dynamic
+            .entries
+            .get(index - STATIC_TABLE.len())
+            .map(|e| e.name.clone()),
     }
 }
 
 pub fn entry(index: usize, dynamic: &DynamicTable) -> Option<EntryRef<'_>> {
     match STATIC_TABLE.get(index) {
-        Some((name, value)) => Some((
-            name.as_bytes(),
-            value.as_bytes(),
-            STATIC_TYPED[index].as_ref().map(|(n, v)| (n, v)),
-        )),
+        Some((name, value)) => {
+            let valid = index >= 15;
+            Some((name.as_bytes(), value.as_bytes(), valid, valid))
+        }
         None => dynamic
             .entries
             .get(index - STATIC_TABLE.len())
-            .map(|e| (e.name(), e.value(), e.typed())),
+            .map(|e| (&e.name[..], &e.value[..], e.name_valid, e.valid)),
     }
 }
 

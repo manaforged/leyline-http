@@ -77,6 +77,8 @@ where
         writer,
         encoder,
         decoder,
+        header_slab: BytesMut::new(),
+        header_spare: BytesMut::new(),
         cached_response: None,
         peer_settings,
         peer_greeted: false,

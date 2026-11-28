@@ -129,30 +129,57 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Ok(());
         }
         let before_mutations = self.decoder.dynamic_mutations();
-        let mut block = BlockReader::new(response);
-        self.decoder
-            .decode_block(full_fragment, |name, value, typed| {
-                block.field_hpack(name, value, typed);
+        const HEADER_SLAB_SIZE: usize = 16 * 1024;
+        const HEADER_SLAB_MIN: usize = 512;
+        if self.header_slab.capacity() < HEADER_SLAB_MIN
+            && !self.header_slab.try_reclaim(HEADER_SLAB_SIZE)
+        {
+            if self.header_spare.try_reclaim(HEADER_SLAB_SIZE) {
+                std::mem::swap(&mut self.header_slab, &mut self.header_spare);
+            } else {
+                let mut next = BytesMut::with_capacity(HEADER_SLAB_SIZE);
+                std::mem::swap(&mut self.header_slab, &mut next);
+                self.header_spare = next;
+            }
+        }
+        let mut block = BlockReader::new(response, &mut self.header_slab);
+        let decoded = self
+            .decoder
+            .decode_block(full_fragment, |name, value, valid| {
+                block.field(name, value, valid);
             })
-            .map_err(H2Error::Hpack)?;
+            .map_err(H2Error::Hpack);
+        if let Err(err) = decoded {
+            drop(block);
+            self.header_slab.clear();
+            return Err(err);
+        }
+        let finished = {
+            let Some(actor) = self.streams.get_mut(stream_id) else {
+                drop(block);
+                self.header_slab.clear();
+                return Ok(());
+            };
+            block.finish(&mut actor.response)
+        };
         let cacheable = response == crate::wire::ResponseState::Initial(0)
             && full_fragment.len() <= super::INLINE_HEADERS_MAX
             && self.decoder.dynamic_mutations() == before_mutations;
         let cache_fragment = cacheable.then(|| Bytes::copy_from_slice(full_fragment));
-        self.on_block(stream_id, end_stream, block, cache_fragment)
+        self.on_block(stream_id, end_stream, finished, cache_fragment)
     }
 
     fn on_block(
         &mut self,
         stream_id: u32,
         end_stream: bool,
-        block: BlockReader,
+        finished: Result<ResponseBlock, &'static str>,
         cache_fragment: Option<Bytes>,
     ) -> Result<(), H2Error> {
         let Some(actor) = self.streams.get_mut(stream_id) else {
             return Ok(());
         };
-        match block.finish(&mut actor.response) {
+        match finished {
             Ok(ResponseBlock::Informational) if !end_stream => {
                 if let Err(error) = actor
                     .state

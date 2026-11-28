@@ -380,6 +380,8 @@ struct Driver<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> {
     writer: FrameWriter,
     encoder: hpack::Encoder,
     decoder: hpack::Decoder,
+    header_slab: BytesMut,
+    header_spare: BytesMut,
     cached_response: Option<CachedResponse>,
     peer_settings: PeerSettings,
     peer_greeted: bool,

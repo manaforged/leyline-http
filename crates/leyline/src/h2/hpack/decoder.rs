@@ -1,17 +1,11 @@
 use bytes::{Bytes, BytesMut};
-use http::{HeaderName, HeaderValue};
 
 use super::huffman;
 use super::integer;
-use super::table::{self, DynamicTable, Typed};
+use super::table::{self, DynamicTable};
 use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 
-type Indexed<'a> = (
-    &'a [u8],
-    &'a [u8],
-    Option<(&'a HeaderName, &'a HeaderValue)>,
-    usize,
-);
+type Indexed<'a> = (&'a [u8], &'a [u8], bool, usize);
 
 const MAX_TABLE_SIZE_UPDATES: u8 = 2;
 const VALUE_SLAB_SIZE: usize = 4 * 1024;
@@ -82,7 +76,7 @@ impl Decoder {
     pub fn decode_block(
         &mut self,
         src: &[u8],
-        mut each: impl FnMut(&[u8], &[u8], Typed),
+        mut each: impl FnMut(&[u8], &[u8], bool),
     ) -> Result<(), String> {
         let mut total_size = 0usize;
         let mut pos = 0;
@@ -96,10 +90,10 @@ impl Decoder {
             }
             size_updates_left = 0;
             if byte & 0x80 != 0 {
-                let (name, value, typed, consumed) = self.decode_indexed(src, pos)?;
+                let (name, value, valid, consumed) = self.decode_indexed(src, pos)?;
                 pos += consumed;
                 self.account(&mut total_size, name.len() + value.len())?;
-                each(name, value, typed.map(|(n, v)| (n.clone(), v.clone())));
+                each(name, value, valid);
                 continue;
             }
             let (prefix, mask, add_to_table) = match byte {
@@ -128,9 +122,9 @@ impl Decoder {
         if index == 0 {
             return Err("HPACK index 0 is invalid".into());
         }
-        let (name, value, typed) =
+        let (name, value, _, valid) =
             table::entry(index, &self.dynamic).ok_or_else(|| format!("invalid index {index}"))?;
-        Ok((name, value, typed, 1 + consumed))
+        Ok((name, value, valid, 1 + consumed))
     }
 
     fn account(&self, total_size: &mut usize, len: usize) -> Result<(), String> {
@@ -180,7 +174,7 @@ impl Decoder {
         mask: u8,
         add_to_table: bool,
         total_size: &mut usize,
-        each: &mut impl FnMut(&[u8], &[u8], Typed),
+        each: &mut impl FnMut(&[u8], &[u8], bool),
     ) -> Result<usize, String> {
         let byte = src[pos];
         let mut offset = pos + 1;
@@ -189,31 +183,20 @@ impl Decoder {
             integer::decode(byte & mask, prefix_bits, &src[offset..]).map_err(|e| e.to_string())?;
         offset += consumed;
 
-        let (name_slice, typed_name): (&[u8], Option<http::HeaderName>) = if name_index == 0 {
+        let (name_slice, name_valid): (&[u8], bool) = if name_index == 0 {
             let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
             offset += consumed;
-            let typed = parse_name(s);
-            (s, typed)
+            (s, crate::wire::is_valid_h2_name(s))
         } else {
-            let (n, _, entry_typed) = table::entry(name_index, &self.dynamic)
+            let (n, _, valid, _) = table::entry(name_index, &self.dynamic)
                 .ok_or_else(|| format!("invalid name index {name_index}"))?;
-            let typed = match entry_typed {
-                Some((typed, _)) => Some(typed.clone()),
-                None => parse_name(n),
-            };
-            (n, typed)
+            (n, valid)
         };
 
         let (value_slice, consumed) = decode_string_into(&src[offset..], &mut self.value_scratch)?;
         offset += consumed;
 
         let total_add = name_slice.len() + value_slice.len();
-        let valid = if typed_name.is_some() {
-            !name_slice.iter().any(u8::is_ascii_uppercase)
-                && crate::wire::is_valid_h2_value(value_slice)
-        } else {
-            crate::wire::is_valid_h2_field(name_slice, value_slice)
-        };
         if *total_size + total_add + table::ENTRY_OVERHEAD > self.max_header_list_size {
             *total_size += total_add + table::ENTRY_OVERHEAD;
             return Err(format!(
@@ -222,30 +205,13 @@ impl Decoder {
             ));
         }
         *total_size += total_add + table::ENTRY_OVERHEAD;
-        let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-            let value_bytes = alloc_from_slab(&mut self.value_slab, value_slice);
-            HeaderValue::from_maybe_shared(value_bytes)
-                .ok()
-                .map(|value| (name, value))
-        });
-        if !add_to_table {
-            each(name_slice, value_slice, typed);
-            return Ok(offset - pos);
-        }
-
-        match typed {
-            Some((name, value)) => {
-                let table_name = name.clone();
-                let table_value = value.clone();
-                each(name_slice, value_slice, Some((name, value)));
-                self.dynamic.insert_typed_pair(table_name, table_value);
-            }
-            None => {
-                let name = Bytes::copy_from_slice(name_slice);
-                let value = Bytes::copy_from_slice(value_slice);
-                each(name_slice, value_slice, None);
-                self.dynamic.insert(name, value);
-            }
+        let valid = name_valid && crate::wire::is_valid_h2_value(value_slice);
+        each(name_slice, value_slice, valid);
+        if add_to_table {
+            let name = table::name_bytes(name_index, &self.dynamic)
+                .unwrap_or_else(|| alloc_from_slab(&mut self.value_slab, name_slice));
+            let value = alloc_from_slab(&mut self.value_slab, value_slice);
+            self.dynamic.insert_checked(name, value, name_valid, valid);
         }
 
         Ok(offset - pos)
@@ -262,13 +228,6 @@ fn alloc_from_slab(slab: &mut BytesMut, value_slice: &[u8]) -> Bytes {
     }
     slab.extend_from_slice(value_slice);
     slab.split_to(value_slice.len()).freeze()
-}
-
-fn parse_name(name: &[u8]) -> Option<http::HeaderName> {
-    if name.starts_with(b":") {
-        return None;
-    }
-    http::HeaderName::from_bytes(name).ok()
 }
 
 fn decode_string_into<'a>(

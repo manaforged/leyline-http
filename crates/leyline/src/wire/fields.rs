@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use super::h1::{find_values, parse_head};
@@ -62,6 +62,13 @@ impl Seen {
         }
     }
 
+    #[inline]
+    pub(crate) fn note_name(&mut self, name: &[u8]) {
+        if let Some(fact) = Fact::named(name) {
+            self.note(fact);
+        }
+    }
+
     pub(crate) fn note(&mut self, fact: Fact) {
         match fact {
             Fact::Cookies => self.cookies = true,
@@ -104,70 +111,45 @@ impl Seen {
 
 static EMPTY_HEADER_MAP: std::sync::LazyLock<HeaderMap> = std::sync::LazyLock::new(HeaderMap::new);
 
-const HEADER_LIST_POOL_CAP: usize = 8;
-const HEADER_LIST_MAX_RETAIN_CAP: usize = 32;
-
-thread_local! {
-    static HEADER_LIST_POOL: std::cell::RefCell<Vec<Vec<(HeaderName, HeaderValue)>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+#[inline]
+pub(crate) fn pack_field(dst: &mut BytesMut, name: &[u8], value: &[u8]) {
+    dst.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    dst.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    dst.extend_from_slice(name);
+    dst.extend_from_slice(value);
 }
 
-#[derive(Default)]
-pub(crate) struct HeaderList(Vec<(HeaderName, HeaderValue)>);
-
-impl HeaderList {
-    pub(crate) fn with_capacity(cap: usize) -> Self {
-        let mut vec = HEADER_LIST_POOL
-            .try_with(|pool| pool.borrow_mut().pop())
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| Vec::with_capacity(cap));
-        if vec.capacity() < cap {
-            vec.reserve(cap - vec.len());
+fn iter_packed(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        if data.len() < 8 {
+            return None;
         }
-        Self(vec)
-    }
-
-    #[inline]
-    pub(crate) fn push(&mut self, pair: (HeaderName, HeaderValue)) {
-        self.0.push(pair);
-    }
-
-    pub(crate) fn into_vec(mut self) -> Vec<(HeaderName, HeaderValue)> {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl std::ops::Deref for HeaderList {
-    type Target = [(HeaderName, HeaderValue)];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Drop for HeaderList {
-    fn drop(&mut self) {
-        if self.0.capacity() == 0 || self.0.capacity() > HEADER_LIST_MAX_RETAIN_CAP {
-            return;
+        let nlen = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+        let vlen = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        let rest = &data[8..];
+        let total = nlen.checked_add(vlen)?;
+        if rest.len() < total {
+            return None;
         }
-        let mut vec = std::mem::take(&mut self.0);
-        vec.clear();
-        HEADER_LIST_POOL
-            .try_with(|pool| {
-                if let Ok(mut pool) = pool.try_borrow_mut()
-                    && pool.len() < HEADER_LIST_POOL_CAP
-                {
-                    pool.push(vec);
-                }
-            })
-            .unwrap_or(());
+        let name = &rest[..nlen];
+        let value = &rest[nlen..total];
+        data = &rest[total..];
+        Some((name, value))
+    })
+}
+
+fn build_packed(data: &[u8]) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(12);
+    for (name, value) in iter_packed(data) {
+        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name), HeaderValue::from_bytes(value)) {
+            out.append(n, v);
+        }
     }
+    out
 }
 
 enum SharedSource {
-    Pairs(Vec<(HeaderName, HeaderValue)>),
+    Packed(Bytes),
     Raw(Bytes),
 }
 
@@ -190,17 +172,14 @@ impl SharedFields {
     pub(crate) fn raw_bytes(&self) -> Option<&[u8]> {
         match &self.source {
             SharedSource::Raw(raw) => Some(raw),
-            SharedSource::Pairs(_) => None,
+            SharedSource::Packed(_) => None,
         }
     }
 
     fn map(&self) -> &HeaderMap {
         self.map.get_or_init(|| {
             Box::new(match &self.source {
-                SharedSource::Pairs(pairs) => pairs_to_map(
-                    pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
-                    pairs.len(),
-                ),
+                SharedSource::Packed(data) => build_packed(data),
                 SharedSource::Raw(raw) => build(raw),
             })
         })
@@ -218,8 +197,8 @@ enum Repr {
         seen: Seen,
         map: OnceLock<Box<HeaderMap>>,
     },
-    List {
-        pairs: HeaderList,
+    Packed {
+        data: Bytes,
         seen: Seen,
         map: OnceLock<Box<HeaderMap>>,
     },
@@ -235,9 +214,9 @@ impl Fields {
         })
     }
 
-    pub(crate) fn list(pairs: HeaderList, seen: Seen) -> Self {
-        Self(Repr::List {
-            pairs,
+    pub(crate) fn packed(data: Bytes, seen: Seen) -> Self {
+        Self(Repr::Packed {
+            data,
             seen,
             map: OnceLock::new(),
         })
@@ -249,8 +228,8 @@ impl Fields {
 
     pub(crate) fn into_shared(self) -> Result<Arc<SharedFields>, Self> {
         match self.0 {
-            Repr::List { pairs, seen, map } => Ok(Arc::new(SharedFields {
-                source: SharedSource::Pairs(pairs.into_vec()),
+            Repr::Packed { data, seen, map } => Ok(Arc::new(SharedFields {
+                source: SharedSource::Packed(data),
                 seen,
                 map,
             })),
@@ -265,12 +244,7 @@ impl Fields {
             Repr::Empty => &EMPTY_HEADER_MAP,
             Repr::Map(map) => map,
             Repr::Raw { head, map, .. } => map.get_or_init(|| Box::new(build(head))),
-            Repr::List { pairs, map, .. } => map.get_or_init(|| {
-                Box::new(pairs_to_map(
-                    pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
-                    pairs.len(),
-                ))
-            }),
+            Repr::Packed { data, map, .. } => map.get_or_init(|| Box::new(build_packed(data))),
             Repr::Shared(shared) => shared.map(),
         }
     }
@@ -283,14 +257,9 @@ impl Fields {
             Repr::Raw { head, map, .. } => {
                 map.into_inner().map_or_else(|| build(&head), |map| *map)
             }
-            Repr::List { pairs, map, .. } => map.into_inner().map_or_else(
-                || {
-                    let pairs = pairs.into_vec();
-                    let len = pairs.len();
-                    pairs_to_map(pairs.into_iter(), len)
-                },
-                |map| *map,
-            ),
+            Repr::Packed { data, map, .. } => map
+                .into_inner()
+                .map_or_else(|| build_packed(&data), |map| *map),
             Repr::Shared(shared) => shared.map().clone(),
         }
     }
@@ -305,7 +274,7 @@ impl Fields {
         match &self.0 {
             Repr::Empty => Seen::default(),
             Repr::Map(map) => Seen::of(map),
-            Repr::Raw { seen, .. } | Repr::List { seen, .. } => *seen,
+            Repr::Raw { seen, .. } | Repr::Packed { seen, .. } => *seen,
             Repr::Shared(shared) => shared.seen,
         }
     }
@@ -314,31 +283,18 @@ impl Fields {
         match &self.0 {
             Repr::Empty => false,
             Repr::Raw { head, map, .. } if map.get().is_none() => find_values(head, name, hit),
-            Repr::List { pairs, map, .. } if map.get().is_none() => pairs
-                .iter()
-                .filter(|(k, _)| k == name)
-                .any(|(_, v)| hit(v.as_bytes())),
+            Repr::Packed { data, map, .. } if map.get().is_none() => iter_packed(data)
+                .filter(|(k, _)| *k == name.as_str().as_bytes())
+                .any(|(_, v)| hit(v)),
             Repr::Shared(shared) if shared.map.get().is_none() => match &shared.source {
-                SharedSource::Pairs(pairs) => pairs
-                    .iter()
-                    .filter(|(k, _)| k == name)
-                    .any(|(_, v)| hit(v.as_bytes())),
+                SharedSource::Packed(data) => iter_packed(data)
+                    .filter(|(k, _)| *k == name.as_str().as_bytes())
+                    .any(|(_, v)| hit(v)),
                 SharedSource::Raw(raw) => find_values(raw, name, hit),
             },
             _ => self.map().get_all(name).iter().any(|v| hit(v.as_bytes())),
         }
     }
-}
-
-fn pairs_to_map(
-    pairs: impl Iterator<Item = (HeaderName, HeaderValue)>,
-    capacity: usize,
-) -> HeaderMap {
-    let mut out = HeaderMap::with_capacity(capacity);
-    for (name, value) in pairs {
-        out.append(name, value);
-    }
-    out
 }
 
 fn build(head: &Bytes) -> HeaderMap {
