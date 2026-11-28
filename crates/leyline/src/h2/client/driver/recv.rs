@@ -137,7 +137,20 @@ impl StreamActor {
     }
 }
 
+pub(super) const INLINE_HEADERS_MAX: usize = 512;
+
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
+    #[inline]
+    pub(super) fn can_inline_headers(&self, header: &FrameHeader) -> bool {
+        self.peer_greeted
+            && header.frame_type == FrameType::Headers as u8
+            && header.stream_id % 2 == 1
+            && header.stream_id < self.next_stream_id
+            && (header.flags & (flags::PADDED | flags::PRIORITY)) == 0
+            && (header.flags & flags::END_HEADERS) != 0
+            && (header.length as usize) <= INLINE_HEADERS_MAX
+    }
+
     pub(super) fn on_inbound_frame_sync(&mut self, frame: Frame) -> Result<Option<Frame>, H2Error> {
         if !self.peer_greeted && !matches!(&frame, Frame::Settings(s) if !s.ack) {
             return Err(H2Error::Connection {

@@ -153,18 +153,7 @@ impl Shutdown {
     pub(crate) fn wait(&self) -> Wait<'_> {
         Wait {
             shutdown: self,
-            shard: shard(),
-            deadline_ms: NO_DEADLINE,
-            slot: None,
-        }
-    }
-
-    pub(crate) fn wait_coarse(&self, at: tokio::time::Instant) -> Wait<'_> {
-        Wait {
-            shutdown: self,
-            shard: shard(),
-            deadline_ms: Self::instant_ms(at),
-            slot: None,
+            slot: WaitSlot::new(),
         }
     }
 
@@ -342,16 +331,27 @@ fn shard() -> usize {
     crate::util::thread_ticket() & (SHARDS - 1)
 }
 
-pub(crate) struct Wait<'a> {
-    shutdown: &'a Shutdown,
+pub(crate) struct WaitSlot {
     shard: usize,
     deadline_ms: u64,
     slot: Option<Arc<WaiterSlot>>,
 }
 
-impl<'a> Wait<'a> {
-    pub(crate) fn shutdown(&self) -> &'a Shutdown {
-        self.shutdown
+impl WaitSlot {
+    pub(crate) fn new() -> Self {
+        Self::with_deadline(NO_DEADLINE)
+    }
+
+    pub(crate) fn coarse(at: tokio::time::Instant) -> Self {
+        Self::with_deadline(Shutdown::instant_ms(at))
+    }
+
+    fn with_deadline(deadline_ms: u64) -> Self {
+        Self {
+            shard: shard(),
+            deadline_ms,
+            slot: None,
+        }
     }
 
     pub(crate) fn shard(&self) -> usize {
@@ -362,26 +362,23 @@ impl<'a> Wait<'a> {
         self.deadline_ms
     }
 
-    pub(crate) fn poll_wake(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        if this.shutdown.is_stopped() {
+    pub(crate) fn poll_wake(&mut self, shutdown: &Shutdown, cx: &mut Context<'_>) -> Poll<()> {
+        if shutdown.is_stopped() {
             return Poll::Ready(());
         }
-        let slot = this
-            .slot
-            .get_or_insert_with(|| this.shutdown.acquire_slot());
+        let slot = self.slot.get_or_insert_with(|| shutdown.acquire_slot());
         let mut waker = crate::util::lock(&slot.waker);
-        if this.shutdown.is_stopped() {
+        if shutdown.is_stopped() {
             return Poll::Ready(());
         }
         crate::util::set_waker(&mut waker, cx.waker());
-        slot.deadline_ms.store(this.deadline_ms, Ordering::Release);
+        slot.deadline_ms.store(self.deadline_ms, Ordering::Release);
         slot.armed.store(true, Ordering::Release);
         Poll::Pending
     }
 }
 
-impl Drop for Wait<'_> {
+impl Drop for WaitSlot {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
             slot.armed.store(false, Ordering::Release);
@@ -390,11 +387,17 @@ impl Drop for Wait<'_> {
     }
 }
 
+pub(crate) struct Wait<'a> {
+    shutdown: &'a Shutdown,
+    slot: WaitSlot,
+}
+
 impl Future for Wait<'_> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.poll_wake(cx)
+        let this = self.get_mut();
+        this.slot.poll_wake(this.shutdown, cx)
     }
 }
 

@@ -96,7 +96,7 @@ impl FrameReader {
         Ok(header)
     }
 
-    pub(crate) fn try_next_buffered(&mut self) -> Option<Result<Frame, H2Error>> {
+    pub(crate) fn try_next_buffered_header(&mut self) -> Option<Result<FrameHeader, H2Error>> {
         if self.header.is_none() {
             if self.buf.len() < FRAME_HEADER_LEN {
                 return None;
@@ -110,9 +110,17 @@ impl FrameReader {
         if self.buf.len() < len {
             return None;
         }
-        let header = self.header.take()?;
-        let payload = self.buf.split_to(len).freeze();
-        Some(Frame::parse(header, payload))
+        Some(Ok(self.header.take()?))
+    }
+
+    pub(crate) fn consume_inline_payload(&mut self, dst: &mut [u8], len: usize) {
+        dst[..len].copy_from_slice(&self.buf[..len]);
+        self.buf.advance(len);
+    }
+
+    pub(crate) fn parse_buffered_payload(&mut self, header: FrameHeader) -> Result<Frame, H2Error> {
+        let payload = self.buf.split_to(header.length as usize).freeze();
+        Frame::parse(header, payload)
     }
 
     pub fn poll_next<R: AsyncRead + Unpin + ?Sized>(
@@ -120,11 +128,10 @@ impl FrameReader {
         io: &mut R,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Frame>, H2Error>> {
-        if let Some(frame) = self.try_next_buffered() {
-            return Poll::Ready(frame.map(Some));
-        }
         if self.header.is_none() {
-            if !ready!(self.poll_fill(io, cx, FRAME_HEADER_LEN))? {
+            if self.buf.len() < FRAME_HEADER_LEN
+                && !ready!(self.poll_fill(io, cx, FRAME_HEADER_LEN))?
+            {
                 if self.buf.is_empty() {
                     return Poll::Ready(Ok(None));
                 }
@@ -137,7 +144,7 @@ impl FrameReader {
         }
 
         let len = self.header.as_ref().map_or(0, |h| h.length) as usize;
-        if !ready!(self.poll_fill(io, cx, len))? {
+        if self.buf.len() < len && !ready!(self.poll_fill(io, cx, len))? {
             return Poll::Ready(Err(H2Error::Io(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "peer closed mid-frame-payload",
@@ -145,8 +152,7 @@ impl FrameReader {
         }
 
         let header = self.header.take().expect("header set above");
-        let payload = self.buf.split_to(len).freeze();
-        Poll::Ready(Frame::parse(header, payload).map(Some))
+        Poll::Ready(self.parse_buffered_payload(header).map(Some))
     }
 
     #[cfg(any(test, feature = "bench-internals"))]

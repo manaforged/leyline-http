@@ -28,6 +28,21 @@ use crate::wire::{
     Fields, ResponseState, ResponseTiming, Scheme, TlsInfo, TransportBody, TransportResponse,
 };
 
+const MAX_CACHED_H1_HEAD_BYTES: usize = 2048;
+
+fn head_fingerprint(raw: &[u8], is_head: bool) -> u64 {
+    let mut hash: u64 = if is_head {
+        0xcbf2_9ce4_8422_2325
+    } else {
+        0x8422_2325_cbf2_9ce4
+    };
+    for &byte in raw {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash | 1
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Writing,
@@ -35,8 +50,7 @@ enum Phase {
     Reading,
 }
 
-pub(in crate::core::session) struct FastH1<'a> {
-    session: &'a Session,
+pub(in crate::core::session) struct FastH1 {
     attempt: Option<DraftBox>,
     permit: Option<H1Permit>,
     slot: Option<H1Slot>,
@@ -51,11 +65,12 @@ pub(in crate::core::session) struct FastH1<'a> {
     scheme: Scheme,
 }
 
-impl<'a> FastH1<'a> {
+impl FastH1 {
     pub(in crate::core::session) fn poll_step(
         self: Pin<&mut Self>,
+        session: &Session,
         cx: &mut Context<'_>,
-    ) -> FastPoll<'a> {
+    ) -> FastPoll {
         let this = self.get_mut();
         loop {
             match this.phase {
@@ -69,8 +84,10 @@ impl<'a> FastH1<'a> {
                     match Pin::new(slot.io.as_mut()).poll_write(cx, &slot.buf[written..]) {
                         Poll::Pending => return FastPoll::Pending,
                         Poll::Ready(Ok(0)) => {
-                            return this
-                                .fail_io(std::io::Error::from(std::io::ErrorKind::WriteZero));
+                            return this.fail_io(
+                                session,
+                                std::io::Error::from(std::io::ErrorKind::WriteZero),
+                            );
                         }
                         Poll::Ready(Ok(n)) => {
                             this.written += n;
@@ -78,7 +95,7 @@ impl<'a> FastH1<'a> {
                                 this.phase = Phase::Flushing;
                             }
                         }
-                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
                     }
                 }
                 Phase::Flushing => {
@@ -93,7 +110,7 @@ impl<'a> FastH1<'a> {
                             slot.buf.clear();
                             this.phase = Phase::Reading;
                         }
-                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
                     }
                 }
                 Phase::Reading => {
@@ -108,24 +125,71 @@ impl<'a> FastH1<'a> {
                                 let body_start = header_end + 4;
                                 this.head_bytes += body_start;
                                 if this.head_bytes > MAX_H1_HEADER_BYTES {
-                                    return this.fail_h1(headers_too_large());
+                                    return this.fail_h1(session, headers_too_large());
                                 }
                                 let method = &this
                                     .attempt
                                     .as_ref()
                                     .expect("invariant: FastH1 has attempt")
                                     .method;
+                                let is_head = *method == http::Method::HEAD;
+                                if this.head_bytes == body_start
+                                    && let Some(cached) = &slot.last_resp
+                                    && cached.is_head == is_head
+                                    && cached.fields.raw_bytes() == Some(&slot.buf[..header_end])
+                                {
+                                    let headers = Fields::shared(Arc::clone(&cached.fields));
+                                    let status = cached.status;
+                                    let minor = cached.minor;
+                                    let framing = cached.framing;
+                                    slot.buf.advance(body_start);
+                                    let initial_body = std::mem::take(&mut slot.buf);
+                                    let head = H1Head {
+                                        status,
+                                        headers,
+                                        minor,
+                                        framing,
+                                        initial_body,
+                                    };
+                                    return this.finish_head(session, head);
+                                }
                                 match final_head(
                                     &slot.buf[..header_end],
                                     method,
                                     &mut this.response_state,
                                 ) {
                                     Ok(Some((status, minor, framing, seen))) => {
-                                        let headers = Fields::raw(
-                                            slot.buf.split_to(header_end).freeze(),
-                                            seen,
-                                        );
-                                        slot.buf.advance(4);
+                                        let headers = if this.head_bytes == body_start
+                                            && header_end <= MAX_CACHED_H1_HEAD_BYTES
+                                        {
+                                            let fp =
+                                                head_fingerprint(&slot.buf[..header_end], is_head);
+                                            if slot.last_resp_hash == fp {
+                                                let shared = crate::wire::SharedFields::from_raw(
+                                                    &slot.buf[..header_end],
+                                                    seen,
+                                                );
+                                                slot.buf.advance(body_start);
+                                                slot.last_resp =
+                                                    Some(crate::pool::types::CachedH1Resp {
+                                                        fields: Arc::clone(&shared),
+                                                        is_head,
+                                                        status,
+                                                        minor,
+                                                        framing,
+                                                    });
+                                                Fields::shared(shared)
+                                            } else {
+                                                slot.last_resp_hash = fp;
+                                                let raw = slot.buf.split_to(header_end).freeze();
+                                                slot.buf.advance(4);
+                                                Fields::raw(raw, seen)
+                                            }
+                                        } else {
+                                            let raw = slot.buf.split_to(header_end).freeze();
+                                            slot.buf.advance(4);
+                                            Fields::raw(raw, seen)
+                                        };
                                         let initial_body = std::mem::take(&mut slot.buf);
                                         let head = H1Head {
                                             status,
@@ -134,24 +198,29 @@ impl<'a> FastH1<'a> {
                                             framing,
                                             initial_body,
                                         };
-                                        return this.finish_head(head);
+                                        return this.finish_head(session, head);
                                     }
                                     Ok(None) => {
                                         slot.buf.advance(body_start);
                                         continue;
                                     }
-                                    Err(err) => return this.fail_h1(H1Error::Request(err)),
+                                    Err(err) => {
+                                        return this.fail_h1(session, H1Error::Request(err));
+                                    }
                                 }
                             }
                             HeaderEnd::BareLf => {
-                                return this.fail_h1(H1Error::Request(malformed(
-                                    "HTTP/1.1 head has a bare LF line ending",
-                                )));
+                                return this.fail_h1(
+                                    session,
+                                    H1Error::Request(malformed(
+                                        "HTTP/1.1 head has a bare LF line ending",
+                                    )),
+                                );
                             }
                             HeaderEnd::Incomplete => {}
                         }
                         if slot.buf.len() > MAX_H1_HEADER_BYTES {
-                            return this.fail_h1(headers_too_large());
+                            return this.fail_h1(session, headers_too_large());
                         }
                     }
                     if slot.buf.capacity() - slot.buf.len() < READ_SLAB_MIN_SPARE {
@@ -165,17 +234,17 @@ impl<'a> FastH1<'a> {
                     ) {
                         Poll::Pending => return FastPoll::Pending,
                         Poll::Ready(Ok(0)) => {
-                            return this.fail_h1(closed("before HTTP/1.1 headers"));
+                            return this.fail_h1(session, closed("before HTTP/1.1 headers"));
                         }
                         Poll::Ready(Ok(_)) => {}
-                        Poll::Ready(Err(err)) => return this.fail_io(err),
+                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
                     }
                 }
             }
         }
     }
 
-    fn finish_head(&mut self, mut head: H1Head) -> FastPoll<'a> {
+    fn finish_head(&mut self, session: &Session, mut head: H1Head) -> FastPoll {
         let attempt = self
             .attempt
             .take()
@@ -203,17 +272,17 @@ impl<'a> FastH1<'a> {
         let excess = has_excess(head.framing, head.initial_body.len());
 
         let Some(body) = buffered_body(&mut head, body_limit) else {
-            return FastPoll::Fallback(Box::pin(self.session.finish_fast_h1_body(
-                attempt,
-                slot,
-                head,
-                tls,
-                permit,
-                reusable,
-                self.started,
-                self.protocol,
-                self.scheme,
-            )));
+            let owned = session.clone();
+            let started = self.started;
+            let protocol = self.protocol;
+            let scheme = self.scheme;
+            return FastPoll::Fallback(Box::pin(async move {
+                owned
+                    .finish_fast_h1_body(
+                        attempt, slot, head, tls, permit, reusable, started, protocol, scheme,
+                    )
+                    .await
+            }));
         };
 
         let now = Instant::now();
@@ -224,20 +293,20 @@ impl<'a> FastH1<'a> {
                 .map(H1Permit::entry)
                 .filter(|e| !e.is_detached())
             {
-                self.session
+                session
                     .inner
                     .pool
                     .return_h1_entry(entry, slot, tls.clone(), now);
             } else if let Ok((h, port)) = crate::wire::host_port(url) {
                 let key = h1_key(
-                    &self.session.inner.pool,
+                    &session.inner.pool,
                     self.scheme,
                     h,
                     port,
                     None,
                     self.protocol == Protocol::Http1,
                 );
-                self.session
+                session
                     .inner
                     .pool
                     .return_h1_direct(None, &key, slot, tls.clone());
@@ -267,17 +336,16 @@ impl<'a> FastH1<'a> {
             ResponseTiming::span(elapsed),
             ResponseTiming::span(elapsed),
         );
-        self.session
-            .finish_fast_response(attempt, leg, self.protocol)
+        session.finish_fast_response(attempt, leg, self.protocol)
     }
 
     #[cold]
-    fn fail_io(&mut self, err: std::io::Error) -> FastPoll<'a> {
-        self.fail_h1(H1Error::from(err))
+    fn fail_io(&mut self, session: &Session, err: std::io::Error) -> FastPoll {
+        self.fail_h1(session, H1Error::from(err))
     }
 
     #[cold]
-    fn fail_h1(&mut self, err: H1Error) -> FastPoll<'a> {
+    fn fail_h1(&mut self, session: &Session, err: H1Error) -> FastPoll {
         self.slot = None;
         self.tls = None;
         self.permit = None;
@@ -285,10 +353,7 @@ impl<'a> FastH1<'a> {
             .attempt
             .take()
             .expect("invariant: FastH1 polled after completion");
-        match self
-            .session
-            .handle_fast_h1_error(attempt, err, self.protocol, self.scheme)
-        {
+        match session.handle_fast_h1_error(attempt, err, self.protocol, self.scheme) {
             Ok(fallback) => FastPoll::Fallback(fallback),
             Err(error) => FastPoll::Ready(Err(error)),
         }
@@ -297,14 +362,14 @@ impl<'a> FastH1<'a> {
 
 impl Session {
     #[cold]
-    fn handle_fast_h1_error<'a>(
-        &'a self,
+    fn handle_fast_h1_error(
+        &self,
         mut attempt: DraftBox,
         err: H1Error,
         protocol: Protocol,
         scheme: Scheme,
     ) -> std::result::Result<
-        Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send + 'a>>,
+        Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send>>,
         crate::error::Error,
     > {
         let is_conn = matches!(err, H1Error::Connection(_));
@@ -427,7 +492,7 @@ impl Session {
         &self,
         attempt: DraftBox,
         protocol: Protocol,
-    ) -> std::result::Result<FastH1<'_>, DraftBox> {
+    ) -> std::result::Result<FastH1, DraftBox> {
         if !matches!(protocol, Protocol::Http1 | Protocol::Auto)
             || !self.can_use_fast_path(&attempt)
         {
@@ -523,7 +588,6 @@ impl Session {
             http::Version::HTTP_11,
         );
         Ok(FastH1 {
-            session: self,
             attempt: Some(attempt),
             permit: Some(permit),
             slot: Some(slot),

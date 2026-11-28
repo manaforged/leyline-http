@@ -23,14 +23,13 @@ use crate::trace;
 use crate::util::{is_redirect_status, redirect_target, request_target};
 use crate::wire::{Body, BodyKind, ResponseMode, Scheme, TlsInfo, TransportResponse};
 
-pub(in crate::core::session) enum FastPoll<'a> {
+pub(in crate::core::session) enum FastPoll {
     Ready(Result<Response>),
-    Fallback(Pin<Box<dyn Future<Output = Result<Response>> + Send + 'a>>),
+    Fallback(Pin<Box<dyn Future<Output = Result<Response>> + Send>>),
     Pending,
 }
 
-pub(in crate::core::session) struct FastH2<'a> {
-    session: &'a Session,
+pub(in crate::core::session) struct FastH2 {
     attempt: Option<DraftBox>,
     rx: ResponseRx,
     conn: H2Client,
@@ -41,11 +40,12 @@ pub(in crate::core::session) struct FastH2<'a> {
     protocol: Protocol,
 }
 
-impl<'a> FastH2<'a> {
+impl FastH2 {
     pub(in crate::core::session) fn poll_step(
         mut self: Pin<&mut Self>,
+        session: &Session,
         cx: &mut Context<'_>,
-    ) -> FastPoll<'a> {
+    ) -> FastPoll {
         let res = match Pin::new(&mut self.rx).poll(cx) {
             Poll::Pending => return FastPoll::Pending,
             Poll::Ready(res) => res,
@@ -59,13 +59,19 @@ impl<'a> FastH2<'a> {
             .take()
             .expect("invariant: FastH2 polled after completion");
         match res {
-            Ok(resp) => self.finish_ok(attempt, tls, resp),
-            Err(err) => self.finish_err(attempt, err),
+            Ok(resp) => self.finish_ok(session, attempt, tls, resp),
+            Err(err) => self.finish_err(session, attempt, err),
         }
     }
 
     #[inline]
-    fn finish_ok(&self, attempt: DraftBox, tls: TlsInfo, resp: TransportResponse) -> FastPoll<'a> {
+    fn finish_ok(
+        &self,
+        session: &Session,
+        attempt: DraftBox,
+        tls: TlsInfo,
+        resp: TransportResponse,
+    ) -> FastPoll {
         if tracing::enabled!(tracing::Level::DEBUG) {
             tracing::Span::current().record("pool.hit", true);
         }
@@ -75,12 +81,11 @@ impl<'a> FastH2<'a> {
             .expect("invariant: send stores the prepared URL before the attempt");
         let host = url.host_str().unwrap_or("");
         let leg = answered(resp, host, tls, self.connect_ms, self.started, self.started);
-        self.session
-            .finish_fast_response(attempt, leg, self.protocol)
+        session.finish_fast_response(attempt, leg, self.protocol)
     }
 
     #[cold]
-    fn finish_err(&self, mut attempt: DraftBox, err: H2Error) -> FastPoll<'a> {
+    fn finish_err(&self, session: &Session, mut attempt: DraftBox, err: H2Error) -> FastPoll {
         let url = attempt
             .url
             .as_ref()
@@ -88,8 +93,7 @@ impl<'a> FastH2<'a> {
         let Ok((host, port)) = crate::wire::host_port(url) else {
             return FastPoll::Ready(Err(err.into()));
         };
-        let mut key = self
-            .session
+        let mut key = session
             .inner
             .pool
             .key(Scheme::Https, host, port, None, Carrier::Tcp);
@@ -100,7 +104,7 @@ impl<'a> FastH2<'a> {
             method: &attempt.method,
             stale_resend: !attempt.carry.retrying,
         };
-        match self.session.inner.pool.resend(
+        match session.inner.pool.resend(
             &key,
             &self.conn,
             h2_failure(&err),
@@ -110,7 +114,7 @@ impl<'a> FastH2<'a> {
         ) {
             Ok(_) => {
                 attempt.carry.retrying = true;
-                FastPoll::Fallback(self.session.execute_fallback(attempt, self.protocol, None))
+                FastPoll::Fallback(session.execute_fallback(attempt, self.protocol, None))
             }
             Err(e) => FastPoll::Ready(Err(e)),
         }
@@ -232,7 +236,7 @@ impl Session {
         &self,
         attempt: DraftBox,
         protocol: Protocol,
-    ) -> std::result::Result<FastH2<'_>, DraftBox> {
+    ) -> std::result::Result<FastH2, DraftBox> {
         if !matches!(protocol, Protocol::Http2 | Protocol::Auto)
             || !self.can_use_fast_path(&attempt)
         {
@@ -311,7 +315,6 @@ impl Session {
             http::Version::HTTP_2,
         );
         Ok(FastH2 {
-            session: self,
             attempt: Some(attempt),
             rx,
             conn: opened.conn,
@@ -324,12 +327,12 @@ impl Session {
     }
 
     #[inline]
-    pub(super) fn finish_fast_response<'a>(
-        &'a self,
+    pub(super) fn finish_fast_response(
+        &self,
         mut attempt: DraftBox,
         leg: TransportResponse,
         protocol: Protocol,
-    ) -> FastPoll<'a> {
+    ) -> FastPoll {
         let url = attempt
             .url
             .as_ref()
@@ -345,9 +348,12 @@ impl Session {
             && let Some(hop) = redirect_policy.approved_hop(code, url, &location, &[])
         {
             let location = location.into_owned();
-            return FastPoll::Fallback(Box::pin(
-                self.finish_fast_redirect(attempt, leg, hop, location, protocol),
-            ));
+            let session = self.clone();
+            return FastPoll::Fallback(Box::pin(async move {
+                session
+                    .finish_fast_redirect(attempt, leg, hop, location, protocol)
+                    .await
+            }));
         }
         let url = attempt
             .url
@@ -397,19 +403,24 @@ impl Session {
             .await
     }
 
-    pub(in crate::core::session) fn execute_fallback<'a>(
-        &'a self,
+    pub(in crate::core::session) fn execute_fallback(
+        &self,
         attempt: DraftBox,
         protocol: Protocol,
         pre: Option<Box<Journey>>,
-    ) -> Pin<Box<dyn Future<Output = Result<Response>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> {
+        let session = self.clone();
         let direct = self.inner.cache.is_none() && self.proxy_pool().is_none();
         if direct && protocol == Protocol::Http2 {
-            Box::pin(self.execute_inner::<H2DirectMode>(attempt, pre))
+            Box::pin(async move { session.execute_inner::<H2DirectMode>(attempt, pre).await })
         } else if direct && protocol == Protocol::Http1 {
-            Box::pin(self.execute_inner::<super::H1DirectMode>(attempt, pre))
+            Box::pin(async move {
+                session
+                    .execute_inner::<super::H1DirectMode>(attempt, pre)
+                    .await
+            })
         } else {
-            Box::pin(self.execute_inner::<FullMode>(attempt, pre))
+            Box::pin(async move { session.execute_inner::<FullMode>(attempt, pre).await })
         }
     }
 }

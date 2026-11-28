@@ -138,14 +138,20 @@ struct CommandQueueInner {
     waker: Option<Waker>,
 }
 
+#[repr(align(128))]
+struct Waiters {
+    waiting: AtomicUsize,
+    space: Notify,
+}
+
 struct Queue {
     inner: Mutex<CommandQueueInner>,
     queued: AtomicUsize,
     has_items: AtomicBool,
     tx_closed: AtomicBool,
     tx_count: AtomicUsize,
-    space: Notify,
     capacity: usize,
+    waiters: Waiters,
 }
 
 pub(crate) struct CommandTx {
@@ -180,6 +186,7 @@ impl Drop for CommandTx {
 pub(super) struct CommandRx {
     queue: Arc<Queue>,
     local: VecDeque<CommandSlot>,
+    pending_sub: usize,
 }
 
 pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
@@ -194,8 +201,11 @@ pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
         has_items: AtomicBool::new(false),
         tx_closed: AtomicBool::new(false),
         tx_count: AtomicUsize::new(1),
-        space: Notify::new(),
         capacity,
+        waiters: Waiters {
+            waiting: AtomicUsize::new(0),
+            space: Notify::new(),
+        },
     });
     (
         CommandTx {
@@ -204,6 +214,7 @@ pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
         CommandRx {
             queue,
             local: VecDeque::new(),
+            pending_sub: 0,
         },
     )
 }
@@ -211,6 +222,14 @@ pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
 pub(crate) enum CommandSendError {
     Full(DriverCommand),
     Closed(DriverCommand),
+}
+
+struct WaitingGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl CommandTx {
@@ -241,15 +260,17 @@ impl CommandTx {
         &self,
         mut cmd: DriverCommand,
     ) -> Result<(), mpsc::error::SendError<DriverCommand>> {
+        self.queue.waiters.waiting.fetch_add(1, Ordering::AcqRel);
+        let _guard = WaitingGuard(&self.queue.waiters.waiting);
         let mut waited = false;
         loop {
-            let space = self.queue.space.notified();
+            let space = self.queue.waiters.space.notified();
             tokio::pin!(space);
             space.as_mut().enable();
             match self.try_send(cmd) {
                 Ok(()) => {
                     if waited && self.queue.queued.load(Ordering::Acquire) < self.queue.capacity {
-                        self.queue.space.notify_one();
+                        self.queue.waiters.space.notify_one();
                     }
                     return Ok(());
                 }
@@ -278,6 +299,7 @@ impl CommandTx {
 impl Drop for CommandRx {
     fn drop(&mut self) {
         self.local.clear();
+        self.pending_sub = 0;
         let drained = {
             let mut inner = crate::util::lock(&self.queue.inner);
             inner.rx_closed = true;
@@ -287,14 +309,34 @@ impl Drop for CommandRx {
             drained
         };
         drop(drained);
-        self.queue.space.notify_waiters();
+        self.queue.waiters.space.notify_waiters();
     }
 }
 
+const COMMAND_SUB_BATCH: usize = 32;
+
 impl CommandRx {
-    fn taken(&self, cmd: DriverCommand) -> DriverCommand {
-        if self.queue.queued.fetch_sub(1, Ordering::AcqRel) >= self.queue.capacity {
-            self.queue.space.notify_one();
+    pub(super) fn flush_taken(&mut self) {
+        let n = std::mem::take(&mut self.pending_sub);
+        if n == 0 {
+            return;
+        }
+        if self.queue.queued.fetch_sub(n, Ordering::AcqRel) >= self.queue.capacity {
+            if n == 1 {
+                self.queue.waiters.space.notify_one();
+            } else {
+                self.queue.waiters.space.notify_waiters();
+            }
+        }
+    }
+
+    fn taken(&mut self, cmd: DriverCommand) -> DriverCommand {
+        self.pending_sub += 1;
+        if self.local.is_empty()
+            || self.pending_sub >= COMMAND_SUB_BATCH
+            || self.queue.waiters.waiting.load(Ordering::Acquire) > 0
+        {
+            self.flush_taken();
         }
         cmd
     }
@@ -312,6 +354,7 @@ impl CommandRx {
         if let Some(cmd) = self.local.pop_front() {
             return Poll::Ready(Some(self.taken(cmd)));
         }
+        self.flush_taken();
         let popped = {
             let mut inner = crate::util::lock(&self.queue.inner);
             if !inner.items.is_empty() {
@@ -331,6 +374,7 @@ impl CommandRx {
         if let Some(cmd) = self.local.pop_front() {
             return Ok(self.taken(cmd));
         }
+        self.flush_taken();
         if !self.queue.has_items.load(Ordering::Acquire)
             && !self.queue.tx_closed.load(Ordering::Acquire)
         {
@@ -351,7 +395,10 @@ impl CommandRx {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.queue.queued.load(Ordering::Acquire)
+        self.queue
+            .queued
+            .load(Ordering::Acquire)
+            .saturating_sub(self.pending_sub)
     }
 }
 

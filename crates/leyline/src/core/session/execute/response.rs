@@ -151,26 +151,27 @@ impl Session {
         let (body, headers) = self.finalize_sync_body(body, headers, false, &rules, deadline)?;
         let mut timing = crate::wire::ResponseTiming::accumulator();
         timing.add_leg(&leg_timing);
+        let extras = trailers.map(|trailers| {
+            Box::new(crate::core::response::ResponseExtras {
+                trailers: Some(trailers),
+                ..Default::default()
+            })
+        });
         let mut response = Response::from_parts(crate::core::response::Parts {
             status,
             headers,
             body,
             url,
-            redirect_chain: Vec::new(),
             version,
-            trailers,
-            request_headers: Vec::new(),
             tls,
-            request_method: None,
-            audit_tls: None,
-            audit_cache: std::sync::OnceLock::new(),
             compression: rules,
             timing,
             attempts: 1,
-            proxy: None,
-            block: None,
+            extras,
         });
-        response.parts.block = self.inner.inputs.block_rules.check(&response).map(Box::new);
+        if let Some(block) = self.inner.inputs.block_rules.check(&response) {
+            response.set_block(block);
+        }
         Ok(response)
     }
 
@@ -265,26 +266,33 @@ impl Session {
         if !audit_headers.is_empty() {
             audit_headers.retain(|(name, value)| crate::wire::sent_on(version, name, value));
         }
+        let has_extras =
+            trailers.is_some() || !journey.chain.is_empty() || !audit_headers.is_empty() || audited;
+        let extras = has_extras.then(|| {
+            Box::new(crate::core::response::ResponseExtras {
+                trailers,
+                redirect_chain: journey.chain,
+                request_headers: audit_headers,
+                request_method: audited.then_some(journey.method),
+                audit_tls: self.inner.audit_tls.clone(),
+                ..Default::default()
+            })
+        });
         let mut response = Response::from_parts(crate::core::response::Parts {
             status,
             headers,
             body,
             url: journey.url,
-            redirect_chain: journey.chain,
             version,
-            trailers,
-            request_headers: audit_headers,
             tls,
-            request_method: audited.then_some(journey.method),
-            audit_tls: self.inner.audit_tls.clone(),
-            audit_cache: std::sync::OnceLock::new(),
             compression: rules,
             timing: journey.timing,
             attempts: 1,
-            proxy: None,
-            block: None,
+            extras,
         });
-        response.parts.block = self.inner.inputs.block_rules.check(&response).map(Box::new);
+        if let Some(block) = self.inner.inputs.block_rules.check(&response) {
+            response.set_block(block);
+        }
         response
     }
 
@@ -306,7 +314,38 @@ impl Session {
         ))
     }
 
+    #[inline]
     fn finalize_sync_body(
+        &self,
+        resp_body_shape: crate::wire::TransportBody,
+        resp_headers: Fields,
+        keep_stream: bool,
+        rules: &BodyRules,
+        deadline: &Deadline,
+    ) -> Result<(crate::core::response::ResponseBody, Fields)> {
+        if let crate::wire::TransportBody::Buffered(buf) = resp_body_shape {
+            BodyLimit::session(rules.max_body_size)
+                .admit(0, buf.len())
+                .map_err(BodyLimit::error)?;
+            if !keep_stream && !resp_headers.seen().encoded {
+                return Ok((
+                    crate::core::response::ResponseBody::Buffered(buf),
+                    resp_headers,
+                ));
+            }
+            return self.finalize_sync_body_slow(
+                crate::wire::TransportBody::Buffered(buf),
+                resp_headers,
+                keep_stream,
+                rules,
+                deadline,
+            );
+        }
+        self.finalize_sync_body_slow(resp_body_shape, resp_headers, keep_stream, rules, deadline)
+    }
+
+    #[cold]
+    fn finalize_sync_body_slow(
         &self,
         resp_body_shape: crate::wire::TransportBody,
         resp_headers: Fields,
@@ -327,20 +366,12 @@ impl Session {
                 )
             }
             crate::wire::TransportBody::Buffered(buf) => {
-                BodyLimit::session(rules.max_body_size)
-                    .admit(0, buf.len())
-                    .map_err(BodyLimit::error)?;
                 if keep_stream {
                     let mut bs = crate::core::body_stream::BodyStream::from_bytes(buf);
                     bs.stop_on(&self.inner.shutdown);
                     bs.watch_end();
                     (
                         crate::core::response::ResponseBody::Streaming(Box::new(bs)),
-                        resp_headers,
-                    )
-                } else if !resp_headers.seen().encoded {
-                    (
-                        crate::core::response::ResponseBody::Buffered(buf),
                         resp_headers,
                     )
                 } else {

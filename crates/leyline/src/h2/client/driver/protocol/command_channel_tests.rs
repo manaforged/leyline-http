@@ -88,3 +88,22 @@ async fn closing_the_driver_side_fails_every_waiting_sender() {
         );
     }
 }
+
+#[tokio::test]
+async fn deferred_local_drain_wakes_sender_under_backpressure() {
+    let (tx, mut rx) = command_channel(4);
+    for _ in 0..4 {
+        tx.send(ping()).await.expect("fill queue to capacity");
+    }
+    rx.try_recv().expect("swap batch into local and pop first");
+    let tx_wait = tx.clone();
+    let waiter = tokio::spawn(async move { tx_wait.send(ping()).await.is_ok() });
+    let_senders_park().await;
+    rx.try_recv()
+        .expect("second pop sees waiting sender and flushes deferred sub");
+    let ok = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+        .await
+        .expect("sender must wake after deferred decrement flushes")
+        .expect("waiter task must not panic");
+    assert!(ok, "waiting sender should succeed");
+}

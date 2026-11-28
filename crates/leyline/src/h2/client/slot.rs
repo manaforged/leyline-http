@@ -27,6 +27,7 @@ struct SlotInner {
     closed: bool,
 }
 
+#[repr(align(128))]
 struct ResponseSlot {
     closed: AtomicBool,
     inner: Mutex<SlotInner>,
@@ -53,6 +54,17 @@ fn acquire_slot() -> Arc<ResponseSlot> {
     recycled.unwrap_or_else(|| Arc::new(ResponseSlot::new()))
 }
 
+fn push_recycled(slot: Arc<ResponseSlot>) {
+    SLOTS
+        .try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < TLS_POOL_CAP {
+                pool.push(slot);
+            }
+        })
+        .unwrap_or(());
+}
+
 fn recycle(mut slot: Arc<ResponseSlot>) {
     let Some(outer) = Arc::get_mut(&mut slot) else {
         return;
@@ -65,15 +77,7 @@ fn recycle(mut slot: Arc<ResponseSlot>) {
     } else {
         return;
     }
-    if SLOTS
-        .try_with(|pool| {
-            let mut pool = pool.borrow_mut();
-            if pool.len() < TLS_POOL_CAP {
-                pool.push(slot);
-            }
-        })
-        .is_err()
-    {}
+    push_recycled(slot);
 }
 
 pub(crate) struct ResponseTx {
@@ -163,8 +167,38 @@ impl Future for ResponseRx {
         let this = self.get_mut();
         let slot = this
             .slot
-            .as_ref()
+            .as_mut()
             .expect("invariant: ResponseRx polled after completion");
+        if let Some(outer) = Arc::get_mut(slot) {
+            let (out, ok) = match outer.inner.get_mut() {
+                Ok(inner) => {
+                    let out = inner
+                        .value
+                        .take()
+                        .unwrap_or_else(|| Err(driver_dropped_error()));
+                    inner.waker = None;
+                    inner.closed = false;
+                    *outer.closed.get_mut() = false;
+                    (out, true)
+                }
+                Err(poisoned) => {
+                    let inner = poisoned.into_inner();
+                    (
+                        inner
+                            .value
+                            .take()
+                            .unwrap_or_else(|| Err(driver_dropped_error())),
+                        false,
+                    )
+                }
+            };
+            if let Some(slot) = this.slot.take()
+                && ok
+            {
+                push_recycled(slot);
+            }
+            return Poll::Ready(out);
+        }
         let ready = {
             let mut inner = crate::util::lock(&slot.inner);
             if let Some(val) = inner.value.take() {
@@ -193,5 +227,33 @@ impl Drop for ResponseRx {
         if let Some(slot) = self.slot.take() {
             close_slot(slot, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rx_completes_lock_free_when_tx_drops_without_sending() {
+        let (tx, rx) = response_slot();
+        drop(tx);
+        let err = rx
+            .await
+            .expect_err("dropped sender must deliver connection error");
+        assert!(matches!(
+            err,
+            H2Error::Connection {
+                code: ErrorCode::NoError,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn rx_completes_lock_free_when_tx_sends_before_poll() {
+        let (tx, rx) = response_slot();
+        assert!(tx.send(Err(H2Error::NotSent)));
+        assert!(matches!(rx.await, Err(H2Error::NotSent)));
     }
 }

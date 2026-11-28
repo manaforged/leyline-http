@@ -114,19 +114,43 @@ impl Seen {
 
 static EMPTY_HEADER_MAP: std::sync::LazyLock<HeaderMap> = std::sync::LazyLock::new(HeaderMap::new);
 
+enum SharedSource {
+    Pairs(Vec<(HeaderName, HeaderValue)>),
+    Raw(Bytes),
+}
+
 pub(crate) struct SharedFields {
-    pairs: Vec<(HeaderName, HeaderValue)>,
+    source: SharedSource,
     seen: Seen,
     map: OnceLock<Box<HeaderMap>>,
 }
 
 impl SharedFields {
+    pub(crate) fn from_raw(raw: &[u8], seen: Seen) -> Arc<Self> {
+        Arc::new(Self {
+            source: SharedSource::Raw(Bytes::copy_from_slice(raw)),
+            seen,
+            map: OnceLock::new(),
+        })
+    }
+
+    #[inline]
+    pub(crate) fn raw_bytes(&self) -> Option<&[u8]> {
+        match &self.source {
+            SharedSource::Raw(raw) => Some(raw),
+            SharedSource::Pairs(_) => None,
+        }
+    }
+
     fn map(&self) -> &HeaderMap {
         self.map.get_or_init(|| {
-            Box::new(pairs_to_map(
-                self.pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
-                self.pairs.len(),
-            ))
+            Box::new(match &self.source {
+                SharedSource::Pairs(pairs) => pairs_to_map(
+                    pairs.iter().map(|(n, v)| (n.clone(), v.clone())),
+                    pairs.len(),
+                ),
+                SharedSource::Raw(raw) => build(raw),
+            })
         })
     }
 }
@@ -173,7 +197,11 @@ impl Fields {
 
     pub(crate) fn into_shared(self) -> Result<Arc<SharedFields>, Self> {
         match self.0 {
-            Repr::List { pairs, seen, map } => Ok(Arc::new(SharedFields { pairs, seen, map })),
+            Repr::List { pairs, seen, map } => Ok(Arc::new(SharedFields {
+                source: SharedSource::Pairs(pairs),
+                seen,
+                map,
+            })),
             Repr::Shared(shared) => Ok(shared),
             other => Err(Self(other)),
         }
@@ -237,11 +265,13 @@ impl Fields {
                 .iter()
                 .filter(|(k, _)| k == name)
                 .any(|(_, v)| hit(v.as_bytes())),
-            Repr::Shared(shared) if shared.map.get().is_none() => shared
-                .pairs
-                .iter()
-                .filter(|(k, _)| k == name)
-                .any(|(_, v)| hit(v.as_bytes())),
+            Repr::Shared(shared) if shared.map.get().is_none() => match &shared.source {
+                SharedSource::Pairs(pairs) => pairs
+                    .iter()
+                    .filter(|(k, _)| k == name)
+                    .any(|(_, v)| hit(v.as_bytes())),
+                SharedSource::Raw(raw) => find_values(raw, name, hit),
+            },
             _ => self.map().get_all(name).iter().any(|v| hit(v.as_bytes())),
         }
     }

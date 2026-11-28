@@ -192,10 +192,20 @@ impl PoolKey {
     }
 }
 
+pub(crate) struct CachedH1Resp {
+    pub(crate) fields: std::sync::Arc<crate::wire::SharedFields>,
+    pub(crate) is_head: bool,
+    pub(crate) status: u16,
+    pub(crate) minor: u8,
+    pub(crate) framing: crate::wire::h1::BodyFraming,
+}
+
 pub(crate) struct H1SlotInner {
     pub(crate) io: Box<dyn H1Io>,
     pub(crate) buf: bytes::BytesMut,
     pub(crate) opened_at: Instant,
+    pub(crate) last_resp: Option<CachedH1Resp>,
+    pub(crate) last_resp_hash: u64,
 }
 
 pub struct H1Slot {
@@ -214,7 +224,13 @@ impl H1Slot {
 
     pub(crate) fn from_parts(io: Box<dyn H1Io>, buf: bytes::BytesMut, opened_at: Instant) -> Self {
         Self {
-            inner: Box::new(H1SlotInner { io, buf, opened_at }),
+            inner: Box::new(H1SlotInner {
+                io,
+                buf,
+                opened_at,
+                last_resp: None,
+                last_resp_hash: 0,
+            }),
         }
     }
 
@@ -339,7 +355,7 @@ impl MuxClient for H3Client {
     }
 }
 
-const H1_IDLE_BUCKETS: usize = 8;
+const H1_IDLE_BUCKETS: usize = 16;
 
 #[repr(align(128))]
 #[derive(Default)]
@@ -464,6 +480,18 @@ impl H1Idle {
 
 pub(crate) struct Stamp(std::sync::atomic::AtomicU64);
 
+#[repr(align(128))]
+pub(crate) struct PaddedStamp(Stamp);
+
+impl std::ops::Deref for PaddedStamp {
+    type Target = Stamp;
+
+    #[inline]
+    fn deref(&self) -> &Stamp {
+        &self.0
+    }
+}
+
 const STAMP_RESOLUTION_NANOS: u64 = 1_000_000;
 
 static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
@@ -509,7 +537,7 @@ impl MuxEntry {
 
 pub(crate) struct H1Entry {
     pub(crate) idle: H1Idle,
-    pub(crate) last_use: Stamp,
+    pub(crate) last_use: PaddedStamp,
     pub(crate) permits: std::sync::Arc<crate::pool::permits::H1Permits>,
     detached: std::sync::atomic::AtomicBool,
 }
@@ -548,7 +576,7 @@ impl H1Entry {
     ) -> Self {
         Self {
             idle,
-            last_use,
+            last_use: PaddedStamp(last_use),
             permits,
             detached: std::sync::atomic::AtomicBool::new(false),
         }

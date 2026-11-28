@@ -103,9 +103,28 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if self.writer.saturated() {
                 break;
             }
-            let Some(frame) = self.reader.try_next_buffered() else {
+            let Some(header) = self.reader.try_next_buffered_header() else {
                 break;
             };
+            let header = match header {
+                Ok(h) => h,
+                Err(err) => {
+                    if self.on_read_sync(Err(err))?.is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    continue;
+                }
+            };
+            if self.can_inline_headers(&header) {
+                let len = header.length as usize;
+                let mut stack = [0u8; super::recv::INLINE_HEADERS_MAX];
+                self.reader.consume_inline_payload(&mut stack, len);
+                let end_stream = (header.flags & flags::END_STREAM) != 0;
+                self.on_headers_inline(header.stream_id, end_stream, &stack[..len])?;
+                self.drain_pending();
+                continue;
+            }
+            let frame = self.reader.parse_buffered_payload(header);
             match self.on_read_sync(frame.map(Some))? {
                 ControlFlow::Break(()) => return Ok(ControlFlow::Break(())),
                 ControlFlow::Continue(None) => {}
@@ -182,6 +201,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             };
             self.on_command(next);
         }
+        self.command_rx.flush_taken();
     }
 
     pub(super) fn send_ping(&mut self, (ack_tx, deadline): Ping) {

@@ -1,5 +1,4 @@
 use bytes::Bytes;
-use http::HeaderMap;
 
 use crate::deadline::{Elapsed, within};
 use crate::wire::{BODY_RESERVE_CAP, BlockReader, ResponseBlock};
@@ -20,19 +19,67 @@ impl StreamActor {
             self.body.reserve(len.min(cap).min(BODY_RESERVE_CAP));
         }
     }
+
+    fn apply_response_head(
+        &mut self,
+        status: http::StatusCode,
+        headers: crate::wire::Fields,
+        length: Option<u64>,
+    ) {
+        self.status = status;
+        self.resp_headers = headers;
+        self.declared_len = length;
+        self.response_tx = self.response_tx.take().map(|sink| sink.settle(status));
+        self.has_body = crate::wire::has_body(self.head_request, status.as_u16());
+        self.reserve_body();
+        if matches!(self.response_tx, Some(ResponseSink::StreamingEx(_))) {
+            self.deliver_headers_streaming();
+        }
+    }
+}
+
+fn header_list_limit_error(max: usize) -> H2Error {
+    H2Error::Connection {
+        code: ErrorCode::CompressionError,
+        reason: format!("header block exceeds the header list limit ({max})"),
+    }
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
-    pub(super) fn on_headers_sync(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
-        let max_header_block = self.decoder.max_header_list_size();
-        if h.fragment.len() > max_header_block {
-            return Err(H2Error::Connection {
-                code: ErrorCode::CompressionError,
-                reason: format!("header block exceeds the header list limit ({max_header_block})"),
-            });
+    fn reset_state_err(
+        &mut self,
+        stream_id: u32,
+        error: crate::h2::stream_state::StreamStateError,
+    ) -> Result<(), H2Error> {
+        self.reset_stream(
+            stream_id,
+            map_state_err(stream_id, error),
+            ErrorCode::StreamClosed,
+        )
+    }
+
+    fn check_header_block_len(&self, len: usize) -> Result<(), H2Error> {
+        let max = self.decoder.max_header_list_size();
+        if len > max {
+            return Err(header_list_limit_error(max));
         }
+        Ok(())
+    }
+
+    pub(in super::super) fn on_headers_inline(
+        &mut self,
+        stream_id: u32,
+        end_stream: bool,
+        fragment: &[u8],
+    ) -> Result<(), H2Error> {
+        self.check_header_block_len(fragment.len())?;
+        self.on_headers_fragment_slice(stream_id, end_stream, fragment, None)
+    }
+
+    pub(super) fn on_headers_sync(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
+        self.check_header_block_len(h.fragment.len())?;
         let full_fragment = std::mem::take(&mut h.fragment);
-        self.on_headers_fragment(&h, full_fragment)
+        self.on_headers_fragment(h.stream_id, h.end_stream, full_fragment)
     }
 
     #[cold]
@@ -40,72 +87,112 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let full_fragment = self
             .reassemble_fragment(h.stream_id, false, &h.fragment)
             .await?;
-        self.on_headers_fragment(&h, full_fragment)
+        self.on_headers_fragment(h.stream_id, h.end_stream, full_fragment)
     }
 
     fn on_headers_fragment(
         &mut self,
-        h: &HeadersFrame,
+        stream_id: u32,
+        end_stream: bool,
         full_fragment: Bytes,
     ) -> Result<(), H2Error> {
-        let Some(response) = self
+        let slice = full_fragment.as_ref();
+        let copy =
+            (slice.len() <= super::INLINE_HEADERS_MAX).then(|| Bytes::copy_from_slice(slice));
+        self.on_headers_fragment_slice(stream_id, end_stream, slice, copy)
+    }
+
+    fn on_headers_fragment_slice(
+        &mut self,
+        stream_id: u32,
+        end_stream: bool,
+        full_fragment: &[u8],
+        owned: Option<Bytes>,
+    ) -> Result<(), H2Error> {
+        let Some(actor) = self
             .streams
-            .get(h.stream_id)
+            .get_mut(stream_id)
             .filter(|actor| !actor.state.is_reset_local())
-            .map(|actor| actor.response)
         else {
             return self
                 .decoder
-                .decode_block(&full_fragment, |_, _, _| {})
+                .decode_block(full_fragment, |_, _, _| {})
                 .map_err(H2Error::Hpack);
         };
+        let response = actor.response;
         if response == crate::wire::ResponseState::Initial(0)
             && let Some(cached) = &self.cached_response
             && cached.mutations == self.decoder.dynamic_mutations()
-            && cached.fragment.as_ref() == full_fragment.as_ref()
+            && cached.fragment.as_ref() == full_fragment
         {
-            let status = cached.status;
-            let fields = crate::wire::Fields::shared(Arc::clone(&cached.fields));
-            let length = cached.length;
-            if let Some(actor) = self.streams.get_mut(h.stream_id) {
-                actor.response = crate::wire::ResponseState::Final;
+            actor.response = crate::wire::ResponseState::Final;
+            if let Err(error) = actor
+                .state
+                .transition(StreamEvent::RecvHeaders { end_stream })
+            {
+                return self.reset_state_err(stream_id, error);
             }
-            return self.respond(h, Some((status, fields, length)));
+            actor.apply_response_head(
+                cached.status,
+                crate::wire::Fields::shared(Arc::clone(&cached.fields)),
+                cached.length,
+            );
+            if end_stream {
+                self.finish_remote(stream_id)?;
+            }
+            return Ok(());
         }
         let before_mutations = self.decoder.dynamic_mutations();
         let mut block = BlockReader::new(response);
         self.decoder
-            .decode_block(&full_fragment, |name, value, typed| {
+            .decode_block(full_fragment, |name, value, typed| {
                 block.field_hpack(name, value, typed);
             })
             .map_err(H2Error::Hpack)?;
         let cacheable = response == crate::wire::ResponseState::Initial(0)
-            && full_fragment.len() <= 512
+            && full_fragment.len() <= super::INLINE_HEADERS_MAX
             && self.decoder.dynamic_mutations() == before_mutations;
-        self.on_block(h, block, cacheable.then_some(full_fragment))
+        let cache_fragment =
+            cacheable.then(|| owned.unwrap_or_else(|| Bytes::copy_from_slice(full_fragment)));
+        self.on_block(stream_id, end_stream, block, cache_fragment)
     }
 
     fn on_block(
         &mut self,
-        h: &HeadersFrame,
+        stream_id: u32,
+        end_stream: bool,
         block: BlockReader,
         cache_fragment: Option<Bytes>,
     ) -> Result<(), H2Error> {
-        let Some(actor) = self.streams.get_mut(h.stream_id) else {
+        let Some(actor) = self.streams.get_mut(stream_id) else {
             return Ok(());
         };
         match block.finish(&mut actor.response) {
-            Ok(ResponseBlock::Informational) if !h.end_stream => self.respond(h, None),
+            Ok(ResponseBlock::Informational) if !end_stream => {
+                if let Err(error) = actor
+                    .state
+                    .transition(StreamEvent::RecvHeaders { end_stream: false })
+                {
+                    return self.reset_state_err(stream_id, error);
+                }
+                Ok(())
+            }
             Ok(ResponseBlock::Final {
                 status,
                 headers,
                 length,
             }) => {
+                if let Err(error) = actor
+                    .state
+                    .transition(StreamEvent::RecvHeaders { end_stream })
+                {
+                    return self.reset_state_err(stream_id, error);
+                }
                 let headers = if let Some(fragment) = cache_fragment {
                     match headers.into_shared() {
                         Ok(shared) => {
                             self.cached_response = Some(CachedResponse {
-                                fragment: Bytes::copy_from_slice(&fragment),
+                                fragment,
                                 mutations: self.decoder.dynamic_mutations(),
                                 status,
                                 fields: Arc::clone(&shared),
@@ -118,10 +205,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 } else {
                     headers
                 };
-                self.respond(h, Some((status, headers, length)))
+                actor.apply_response_head(status, headers, length);
+                if end_stream {
+                    self.finish_remote(stream_id)?;
+                }
+                Ok(())
             }
-            Ok(ResponseBlock::Trailers(trailers)) if h.end_stream => self.on_trailers(h, trailers),
-            _ => self.reset_protocol(h.stream_id),
+            Ok(ResponseBlock::Trailers(trailers)) if end_stream => {
+                if let Err(error) = actor.state.transition(StreamEvent::RecvTrailers) {
+                    return self.reset_state_err(stream_id, error);
+                }
+                if !trailers.is_empty() {
+                    actor.extras_mut().trailers = trailers;
+                }
+                self.finish_remote(stream_id)
+            }
+            _ => self.reset_protocol(stream_id),
         }
     }
 
@@ -132,10 +231,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         fragment: &Bytes,
     ) -> Result<Bytes, H2Error> {
         let max_header_block = self.decoder.max_header_list_size();
-        let oversized = || H2Error::Connection {
-            code: ErrorCode::CompressionError,
-            reason: format!("header block exceeds the header list limit ({max_header_block})"),
-        };
+        let oversized = || header_list_limit_error(max_header_block);
         if fragment.len() > max_header_block {
             return Err(oversized());
         }
@@ -210,69 +306,5 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             code: ErrorCode::ProtocolError,
             reason: "connection closed during CONTINUATION".into(),
         })
-    }
-
-    fn transition_or_reset(&mut self, stream_id: u32, event: StreamEvent) -> Result<bool, H2Error> {
-        let Some(actor) = self.streams.get_mut(stream_id) else {
-            return Ok(false);
-        };
-        if let Err(error) = actor.state.transition(event) {
-            self.reset_stream(
-                stream_id,
-                map_state_err(stream_id, error),
-                ErrorCode::StreamClosed,
-            )?;
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    fn respond(
-        &mut self,
-        h: &HeadersFrame,
-        head: Option<(http::StatusCode, crate::wire::Fields, Option<u64>)>,
-    ) -> Result<(), H2Error> {
-        let stream_id = h.stream_id;
-        if !self.transition_or_reset(
-            stream_id,
-            StreamEvent::RecvHeaders {
-                end_stream: h.end_stream,
-            },
-        )? {
-            return Ok(());
-        }
-        let Some((status, headers, length)) = head else {
-            return Ok(());
-        };
-        let Some(actor) = self.streams.get_mut(stream_id) else {
-            return Ok(());
-        };
-        actor.status = status;
-        actor.resp_headers = headers;
-        actor.declared_len = length;
-        let status = actor.status;
-        actor.response_tx = actor.response_tx.take().map(|sink| sink.settle(status));
-        actor.has_body = crate::wire::has_body(actor.head_request, status.as_u16());
-        actor.reserve_body();
-        if matches!(actor.response_tx, Some(ResponseSink::StreamingEx(_))) {
-            actor.deliver_headers_streaming();
-        }
-        if h.end_stream {
-            self.finish_remote(stream_id)?;
-        }
-        Ok(())
-    }
-
-    fn on_trailers(&mut self, h: &HeadersFrame, trailers: HeaderMap) -> Result<(), H2Error> {
-        let stream_id = h.stream_id;
-        if !self.transition_or_reset(stream_id, StreamEvent::RecvTrailers)? {
-            return Ok(());
-        }
-        if !trailers.is_empty()
-            && let Some(actor) = self.streams.get_mut(stream_id)
-        {
-            actor.extras_mut().trailers = trailers;
-        }
-        self.finish_remote(stream_id)
     }
 }

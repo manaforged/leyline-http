@@ -17,12 +17,77 @@ use crate::wire::ResponseMode;
 use crate::wire::Scheme;
 use crate::wire::{Body, BodyKind, BoxedStream};
 
+pin_project_lite::pin_project! {
+    #[project = SendFutureProj]
+    enum SendFuture {
+        Pending {
+            session: Option<Session>,
+            attempt: Option<super::DraftBox>,
+        },
+        Direct {
+            #[pin]
+            fut: crate::core::session::Guarded,
+        },
+        Slow {
+            #[pin]
+            fut: Pin<Box<dyn Future<Output = Result<Response>> + Send>>,
+        },
+        Done {
+            out: Option<Result<Response>>,
+        },
+    }
+}
+
+impl Future for SendFuture {
+    type Output = Result<Response>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        loop {
+            match self.as_mut().project() {
+                SendFutureProj::Pending { session, attempt } => {
+                    let session = session
+                        .take()
+                        .expect("SendFuture polled after Pending consumed");
+                    let attempt = attempt
+                        .take()
+                        .expect("SendFuture polled after Pending consumed");
+                    if session.is_shut_down() {
+                        return Poll::Ready(Err(Error::shut_down()));
+                    }
+                    self.set(SendFuture::Direct {
+                        fut: session.attempt_owned(attempt),
+                    });
+                }
+                SendFutureProj::Direct { mut fut } => {
+                    let result = match fut.as_mut().poll(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(res) => res,
+                    };
+                    if let Ok(response) = &result {
+                        let session = fut.session();
+                        session.observe_host(response.url(), response.status(), || {
+                            session.default_retry().server_wait(response)
+                        });
+                    }
+                    return Poll::Ready(counted(result, 1));
+                }
+                SendFutureProj::Slow { fut } => return fut.poll(cx),
+                SendFutureProj::Done { out } => {
+                    return Poll::Ready(out.take().expect("SendFuture polled after completion"));
+                }
+            }
+        }
+    }
+}
+
 impl RequestBuilder {
     /// Sends the request with retries and waits for the response headers.
     pub fn send(self) -> impl Future<Output = Result<Response>> + Send + 'static {
         match self.respond() {
-            Ok(fut) => futures_util::future::Either::Left(fut),
-            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(err))),
+            Ok(fut) => fut,
+            Err(err) => SendFuture::Done {
+                out: Some(Err(err)),
+            },
         }
     }
 
@@ -54,7 +119,7 @@ impl RequestBuilder {
         }
     }
 
-    fn respond(mut self) -> Result<impl Future<Output = Result<Response>> + Send + 'static> {
+    fn respond(mut self) -> Result<SendFuture> {
         self.reject_download_options()?;
         let url = self.prepare()?;
         Ok(self.respond_prepared(url))
@@ -75,10 +140,7 @@ impl RequestBuilder {
         Ok(())
     }
 
-    fn respond_prepared(
-        mut self,
-        url: Arc<url::Url>,
-    ) -> impl Future<Output = Result<Response>> + Send + 'static {
+    fn respond_prepared(mut self, url: Arc<url::Url>) -> SendFuture {
         let label = self
             .draft
             .carry
@@ -103,58 +165,52 @@ impl RequestBuilder {
             && self.session.has_no_proxy_rules();
         if direct_fast {
             let (session, attempt) = self.into_attempt(deadline, url);
-            return futures_util::future::Either::Left(async move {
-                if session.is_shut_down() {
-                    return Err(Error::shut_down());
-                }
-                let result = session.attempt(attempt).await;
-                if let Ok(response) = &result {
-                    session.observe_host(response.url(), response.status(), || {
-                        session.default_retry().server_wait(response)
-                    });
-                }
-                counted(result, 1)
-            });
+            return SendFuture::Pending {
+                session: Some(session),
+                attempt: Some(attempt),
+            };
         }
         let retry_policy = self.draft.carry.take_retry_policy(&self.session);
         let (session, attempt) = self.into_attempt(deadline, Arc::clone(&url));
-        futures_util::future::Either::Right(Box::pin(async move {
-            let mut exhausted = false;
-            let response = if session.traces() {
-                Box::pin(run_attempts_traced(
-                    &session,
-                    attempt,
-                    &retry_policy,
-                    &deadline,
-                    label,
-                    &mut exhausted,
-                    &url,
-                    streamed,
-                ))
-                .await?
-            } else {
-                run_attempts(
-                    &session,
-                    attempt,
-                    &retry_policy,
-                    &deadline,
-                    label,
-                    &mut exhausted,
-                )
-                .await
-                .0?
-            };
-            if !status_errors {
-                return Ok(response);
-            }
-            let policy_wait = retry_policy.server_wait(&response);
-            Box::pin(response.error_for_status_with_body(&deadline))
-                .await
-                .map_err(|mut error| {
-                    error.set_retry_outcome(policy_wait, exhausted);
-                    error
-                })
-        }))
+        SendFuture::Slow {
+            fut: Box::pin(async move {
+                let mut exhausted = false;
+                let response = if session.traces() {
+                    Box::pin(run_attempts_traced(
+                        &session,
+                        attempt,
+                        &retry_policy,
+                        &deadline,
+                        label,
+                        &mut exhausted,
+                        &url,
+                        streamed,
+                    ))
+                    .await?
+                } else {
+                    run_attempts(
+                        &session,
+                        attempt,
+                        &retry_policy,
+                        &deadline,
+                        label,
+                        &mut exhausted,
+                    )
+                    .await
+                    .0?
+                };
+                if !status_errors {
+                    return Ok(response);
+                }
+                let policy_wait = retry_policy.server_wait(&response);
+                Box::pin(response.error_for_status_with_body(&deadline))
+                    .await
+                    .map_err(|mut error| {
+                        error.set_retry_outcome(policy_wait, exhausted);
+                        error
+                    })
+            }),
+        }
     }
 
     fn into_attempt(self, deadline: Deadline, url: Arc<url::Url>) -> (Session, super::DraftBox) {

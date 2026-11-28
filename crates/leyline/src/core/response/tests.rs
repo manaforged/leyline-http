@@ -5,24 +5,22 @@ fn bare_response(audit_tls: Option<Arc<crate::audit::AuditTlsCache>>) -> Respons
         status: http::StatusCode::OK,
         version: http::Version::HTTP_2,
         headers: http::HeaderMap::new().into(),
-        trailers: None,
         body: ResponseBody::Buffered(bytes::Bytes::new()),
         url: std::sync::Arc::new(Url::parse("https://example.test/").unwrap()),
-        redirect_chain: Vec::new(),
-        request_headers: vec![
-            (":method".to_string(), "GET".to_string()),
-            ("accept-language".to_string(), "en-US,en;q=0.9".to_string()),
-            ("referer".to_string(), "https://example.test/".to_string()),
-        ],
         tls: None,
-        request_method: Some(http::Method::GET),
-        audit_tls,
-        audit_cache: OnceLock::new(),
         timing: ResponseTiming::default(),
         compression: crate::core::BodyRules::default(),
         attempts: 1,
-        proxy: None,
-        block: None,
+        extras: Some(Box::new(crate::core::response::ResponseExtras {
+            request_headers: vec![
+                (":method".to_string(), "GET".to_string()),
+                ("accept-language".to_string(), "en-US,en;q=0.9".to_string()),
+                ("referer".to_string(), "https://example.test/".to_string()),
+            ],
+            request_method: Some(http::Method::GET),
+            audit_tls,
+            ..Default::default()
+        })),
     })
 }
 

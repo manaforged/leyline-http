@@ -16,6 +16,7 @@ mod tests;
 
 pub(crate) use builder::BeforeSend;
 pub use builder::SessionBuilder;
+pub(crate) use guard::Guarded;
 pub(crate) use identity::Identity;
 
 use std::sync::Arc;
