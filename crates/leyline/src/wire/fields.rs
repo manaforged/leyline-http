@@ -30,26 +30,16 @@ pub(crate) enum Fact {
 }
 
 impl Fact {
-    const ALL: [Self; 5] = [
-        Self::Cookies,
-        Self::Hsts,
-        Self::AltSvc,
-        Self::Encoded,
-        Self::CfMitigated,
-    ];
-
-    fn matches(self, name: &HeaderName) -> bool {
-        match self {
-            Self::Cookies => *name == http::header::SET_COOKIE,
-            Self::Hsts => *name == http::header::STRICT_TRANSPORT_SECURITY,
-            Self::AltSvc => *name == http::header::ALT_SVC,
-            Self::Encoded => *name == http::header::CONTENT_ENCODING,
-            Self::CfMitigated => name.as_str() == "cf-mitigated",
-        }
-    }
-
+    #[inline]
     pub(crate) fn from_header(name: &HeaderName) -> Option<Self> {
-        Self::ALL.into_iter().find(|fact| fact.matches(name))
+        match name.as_str().len() {
+            7 if *name == http::header::ALT_SVC => Some(Self::AltSvc),
+            10 if *name == http::header::SET_COOKIE => Some(Self::Cookies),
+            12 if name.as_str() == "cf-mitigated" => Some(Self::CfMitigated),
+            16 if *name == http::header::CONTENT_ENCODING => Some(Self::Encoded),
+            25 if *name == http::header::STRICT_TRANSPORT_SECURITY => Some(Self::Hsts),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -114,6 +104,68 @@ impl Seen {
 
 static EMPTY_HEADER_MAP: std::sync::LazyLock<HeaderMap> = std::sync::LazyLock::new(HeaderMap::new);
 
+const HEADER_LIST_POOL_CAP: usize = 8;
+const HEADER_LIST_MAX_RETAIN_CAP: usize = 32;
+
+thread_local! {
+    static HEADER_LIST_POOL: std::cell::RefCell<Vec<Vec<(HeaderName, HeaderValue)>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[derive(Default)]
+pub(crate) struct HeaderList(Vec<(HeaderName, HeaderValue)>);
+
+impl HeaderList {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        let mut vec = HEADER_LIST_POOL
+            .try_with(|pool| pool.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Vec::with_capacity(cap));
+        if vec.capacity() < cap {
+            vec.reserve(cap - vec.len());
+        }
+        Self(vec)
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, pair: (HeaderName, HeaderValue)) {
+        self.0.push(pair);
+    }
+
+    pub(crate) fn into_vec(mut self) -> Vec<(HeaderName, HeaderValue)> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for HeaderList {
+    type Target = [(HeaderName, HeaderValue)];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for HeaderList {
+    fn drop(&mut self) {
+        if self.0.capacity() == 0 || self.0.capacity() > HEADER_LIST_MAX_RETAIN_CAP {
+            return;
+        }
+        let mut vec = std::mem::take(&mut self.0);
+        vec.clear();
+        HEADER_LIST_POOL
+            .try_with(|pool| {
+                if let Ok(mut pool) = pool.try_borrow_mut()
+                    && pool.len() < HEADER_LIST_POOL_CAP
+                {
+                    pool.push(vec);
+                }
+            })
+            .unwrap_or(());
+    }
+}
+
 enum SharedSource {
     Pairs(Vec<(HeaderName, HeaderValue)>),
     Raw(Bytes),
@@ -167,7 +219,7 @@ enum Repr {
         map: OnceLock<Box<HeaderMap>>,
     },
     List {
-        pairs: Vec<(HeaderName, HeaderValue)>,
+        pairs: HeaderList,
         seen: Seen,
         map: OnceLock<Box<HeaderMap>>,
     },
@@ -183,7 +235,7 @@ impl Fields {
         })
     }
 
-    pub(crate) fn list(pairs: Vec<(HeaderName, HeaderValue)>, seen: Seen) -> Self {
+    pub(crate) fn list(pairs: HeaderList, seen: Seen) -> Self {
         Self(Repr::List {
             pairs,
             seen,
@@ -198,7 +250,7 @@ impl Fields {
     pub(crate) fn into_shared(self) -> Result<Arc<SharedFields>, Self> {
         match self.0 {
             Repr::List { pairs, seen, map } => Ok(Arc::new(SharedFields {
-                source: SharedSource::Pairs(pairs),
+                source: SharedSource::Pairs(pairs.into_vec()),
                 seen,
                 map,
             })),
@@ -233,6 +285,7 @@ impl Fields {
             }
             Repr::List { pairs, map, .. } => map.into_inner().map_or_else(
                 || {
+                    let pairs = pairs.into_vec();
                     let len = pairs.len();
                     pairs_to_map(pairs.into_iter(), len)
                 },

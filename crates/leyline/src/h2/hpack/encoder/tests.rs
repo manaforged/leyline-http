@@ -50,7 +50,7 @@ fn uppercase_name_encoded_as_lowercase() {
     let lower_block = lower.encode_header_block(&[("x-extra", "val")]);
 
     assert_eq!(mixed_block, lower_block);
-    assert_eq!(mixed.dynamic.get(0).unwrap().0, "x-extra");
+    assert_eq!(mixed.dynamic.get(0).unwrap().0, b"x-extra");
 }
 
 #[test]

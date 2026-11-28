@@ -11,7 +11,7 @@ use crate::h2::frame::{DEFAULT_MAX_FRAME_SIZE, FRAME_HEADER_LEN, Frame, FrameHea
 
 const SLACK: usize = 2 * 1024;
 const MIN_SPARE: usize = 512;
-pub(super) const BULK_SLACK: usize = 32 * 1024;
+pub(super) const BULK_SLACK: usize = 64 * 1024;
 
 pub struct FrameReader {
     max_frame_size: u32,
@@ -56,6 +56,10 @@ impl FrameReader {
             if self.buf.capacity() - self.buf.len() < need {
                 if self.buf.is_empty() && self.spare.try_reclaim(need) {
                     std::mem::swap(&mut self.buf, &mut self.spare);
+                } else if !self.buf.is_empty() && self.spare.try_reclaim(self.buf.len() + need) {
+                    self.spare.extend_from_slice(&self.buf);
+                    std::mem::swap(&mut self.buf, &mut self.spare);
+                    self.spare.clear();
                 } else {
                     let target = (want - self.buf.len())
                         .saturating_add(BULK_SLACK)

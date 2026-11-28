@@ -1,13 +1,20 @@
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use http::{HeaderName, HeaderValue};
 
 use super::huffman;
 use super::integer;
 use super::table::{self, DynamicTable, Typed};
 use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 
-type Indexed<'a> = (&'a [u8], &'a [u8], &'a Typed, usize);
+type Indexed<'a> = (
+    &'a [u8],
+    &'a [u8],
+    Option<(&'a HeaderName, &'a HeaderValue)>,
+    usize,
+);
 
 const MAX_TABLE_SIZE_UPDATES: u8 = 2;
+const VALUE_SLAB_SIZE: usize = 4 * 1024;
 
 pub struct Decoder {
     dynamic: DynamicTable,
@@ -15,6 +22,7 @@ pub struct Decoder {
     max_header_list_size: usize,
     name_scratch: Vec<u8>,
     value_scratch: Vec<u8>,
+    value_slab: BytesMut,
 }
 
 #[cfg(any(test, feature = "bench-internals"))]
@@ -38,6 +46,7 @@ impl Decoder {
             max_header_list_size: crate::wire::DEFAULT_MAX_HEADER_LIST_BYTES,
             name_scratch: Vec::new(),
             value_scratch: Vec::new(),
+            value_slab: BytesMut::new(),
         }
     }
 
@@ -90,7 +99,7 @@ impl Decoder {
                 let (name, value, typed, consumed) = self.decode_indexed(src, pos)?;
                 pos += consumed;
                 self.account(&mut total_size, name.len() + value.len())?;
-                each(name, value, typed.clone());
+                each(name, value, typed.map(|(n, v)| (n.clone(), v.clone())));
                 continue;
             }
             let (prefix, mask, add_to_table) = match byte {
@@ -199,7 +208,12 @@ impl Decoder {
         offset += consumed;
 
         let total_add = name_slice.len() + value_slice.len();
-        let valid = crate::wire::is_valid_h2_field(name_slice, value_slice);
+        let valid = if typed_name.is_some() {
+            !name_slice.iter().any(u8::is_ascii_uppercase)
+                && crate::wire::is_valid_h2_value(value_slice)
+        } else {
+            crate::wire::is_valid_h2_field(name_slice, value_slice)
+        };
         if *total_size + total_add + table::ENTRY_OVERHEAD > self.max_header_list_size {
             *total_size += total_add + table::ENTRY_OVERHEAD;
             return Err(format!(
@@ -208,30 +222,46 @@ impl Decoder {
             ));
         }
         *total_size += total_add + table::ENTRY_OVERHEAD;
+        let typed = valid.then_some(typed_name).flatten().and_then(|name| {
+            let value_bytes = alloc_from_slab(&mut self.value_slab, value_slice);
+            HeaderValue::from_maybe_shared(value_bytes)
+                .ok()
+                .map(|value| (name, value))
+        });
         if !add_to_table {
-            let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-                http::HeaderValue::from_bytes(value_slice)
-                    .ok()
-                    .map(|value| (name, value))
-            });
             each(name_slice, value_slice, typed);
             return Ok(offset - pos);
         }
 
-        let name = table::name_bytes(name_index, &self.dynamic)
-            .unwrap_or_else(|| Bytes::copy_from_slice(name_slice));
-        let value = Bytes::copy_from_slice(value_slice);
-        let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-            http::HeaderValue::from_maybe_shared(value.clone())
-                .ok()
-                .map(|value| (name, value))
-        });
-        let table_typed = typed.clone();
-        each(name_slice, value_slice, typed);
-        self.dynamic.insert_typed(name, value, table_typed);
+        match typed {
+            Some((name, value)) => {
+                let table_name = name.clone();
+                let table_value = value.clone();
+                each(name_slice, value_slice, Some((name, value)));
+                self.dynamic.insert_typed_pair(table_name, table_value);
+            }
+            None => {
+                let name = Bytes::copy_from_slice(name_slice);
+                let value = Bytes::copy_from_slice(value_slice);
+                each(name_slice, value_slice, None);
+                self.dynamic.insert(name, value);
+            }
+        }
 
         Ok(offset - pos)
     }
+}
+
+#[inline]
+fn alloc_from_slab(slab: &mut BytesMut, value_slice: &[u8]) -> Bytes {
+    if slab.capacity() - slab.len() < value_slice.len() {
+        let cap = value_slice.len().max(VALUE_SLAB_SIZE);
+        if !slab.try_reclaim(cap) {
+            *slab = BytesMut::with_capacity(cap);
+        }
+    }
+    slab.extend_from_slice(value_slice);
+    slab.split_to(value_slice.len()).freeze()
 }
 
 fn parse_name(name: &[u8]) -> Option<http::HeaderName> {

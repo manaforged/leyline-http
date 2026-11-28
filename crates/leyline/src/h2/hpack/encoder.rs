@@ -201,7 +201,7 @@ impl Encoder {
             Hit::Dynamic(at) => {
                 let i = self.dynamic.position(at)?;
                 let (n, v) = self.dynamic.get(i)?;
-                (n.as_ref() == name.as_bytes() && v.as_ref() == value.as_bytes())
+                (n == name.as_bytes() && v == value.as_bytes())
                     .then_some(table::STATIC_TABLE.len() + i)
             }
         }
@@ -239,7 +239,7 @@ impl Encoder {
         let found = self.entries.get(&entry_key).copied().and_then(|at| {
             let i = self.dynamic.position(at)?;
             let (n, v) = self.dynamic.get(i)?;
-            (n.as_ref() == name.as_bytes() && v.as_ref() == value.as_bytes()).then_some((i, at))
+            (n == name.as_bytes() && v == value.as_bytes()).then_some((i, at))
         });
         if let Some((i, at)) = found {
             integer::encode(dyn_offset + i, 7, 0x80, dst);
@@ -250,7 +250,7 @@ impl Encoder {
             let at = *self.names.get(&name_key)?;
             let i = self.dynamic.position(at)?;
             let (n, _) = self.dynamic.get(i)?;
-            (n.as_ref() == name.as_bytes()).then_some(dyn_offset + i)
+            (n == name.as_bytes()).then_some(dyn_offset + i)
         });
         let at = self.dynamic.inserted();
         self.entries.insert(entry_key, at);

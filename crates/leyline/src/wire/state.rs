@@ -1,5 +1,6 @@
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
+use super::fields::HeaderList;
 use super::{Fields, Seen};
 
 /// The most informational (1xx) responses leyline reads before the final one.
@@ -90,7 +91,7 @@ impl BlockReader {
     pub(crate) fn new(state: ResponseState) -> Self {
         let collect = match state {
             ResponseState::Initial(_) => Collect::Head(ResponseHead {
-                headers: Vec::with_capacity(12),
+                headers: HeaderList::with_capacity(12),
                 ..ResponseHead::default()
             }),
             ResponseState::Final | ResponseState::Trailers => Collect::Trailers(HeaderMap::new()),
@@ -182,16 +183,20 @@ impl BlockReader {
 struct ResponseHead {
     status: Option<StatusCode>,
     regular: bool,
-    headers: Vec<(HeaderName, HeaderValue)>,
+    headers: HeaderList,
     seen: Seen,
     length: Option<u64>,
 }
 
-pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
-    !name.iter().any(u8::is_ascii_uppercase)
-        && !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+#[inline]
+pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
+    !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
         && !matches!(value.first(), Some(b' ' | b'\t'))
         && !matches!(value.last(), Some(b' ' | b'\t'))
+}
+
+pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
+    !name.iter().any(u8::is_ascii_uppercase) && is_valid_h2_value(value)
 }
 
 #[cfg(any(test, feature = "http3"))]
