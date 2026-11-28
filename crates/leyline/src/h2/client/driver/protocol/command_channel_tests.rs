@@ -89,21 +89,51 @@ async fn closing_the_driver_side_fails_every_waiting_sender() {
     }
 }
 
-#[tokio::test]
-async fn deferred_local_drain_wakes_sender_under_backpressure() {
+#[test]
+fn deferred_local_drain_wakes_sender_under_backpressure() {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct CountingWaker(AtomicUsize);
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     let (tx, mut rx) = command_channel(4);
+    let wakes = Arc::new(CountingWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+
     for _ in 0..4 {
-        tx.send(ping()).await.expect("fill queue to capacity");
+        let mut fut = std::pin::pin!(tx.send(ping()));
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(()))),
+            "queue has room for initial fill"
+        );
     }
     rx.try_recv().expect("swap batch into local and pop first");
-    let tx_wait = tx.clone();
-    let waiter = tokio::spawn(async move { tx_wait.send(ping()).await.is_ok() });
-    let_senders_park().await;
+
+    let mut blocked = std::pin::pin!(tx.send(ping()));
+    assert!(
+        matches!(blocked.as_mut().poll(&mut cx), Poll::Pending),
+        "sender must park while deferred local decrement has not flushed"
+    );
+    assert_eq!(wakes.0.load(Ordering::Acquire), 0);
+
     rx.try_recv()
         .expect("second pop sees waiting sender and flushes deferred sub");
-    let ok = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
-        .await
-        .expect("sender must wake after deferred decrement flushes")
-        .expect("waiter task must not panic");
-    assert!(ok, "waiting sender should succeed");
+    assert!(
+        wakes.0.load(Ordering::Acquire) > 0,
+        "flushing deferred decrement must wake the parked sender"
+    );
+    assert!(
+        matches!(blocked.as_mut().poll(&mut cx), Poll::Ready(Ok(()))),
+        "woken sender must complete immediately"
+    );
 }

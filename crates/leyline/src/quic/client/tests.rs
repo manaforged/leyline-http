@@ -186,7 +186,7 @@ async fn deliver_is_once_only() {
 
 #[test]
 fn cancelled_stream_ids_selects_only_dropped_receivers() {
-    let mut streams = HashMap::new();
+    let mut streams = H3Streams::default();
     let (tx_live, _rx_live) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     streams.insert(
         1u64,
@@ -277,7 +277,7 @@ fn only_provably_unsent_requests_are_retryable() {
 #[test]
 fn fail_all_drains_streams_and_pending_and_marks_closed() {
     let closed = AtomicBool::new(false);
-    let mut streams = HashMap::new();
+    let mut streams = H3Streams::default();
     let (tx, rx_stream) = oneshot::channel();
     streams.insert(
         1u64,
@@ -345,7 +345,7 @@ fn fail_all_answers_queued_commands_as_not_sent() {
         })
         .unwrap();
     fail_all(
-        &mut HashMap::new(),
+        &mut H3Streams::default(),
         &mut VecDeque::new(),
         &mut commands,
         &closed,

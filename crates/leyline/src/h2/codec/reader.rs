@@ -11,7 +11,7 @@ use crate::h2::frame::{DEFAULT_MAX_FRAME_SIZE, FRAME_HEADER_LEN, Frame, FrameHea
 
 const SLACK: usize = 2 * 1024;
 const MIN_SPARE: usize = 512;
-pub(super) const BULK_SLACK: usize = 16 * 1024;
+pub(super) const BULK_SLACK: usize = 32 * 1024;
 
 pub struct FrameReader {
     max_frame_size: u32,

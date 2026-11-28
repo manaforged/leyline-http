@@ -29,7 +29,7 @@ pub(super) struct H3Loop {
     closed: Arc<AtomicBool>,
     open_streams: Arc<AtomicUsize>,
     last_idle: Arc<crate::pool::types::Stamp>,
-    streams: HashMap<u64, H3Stream>,
+    streams: H3Streams,
     egress: EgressBatch,
     buf: Vec<u8>,
     body_slab: bytes::BytesMut,

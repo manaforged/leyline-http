@@ -201,6 +201,19 @@ pub fn entry(index: usize, dynamic: &DynamicTable) -> Option<(&[u8], &[u8], &Typ
     }
 }
 
+pub fn name_bytes(index: usize, dynamic: &DynamicTable) -> Option<Bytes> {
+    if index == 0 {
+        return None;
+    }
+    match STATIC_TABLE.get(index) {
+        Some((name, _)) => Some(Bytes::from_static(name.as_bytes())),
+        None => dynamic
+            .entries
+            .get(index - STATIC_TABLE.len())
+            .map(|e| e.name.clone()),
+    }
+}
+
 fn span(name: &str) -> Option<(usize, usize)> {
     let found = match name.len() {
         3 => match name {

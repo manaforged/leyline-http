@@ -129,7 +129,7 @@ fn finish_stream(conn: &mut quiche::Connection, stream_id: u64, stream: &mut H3S
 pub(in crate::quic::client) fn pump_streaming_bodies(
     h3: &mut quiche::h3::Connection,
     conn: &mut quiche::Connection,
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     slab: &mut bytes::BytesMut,
 ) -> bool {
     let mut to_remove: Vec<u64> = Vec::new();

@@ -11,10 +11,10 @@ between the three layouts below:
 | Blocking per thread | `SessionBuilder::build_blocking()?` | Sync threads, low-concurrency direct HTTP/1.1 |
 
 In an Axum or Tonic service, use Default async: keep one cloned `Session` in
-your state. Default `Session::builder().build()?` leads peak HTTP/2 throughput
-on standard multi-threaded Tokio. Use `run_per_core` only for standalone worker
-processes where avoiding cross-thread wakeups matters more than sharing one
-runtime.
+your state. Default `Session::builder().build()?` leads peak 8×256 HTTP/2
+throughput on standard multi-threaded Tokio. Use `run_per_core` only for
+standalone worker processes where avoiding cross-thread wakeups matters more
+than sharing one runtime.
 
 ## One runtime per core
 

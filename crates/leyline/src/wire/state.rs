@@ -90,7 +90,7 @@ impl BlockReader {
     pub(crate) fn new(state: ResponseState) -> Self {
         let collect = match state {
             ResponseState::Initial(_) => Collect::Head(ResponseHead {
-                headers: Vec::with_capacity(4),
+                headers: Vec::with_capacity(12),
                 ..ResponseHead::default()
             }),
             ResponseState::Final | ResponseState::Trailers => Collect::Trailers(HeaderMap::new()),

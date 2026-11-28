@@ -31,16 +31,8 @@ use crate::wire::{
 const MAX_CACHED_H1_HEAD_BYTES: usize = 2048;
 
 fn head_fingerprint(raw: &[u8], is_head: bool) -> u64 {
-    let mut hash: u64 = if is_head {
-        0xcbf2_9ce4_8422_2325
-    } else {
-        0x8422_2325_cbf2_9ce4
-    };
-    for &byte in raw {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash | 1
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::default().hash_one((is_head, raw)) | 1
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +151,7 @@ impl FastH1 {
                                     &mut this.response_state,
                                 ) {
                                     Ok(Some((status, minor, framing, seen))) => {
-                                        let headers = if this.head_bytes == body_start
+                                        let cached_shared = if this.head_bytes == body_start
                                             && header_end <= MAX_CACHED_H1_HEAD_BYTES
                                         {
                                             let fp =
@@ -178,17 +170,21 @@ impl FastH1 {
                                                         minor,
                                                         framing,
                                                     });
-                                                Fields::shared(shared)
+                                                Some(shared)
                                             } else {
                                                 slot.last_resp_hash = fp;
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        let headers = match cached_shared {
+                                            Some(shared) => Fields::shared(shared),
+                                            None => {
                                                 let raw = slot.buf.split_to(header_end).freeze();
                                                 slot.buf.advance(4);
                                                 Fields::raw(raw, seen)
                                             }
-                                        } else {
-                                            let raw = slot.buf.split_to(header_end).freeze();
-                                            slot.buf.advance(4);
-                                            Fields::raw(raw, seen)
                                         };
                                         let initial_body = std::mem::take(&mut slot.buf);
                                         let head = H1Head {

@@ -4,8 +4,8 @@ use super::*;
 use crate::error::BodyLimit;
 use crate::wire::{Fields, ResponseState, Seen, has_body};
 
-pub(crate) const READ_SLAB_MIN_SPARE: usize = 8 * 1024;
-pub(crate) const READ_SLAB_SIZE: usize = 16 * 1024;
+pub(crate) const READ_SLAB_MIN_SPARE: usize = 16 * 1024;
+pub(crate) const READ_SLAB_SIZE: usize = 32 * 1024;
 
 pub(super) async fn read_h1_head<S>(
     stream: &mut S,

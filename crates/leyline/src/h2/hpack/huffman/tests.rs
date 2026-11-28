@@ -124,3 +124,34 @@ fn decode_table_covers_all_symbols() {
         "decode table must cover all 257 symbols"
     );
 }
+
+#[test]
+fn roundtrip_long_codes_across_refill_boundary() {
+    let high_bytes: Vec<u8> = (0xF0u8..=0xFF).cycle().take(128).collect();
+    let mut encoded = Vec::new();
+    encode(&high_bytes, &mut encoded);
+    let decoded = decode(&encoded).expect("decode long-code stream");
+    assert_eq!(decoded, high_bytes);
+
+    let mut mixed = Vec::new();
+    for b in 0u8..=255 {
+        mixed.push(b'a');
+        mixed.push(b);
+        mixed.push(0xFF);
+    }
+    encoded.clear();
+    encode(&mixed, &mut encoded);
+    let decoded = decode(&encoded).expect("decode mixed short/long stream");
+    assert_eq!(decoded, mixed);
+}
+
+#[test]
+fn rejects_mid_stream_eos() {
+    let mid_stream = [0x1f, 0xff, 0xff, 0xff, 0xe3];
+    let err = decode(&mid_stream).expect_err("mid-stream EOS must be rejected");
+    assert_eq!(err, "EOS symbol in Huffman stream");
+
+    let bare_eos = [0xff, 0xff, 0xff, 0xff];
+    let err = decode(&bare_eos).expect_err("bare EOS must be rejected");
+    assert_eq!(err, "EOS symbol in Huffman stream");
+}

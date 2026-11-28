@@ -42,22 +42,44 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
     }
     let mut acc: u64 = 0;
     let mut acc_bits: u8 = 0;
+    let mut i = 0;
 
-    for &byte in src {
-        acc = (acc << 8) | byte as u64;
-        acc_bits += 8;
-
-        while acc_bits >= 5 {
-            match decode_symbol(table, acc, acc_bits) {
-                Some((symbol, bits_consumed)) => {
-                    if symbol == 256 {
-                        return Err("EOS symbol in Huffman stream");
-                    }
-                    dst.push(symbol as u8);
-                    acc_bits -= bits_consumed;
-                    acc &= (1u64 << acc_bits) - 1;
+    while i < src.len() {
+        while i < src.len() && acc_bits <= 56 {
+            acc = (acc << 8) | src[i] as u64;
+            acc_bits += 8;
+            i += 1;
+        }
+        while acc_bits >= 12 {
+            let top12 = ((acc >> (acc_bits - 12)) & 0xfff) as usize;
+            let f = table.fast12[top12];
+            if f.len != 0 {
+                dst.push(f.sym as u8);
+                acc_bits -= f.len;
+                acc &= (1u64 << acc_bits) - 1;
+            } else if let Some((symbol, bits_consumed)) = decode_symbol_long(table, acc, acc_bits) {
+                if symbol == 256 {
+                    return Err("EOS symbol in Huffman stream");
                 }
-                None => break,
+                dst.push(symbol as u8);
+                acc_bits -= bits_consumed;
+                acc &= (1u64 << acc_bits) - 1;
+            } else {
+                break;
+            }
+        }
+        if i == src.len() {
+            while (5..12).contains(&acc_bits) {
+                let pad = 12 - acc_bits;
+                let top12 = (((acc << pad) | ((1u64 << pad) - 1)) & 0xfff) as usize;
+                let f = table.fast12[top12];
+                if f.len != 0 && f.len <= acc_bits {
+                    dst.push(f.sym as u8);
+                    acc_bits -= f.len;
+                    acc &= (1u64 << acc_bits) - 1;
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -76,14 +98,14 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
 }
 
 #[derive(Clone, Copy)]
-struct Fast8 {
+struct FastEntry {
     sym: u16,
     len: u8,
 }
 
 struct DecodeTable {
     by_length: [Vec<(u32, u16)>; 26],
-    fast8: [Fast8; 256],
+    fast12: Box<[FastEntry; 4096]>,
 }
 
 impl DecodeTable {
@@ -97,19 +119,21 @@ impl DecodeTable {
         for bucket in &mut by_length {
             bucket.sort_unstable_by_key(|&(code, _)| code);
         }
-        let empty = Fast8 { sym: 0, len: 0 };
+        let empty = FastEntry { sym: 0, len: 0 };
         let mut table = Self {
             by_length,
-            fast8: [empty; 256],
+            fast12: Box::new([empty; 4096]),
         };
-        table.fast8 = std::array::from_fn(|v| {
-            (5u8..=8)
+        for v in 0..4096usize {
+            table.fast12[v] = (5u8..=12)
                 .find_map(|len| {
-                    let candidate = (v as u32) >> (8 - len);
-                    table.lookup(candidate, len).map(|sym| Fast8 { sym, len })
+                    let candidate = (v as u32) >> (12 - len);
+                    table
+                        .lookup(candidate, len)
+                        .map(|sym| FastEntry { sym, len })
                 })
-                .unwrap_or(empty)
-        });
+                .unwrap_or(empty);
+        }
         table
     }
 
@@ -131,19 +155,10 @@ fn decode_table() -> &'static DecodeTable {
     &TABLE
 }
 
-fn decode_symbol(table: &DecodeTable, acc: u64, acc_bits: u8) -> Option<(u16, u8)> {
-    let start = if acc_bits >= 8 {
-        let top8 = ((acc >> (acc_bits - 8)) & 0xff) as usize;
-        let f = table.fast8[top8];
-        if f.len != 0 {
-            return Some((f.sym, f.len));
-        }
-        9
-    } else {
-        5
-    };
+#[inline]
+fn decode_symbol_long(table: &DecodeTable, acc: u64, acc_bits: u8) -> Option<(u16, u8)> {
     let max_len = acc_bits.min(30);
-    for len in start..=max_len {
+    for len in 13..=max_len {
         let shift = acc_bits - len;
         let candidate = (acc >> shift) as u32;
         if let Some(symbol) = table.lookup(candidate, len) {

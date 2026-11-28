@@ -73,13 +73,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         fragment: &[u8],
     ) -> Result<(), H2Error> {
         self.check_header_block_len(fragment.len())?;
-        self.on_headers_fragment_slice(stream_id, end_stream, fragment, None)
+        self.on_headers_fragment(stream_id, end_stream, fragment)
     }
 
-    pub(super) fn on_headers_sync(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
+    pub(super) fn on_headers_sync(&mut self, h: HeadersFrame) -> Result<(), H2Error> {
         self.check_header_block_len(h.fragment.len())?;
-        let full_fragment = std::mem::take(&mut h.fragment);
-        self.on_headers_fragment(h.stream_id, h.end_stream, full_fragment)
+        self.on_headers_fragment(h.stream_id, h.end_stream, &h.fragment)
     }
 
     #[cold]
@@ -87,27 +86,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let full_fragment = self
             .reassemble_fragment(h.stream_id, false, &h.fragment)
             .await?;
-        self.on_headers_fragment(h.stream_id, h.end_stream, full_fragment)
+        self.on_headers_fragment(h.stream_id, h.end_stream, &full_fragment)
     }
 
     fn on_headers_fragment(
         &mut self,
         stream_id: u32,
         end_stream: bool,
-        full_fragment: Bytes,
-    ) -> Result<(), H2Error> {
-        let slice = full_fragment.as_ref();
-        let copy =
-            (slice.len() <= super::INLINE_HEADERS_MAX).then(|| Bytes::copy_from_slice(slice));
-        self.on_headers_fragment_slice(stream_id, end_stream, slice, copy)
-    }
-
-    fn on_headers_fragment_slice(
-        &mut self,
-        stream_id: u32,
-        end_stream: bool,
         full_fragment: &[u8],
-        owned: Option<Bytes>,
     ) -> Result<(), H2Error> {
         let Some(actor) = self
             .streams
@@ -152,8 +138,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let cacheable = response == crate::wire::ResponseState::Initial(0)
             && full_fragment.len() <= super::INLINE_HEADERS_MAX
             && self.decoder.dynamic_mutations() == before_mutations;
-        let cache_fragment =
-            cacheable.then(|| owned.unwrap_or_else(|| Bytes::copy_from_slice(full_fragment)));
+        let cache_fragment = cacheable.then(|| Bytes::copy_from_slice(full_fragment));
         self.on_block(stream_id, end_stream, block, cache_fragment)
     }
 

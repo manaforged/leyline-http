@@ -218,16 +218,17 @@ impl Decoder {
             return Ok(offset - pos);
         }
 
-        let name = Bytes::copy_from_slice(name_slice);
+        let name = table::name_bytes(name_index, &self.dynamic)
+            .unwrap_or_else(|| Bytes::copy_from_slice(name_slice));
         let value = Bytes::copy_from_slice(value_slice);
         let typed = valid.then_some(typed_name).flatten().and_then(|name| {
             http::HeaderValue::from_maybe_shared(value.clone())
                 .ok()
                 .map(|value| (name, value))
         });
-        self.dynamic
-            .insert_typed(name.clone(), value.clone(), typed.clone());
-        each(&name, &value, typed);
+        let table_typed = typed.clone();
+        each(name_slice, value_slice, typed);
+        self.dynamic.insert_typed(name, value, table_typed);
 
         Ok(offset - pos)
     }
