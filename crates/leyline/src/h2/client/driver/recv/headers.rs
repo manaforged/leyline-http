@@ -154,32 +154,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.header_slab.clear();
             return Err(err);
         }
-        let finished = {
-            let Some(actor) = self.streams.get_mut(stream_id) else {
-                drop(block);
-                self.header_slab.clear();
-                return Ok(());
-            };
-            block.finish(&mut actor.response)
-        };
         let cacheable = response == crate::wire::ResponseState::Initial(0)
             && full_fragment.len() <= super::INLINE_HEADERS_MAX
             && self.decoder.dynamic_mutations() == before_mutations;
         let cache_fragment = cacheable.then(|| Bytes::copy_from_slice(full_fragment));
-        self.on_block(stream_id, end_stream, finished, cache_fragment)
-    }
-
-    fn on_block(
-        &mut self,
-        stream_id: u32,
-        end_stream: bool,
-        finished: Result<ResponseBlock, &'static str>,
-        cache_fragment: Option<Bytes>,
-    ) -> Result<(), H2Error> {
         let Some(actor) = self.streams.get_mut(stream_id) else {
+            drop(block);
+            self.header_slab.clear();
             return Ok(());
         };
-        match finished {
+        match block.finish(&mut actor.response) {
             Ok(ResponseBlock::Informational) if !end_stream => {
                 if let Err(error) = actor
                     .state
@@ -203,14 +187,23 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 let headers = if let Some(fragment) = cache_fragment {
                     match headers.into_shared() {
                         Ok(shared) => {
+                            let mutations = self.decoder.dynamic_mutations();
+                            actor.apply_response_head(
+                                status,
+                                crate::wire::Fields::shared(Arc::clone(&shared)),
+                                length,
+                            );
                             self.cached_response = Some(CachedResponse {
                                 fragment,
-                                mutations: self.decoder.dynamic_mutations(),
+                                mutations,
                                 status,
-                                fields: Arc::clone(&shared),
+                                fields: shared,
                                 length,
                             });
-                            crate::wire::Fields::shared(shared)
+                            if end_stream {
+                                self.finish_remote(stream_id)?;
+                            }
+                            return Ok(());
                         }
                         Err(headers) => headers,
                     }

@@ -45,10 +45,34 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
     let mut i = 0;
 
     while i < src.len() {
-        while i < src.len() && acc_bits <= 56 {
-            acc |= (src[i] as u64) << (56 - acc_bits);
-            acc_bits += 8;
-            i += 1;
+        if acc_bits <= 56 && i + 8 <= src.len() {
+            let word = u64::from_be_bytes([
+                src[i],
+                src[i + 1],
+                src[i + 2],
+                src[i + 3],
+                src[i + 4],
+                src[i + 5],
+                src[i + 6],
+                src[i + 7],
+            ]);
+            if acc_bits == 0 {
+                acc = word;
+                acc_bits = 64;
+                i += 8;
+            } else {
+                let loaded_bits = (64 - acc_bits) & !7;
+                let drop_bits = 64 - loaded_bits;
+                acc |= (word >> drop_bits) << (drop_bits - acc_bits);
+                acc_bits += loaded_bits;
+                i += (loaded_bits >> 3) as usize;
+            }
+        } else {
+            while i < src.len() && acc_bits <= 56 {
+                acc |= (src[i] as u64) << (56 - acc_bits);
+                acc_bits += 8;
+                i += 1;
+            }
         }
         while acc_bits >= 12 {
             let top12 = (acc >> 52) as usize;

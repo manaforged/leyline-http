@@ -187,6 +187,7 @@ pub(super) struct CommandRx {
     queue: Arc<Queue>,
     local: VecDeque<CommandSlot>,
     pending_sub: usize,
+    last_waker: Option<Waker>,
 }
 
 pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
@@ -215,6 +216,7 @@ pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
             queue,
             local: VecDeque::new(),
             pending_sub: 0,
+            last_waker: None,
         },
     )
 }
@@ -344,10 +346,12 @@ impl CommandRx {
     fn swap_batch_locked(
         queue: &Queue,
         local: &mut VecDeque<CommandSlot>,
+        last_waker: &mut Option<Waker>,
         inner: &mut CommandQueueInner,
     ) {
         std::mem::swap(&mut inner.items, local);
         queue.has_items.store(false, Ordering::Release);
+        *last_waker = None;
     }
 
     pub(super) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<DriverCommand>> {
@@ -355,15 +359,31 @@ impl CommandRx {
             return Poll::Ready(Some(self.taken(cmd)));
         }
         self.flush_taken();
+        if self
+            .last_waker
+            .as_ref()
+            .is_some_and(|w| w.will_wake(cx.waker()))
+            && !self.queue.has_items.load(Ordering::Acquire)
+            && !self.queue.tx_closed.load(Ordering::Acquire)
+        {
+            return Poll::Pending;
+        }
         let popped = {
             let mut inner = crate::util::lock(&self.queue.inner);
             if !inner.items.is_empty() {
-                Self::swap_batch_locked(&self.queue, &mut self.local, &mut inner);
+                Self::swap_batch_locked(
+                    &self.queue,
+                    &mut self.local,
+                    &mut self.last_waker,
+                    &mut inner,
+                );
                 Poll::Ready(self.local.pop_front())
             } else if inner.tx_closed {
+                self.last_waker = None;
                 Poll::Ready(None)
             } else {
                 crate::util::set_waker(&mut inner.waker, cx.waker());
+                crate::util::set_waker(&mut self.last_waker, cx.waker());
                 Poll::Pending
             }
         };
@@ -383,9 +403,15 @@ impl CommandRx {
         let popped = {
             let mut inner = crate::util::lock(&self.queue.inner);
             if !inner.items.is_empty() {
-                Self::swap_batch_locked(&self.queue, &mut self.local, &mut inner);
+                Self::swap_batch_locked(
+                    &self.queue,
+                    &mut self.local,
+                    &mut self.last_waker,
+                    &mut inner,
+                );
                 Ok(self.local.pop_front().expect("checked non-empty"))
             } else if inner.tx_closed {
+                self.last_waker = None;
                 Err(mpsc::error::TryRecvError::Disconnected)
             } else {
                 Err(mpsc::error::TryRecvError::Empty)

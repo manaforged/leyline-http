@@ -113,8 +113,11 @@ static EMPTY_HEADER_MAP: std::sync::LazyLock<HeaderMap> = std::sync::LazyLock::n
 
 #[inline]
 pub(crate) fn pack_field(dst: &mut BytesMut, name: &[u8], value: &[u8]) {
-    dst.extend_from_slice(&(name.len() as u32).to_le_bytes());
-    dst.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    let mut hdr = [0u8; 8];
+    hdr[..4].copy_from_slice(&(name.len() as u32).to_le_bytes());
+    hdr[4..].copy_from_slice(&(value.len() as u32).to_le_bytes());
+    dst.reserve(8 + name.len() + value.len());
+    dst.extend_from_slice(&hdr);
     dst.extend_from_slice(name);
     dst.extend_from_slice(value);
 }
