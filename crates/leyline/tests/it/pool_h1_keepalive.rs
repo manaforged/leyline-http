@@ -110,7 +110,7 @@ async fn h1_pool_reuses_connection_for_sequential_requests() {
         let TransportBody::Buffered(body) = resp.body else {
             unreachable!("buffered request returns a buffered body");
         };
-        assert_eq!(body, b"ok");
+        assert_eq!(body.as_ref(), b"ok");
     }
 
     tokio::time::sleep(Duration::from_millis(20)).await;

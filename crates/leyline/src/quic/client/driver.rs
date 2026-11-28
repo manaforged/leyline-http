@@ -15,6 +15,7 @@ struct Drain<'a> {
     conn: &'a mut quiche::Connection,
     streams: &'a mut HashMap<u64, H3Stream>,
     scratch: &'a mut [u8],
+    body_slab: &'a mut bytes::BytesMut,
     admit: &'a mut Option<usize>,
     draining: bool,
 }
@@ -191,7 +192,7 @@ fn on_body_read_error(
 }
 
 fn caller_gone(
-    resp_tx: Option<&oneshot::Sender<Result<Box<TransportResponse>, H3SendError>>>,
+    resp_tx: Option<&oneshot::Sender<Result<TransportResponse, H3SendError>>>,
     stream_tx: Option<&mpsc::Sender<std::io::Result<Bytes>>>,
 ) -> bool {
     match resp_tx {

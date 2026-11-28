@@ -301,6 +301,8 @@ pub(crate) struct EgressBatch {
     lens: Vec<usize>,
     slot_len: usize,
     max_packets: usize,
+    #[cfg(target_os = "linux")]
+    gso_enabled: bool,
 }
 
 impl EgressBatch {
@@ -312,6 +314,8 @@ impl EgressBatch {
             lens: Vec::with_capacity(max_packets),
             slot_len,
             max_packets,
+            #[cfg(target_os = "linux")]
+            gso_enabled: true,
         }
     }
 }
@@ -345,11 +349,14 @@ pub(crate) async fn flush_egress(
     }
     loop {
         batch.lens.clear();
+        let mut used = 0usize;
         let mut done = false;
-        while batch.lens.len() < batch.max_packets {
-            let offset = batch.lens.len() * batch.slot_len;
-            match send_next(conn, &mut batch.buf[offset..offset + batch.slot_len])? {
-                Some(n) => batch.lens.push(n),
+        while batch.lens.len() < batch.max_packets && used + batch.slot_len <= batch.buf.len() {
+            match send_next(conn, &mut batch.buf[used..used + batch.slot_len])? {
+                Some(n) => {
+                    batch.lens.push(n);
+                    used += n;
+                }
                 None => {
                     done = true;
                     break;
@@ -367,21 +374,77 @@ pub(crate) async fn flush_egress(
 }
 
 #[cfg(target_os = "linux")]
+fn gso_prefix(lens: &[usize]) -> Option<(usize, usize, u16)> {
+    const MAX_GSO_PAYLOAD: usize = 65_507;
+    let first = *lens.first()?;
+    let seg_size = u16::try_from(first).ok()?;
+    if first == 0 || lens.len() < 2 {
+        return None;
+    }
+    let mut count = 1usize;
+    let mut bytes = first;
+    for &len in &lens[1..] {
+        if len == 0 || len > first || bytes + len > MAX_GSO_PAYLOAD {
+            break;
+        }
+        count += 1;
+        bytes += len;
+        if len < first {
+            break;
+        }
+    }
+    (count >= 2).then_some((count, bytes, seg_size))
+}
+
+#[cfg(target_os = "linux")]
+fn gso_unsupported(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(libc::EIO | libc::EINVAL | libc::ENOPROTOOPT | libc::EOPNOTSUPP | libc::EMSGSIZE)
+    )
+}
+
+#[cfg(target_os = "linux")]
 async fn send_direct_batch(
     socket: &DatagramTransport,
-    batch: &EgressBatch,
+    batch: &mut EgressBatch,
 ) -> Result<(), QuicError> {
-    let mut sent = 0;
+    let mut sent = 0usize;
+    let mut byte_off = 0usize;
     while sent < batch.lens.len() {
         let rem = &batch.lens[sent..];
-        let base = sent * batch.slot_len;
+        if batch.gso_enabled
+            && let Some((count, bytes, seg_size)) = gso_prefix(rem)
+        {
+            match socket.try_send_gso(&batch.buf[byte_off..byte_off + bytes], seg_size) {
+                Ok(_) => {
+                    sent += count;
+                    byte_off += bytes;
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    socket.writable().await.map_err(udp_send_err)?;
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if gso_unsupported(&e) => {
+                    batch.gso_enabled = false;
+                }
+                Err(e) => return Err(udp_send_err(e)),
+            }
+        }
         let res = if rem.len() == 1 {
-            socket.try_send(&batch.buf[base..base + rem[0]]).map(|_| 1)
+            socket
+                .try_send(&batch.buf[byte_off..byte_off + rem[0]])
+                .map(|_| 1)
         } else {
-            socket.try_send_batch(&batch.buf[base..], batch.slot_len, rem)
+            socket.try_send_batch(&batch.buf[byte_off..], rem)
         };
         match res {
-            Ok(n) => sent += n,
+            Ok(n) => {
+                byte_off += rem[..n].iter().sum::<usize>();
+                sent += n;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 socket.writable().await.map_err(udp_send_err)?;
             }
@@ -395,11 +458,12 @@ async fn send_direct_batch(
 #[cfg(not(target_os = "linux"))]
 async fn send_direct_batch(
     socket: &DatagramTransport,
-    batch: &EgressBatch,
+    batch: &mut EgressBatch,
 ) -> Result<(), QuicError> {
-    for (i, &len) in batch.lens.iter().enumerate() {
-        let offset = i * batch.slot_len;
+    let mut offset = 0usize;
+    for &len in &batch.lens {
         let pkt = &batch.buf[offset..offset + len];
+        offset += len;
         loop {
             match socket.try_send(pkt) {
                 Ok(_) => break,

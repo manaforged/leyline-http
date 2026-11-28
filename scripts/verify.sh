@@ -230,6 +230,11 @@ g_links() {
 }
 
 g_test() {
+    local nofile
+    nofile="$(ulimit -n 2>/dev/null || true)"
+    if [[ "$nofile" =~ ^[0-9]+$ ]] && (( nofile < 4096 )); then
+        ulimit -n 10240 2>/dev/null || ulimit -n 4096 2>/dev/null || true
+    fi
     step "cargo test --workspace"
     cargo test --workspace --locked \
         --features leyline-http/full,leyline-http/bench-internals || fail "tests failed"

@@ -194,7 +194,7 @@ impl PoolKey {
 
 pub struct H1Slot {
     pub(crate) io: Box<dyn H1Io>,
-    pub(crate) buf: Vec<u8>,
+    pub(crate) buf: bytes::BytesMut,
     pub(crate) opened_at: Instant,
 }
 
@@ -202,7 +202,7 @@ impl H1Slot {
     pub(crate) fn new(io: Box<dyn H1Io>) -> Self {
         Self {
             io,
-            buf: Vec::new(),
+            buf: bytes::BytesMut::new(),
             opened_at: Instant::now(),
         }
     }
@@ -326,6 +326,10 @@ impl H1Idle {
         crate::util::get_mut(&mut self.0)
     }
 
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(H1Slot, TlsInfo, Instant)>> {
+        crate::util::lock(&self.0)
+    }
+
     pub(crate) fn len(&self) -> usize {
         crate::util::lock(&self.0).len()
     }
@@ -378,17 +382,36 @@ impl MuxEntry {
 
 pub(crate) struct H1Entry {
     pub(crate) idle: H1Idle,
-    pub(crate) last_use: Instant,
+    pub(crate) last_use: Stamp,
+    detached: std::sync::atomic::AtomicBool,
+}
+
+impl H1Entry {
+    pub(crate) fn new(idle: H1Idle, last_use: Stamp) -> Self {
+        Self {
+            idle,
+            last_use,
+            detached: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn detach(&self) {
+        self.detached.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_detached(&self) -> bool {
+        self.detached.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Entries {
-    pub(crate) h1: HashMap<PoolKey, H1Entry>,
+    pub(crate) h1: HashMap<PoolKey, std::sync::Arc<H1Entry>>,
     pub(crate) mux: HashMap<PoolKey, MuxEntry>,
 }
 
 pub(crate) enum Evicted {
-    H1 { _entry: H1Entry },
+    H1 { _entry: std::sync::Arc<H1Entry> },
     Mux { _entry: MuxEntry },
 }
 
@@ -405,14 +428,18 @@ impl Entries {
     pub(crate) fn evict_lru(&mut self, count: usize) -> Vec<Evicted> {
         let mut evicted = Vec::new();
         while evicted.len() < count {
-            let h1 = self.h1.iter().min_by_key(|(_, entry)| entry.last_use);
+            let h1 = self
+                .h1
+                .iter()
+                .map(|(key, entry)| (key, entry.last_use.get()))
+                .min_by_key(|(_, last_use)| *last_use);
             let mux = self
                 .mux
                 .iter()
                 .map(|(key, entry)| (key, entry.last_use.get()))
                 .min_by_key(|(_, last_use)| *last_use);
             let victim = match (h1, mux) {
-                (Some((key, entry)), Some((_, last_use))) if entry.last_use <= last_use => {
+                (Some((key, h1_use)), Some((_, mux_use))) if h1_use <= mux_use => {
                     Victim::H1(key.clone())
                 }
                 (_, Some((key, _))) => Victim::Mux(key.clone()),
@@ -420,9 +447,10 @@ impl Entries {
                 (None, None) => break,
             };
             match victim {
-                Victim::H1(key) => {
-                    evicted.extend(self.h1.remove(&key).map(|_entry| Evicted::H1 { _entry }))
-                }
+                Victim::H1(key) => evicted.extend(self.h1.remove(&key).map(|entry| {
+                    entry.detach();
+                    Evicted::H1 { _entry: entry }
+                })),
                 Victim::Mux(key) => {
                     evicted.extend(self.mux.remove(&key).map(|_entry| Evicted::Mux { _entry }))
                 }
@@ -474,43 +502,78 @@ impl Counter {
     const COUNT: usize = Self::Installs as usize + 1;
 }
 
+const COUNTER_SHARDS: usize = 32;
+
+#[repr(align(128))]
 #[derive(Default)]
-pub(crate) struct PoolCounters {
+struct CounterShard {
     hits: [AtomicU64; Proto::COUNT],
     misses: [AtomicU64; Proto::COUNT],
     events: [AtomicU64; Counter::COUNT],
 }
 
+pub(crate) struct PoolCounters {
+    shards: Box<[CounterShard]>,
+}
+
+impl Default for PoolCounters {
+    fn default() -> Self {
+        Self {
+            shards: (0..COUNTER_SHARDS)
+                .map(|_| CounterShard::default())
+                .collect(),
+        }
+    }
+}
+
+fn counter_shard_index() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static SLOT: usize = NEXT.fetch_add(1, Ordering::Relaxed) & (COUNTER_SHARDS - 1);
+    }
+    SLOT.with(|&slot| slot)
+}
+
 impl PoolCounters {
+    fn shard(&self) -> &CounterShard {
+        &self.shards[counter_shard_index()]
+    }
+
     pub(crate) fn add(&self, counter: Counter, n: u64) {
-        self.events[counter as usize].fetch_add(n, Ordering::Relaxed);
+        self.shard().events[counter as usize].fetch_add(n, Ordering::Relaxed);
     }
 
     pub(crate) fn checkout(&self, proto: Proto, hit: bool) {
-        let counts = if hit { &self.hits } else { &self.misses };
+        let shard = self.shard();
+        let counts = if hit { &shard.hits } else { &shard.misses };
         counts[proto as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn get(&self, counter: Counter) -> u64 {
-        self.events[counter as usize].load(Ordering::Relaxed)
+    fn sum_event(&self, counter: Counter) -> u64 {
+        self.shards
+            .iter()
+            .map(|shard| shard.events[counter as usize].load(Ordering::Relaxed))
+            .sum()
     }
 
     pub(crate) fn snapshot(&self) -> ConnectionStats {
+        let mut hits = [0u64; Proto::COUNT];
+        let mut misses = [0u64; Proto::COUNT];
+        for shard in &self.shards {
+            for proto in 0..Proto::COUNT {
+                hits[proto] += shard.hits[proto].load(Ordering::Relaxed);
+                misses[proto] += shard.misses[proto].load(Ordering::Relaxed);
+            }
+        }
         ConnectionStats {
-            hits: self
-                .hits
-                .each_ref()
-                .map(|count| count.load(Ordering::Relaxed)),
-            misses: self
-                .misses
-                .each_ref()
-                .map(|count| count.load(Ordering::Relaxed)),
-            evictions_idle: self.get(Counter::EvictionsIdle),
-            evictions_lru: self.get(Counter::EvictionsLru),
-            evictions_dead: self.get(Counter::EvictionsDead),
-            stale_probed: self.get(Counter::StaleProbed),
-            h2_ping_failures: self.get(Counter::H2PingFailures),
-            installs: self.get(Counter::Installs),
+            hits,
+            misses,
+            evictions_idle: self.sum_event(Counter::EvictionsIdle),
+            evictions_lru: self.sum_event(Counter::EvictionsLru),
+            evictions_dead: self.sum_event(Counter::EvictionsDead),
+            stale_probed: self.sum_event(Counter::StaleProbed),
+            h2_ping_failures: self.sum_event(Counter::H2PingFailures),
+            installs: self.sum_event(Counter::Installs),
             ..ConnectionStats::default()
         }
     }

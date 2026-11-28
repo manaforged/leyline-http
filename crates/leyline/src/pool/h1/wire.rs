@@ -30,6 +30,8 @@ enum Framing {
     Chunked { stream: BoxedStream },
 }
 
+const MAX_MERGED_HEAD_AND_BODY: usize = 1400;
+
 async fn send_h1_request(
     stream: &mut dyn H1Io,
     method: &Method,
@@ -37,7 +39,7 @@ async fn send_h1_request(
     fields: Fields<'_>,
     body: Body,
     target: H1Target,
-    mut buf: Vec<u8>,
+    mut buf: bytes::BytesMut,
 ) -> Result<(bool, Upload), H1Error> {
     let Fields {
         pairs: headers,
@@ -51,11 +53,42 @@ async fn send_h1_request(
         host: (!contains_header(headers, "host")).then_some(&*authority),
         headers,
         lines,
-        length: length.as_ref().map(|(name, value)| (*name, value.as_ref())),
+        length,
         keep_alive: !contains_header(headers, "connection"),
     }
     .encode(&mut buf);
-    stream.write_all(&buf).await?;
+
+    let (coalesced, framing) = match framing {
+        Framing::Buffered(b)
+            if buf.len().saturating_add(b.len()) <= MAX_MERGED_HEAD_AND_BODY
+                && !header_contains_token(headers, "expect", "100-continue") =>
+        {
+            buf.extend_from_slice(&b);
+            (true, Framing::None)
+        }
+        other => (false, other),
+    };
+    let write_res = stream.write_all(&buf).await;
+    if let Err(err) = write_res {
+        if coalesced
+            && matches!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            )
+        {
+            buf.clear();
+            return Ok((
+                header_contains_token(headers, "connection", "close"),
+                Upload {
+                    sent: Sent::Broken(err),
+                    received: buf,
+                },
+            ));
+        }
+        return Err(err.into());
+    }
 
     let sent = match framing {
         Framing::None => {
@@ -93,10 +126,11 @@ async fn response_head(
     method: &Method,
     sent: Upload,
 ) -> Result<(H1Head, bool), H1Error> {
+    let head = read_h1_head(stream, method, sent.received).await;
     match sent.sent {
-        Sent::Complete => Ok((read_h1_head(stream, method, sent.received).await?, true)),
-        Sent::Answered => Ok((read_h1_head(stream, method, sent.received).await?, false)),
-        Sent::Broken(write) => match read_h1_head(stream, method, sent.received).await {
+        Sent::Complete => Ok((head?, true)),
+        Sent::Answered => Ok((head?, false)),
+        Sent::Broken(write) => match head {
             Ok(head) => Ok((head, false)),
             Err(read) => {
                 drop(read);
@@ -125,7 +159,7 @@ pub(super) async fn exchange_head_on_stream(
     fields: Fields<'_>,
     body: Body,
     target: H1Target,
-    buf: Vec<u8>,
+    buf: bytes::BytesMut,
 ) -> Result<(H1Head, bool), H1Error> {
     let host = url.host_str().unwrap_or("");
     let (client_asked_close, sent) =
@@ -154,11 +188,11 @@ pub(crate) async fn upgrade_on_stream(
         },
         Body::default(),
         H1Target::OriginForm,
-        Vec::new(),
+        bytes::BytesMut::new(),
     )
     .await
     .map_err(H1Error::into_error)?;
-    let mut buf = sent.received;
+    let mut buf = sent.received.to_vec();
     let header_end = read_h1_headers(stream, &mut buf)
         .await
         .map_err(H1Error::into_error)?;

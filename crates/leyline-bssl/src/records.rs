@@ -87,6 +87,13 @@ impl Suite {
     }
 }
 
+fn cleanse(buf: &mut [u8]) {
+    if !buf.is_empty() {
+        // SAFETY: `buf` is valid for `buf.len()` writable bytes.
+        unsafe { ffi::OPENSSL_cleanse(buf.as_mut_ptr().cast(), buf.len()) }
+    }
+}
+
 struct Direction {
     ctx: NonNull<ffi::EVP_AEAD_CTX>,
     iv: [u8; NONCE_LEN],
@@ -100,18 +107,46 @@ unsafe impl Send for Direction {}
 unsafe impl Sync for Direction {}
 
 impl Direction {
-    fn new(suite: &Suite, secret: Vec<u8>, seq: u64) -> Result<Self, ErrorStack> {
+    fn new(suite: &Suite, mut secret: Vec<u8>, seq: u64) -> Result<Self, ErrorStack> {
         // SAFETY: the AEAD table is static.
         let key_len = unsafe { ffi::EVP_AEAD_key_length(suite.aead) };
-        let key = suite.expand(&secret, b"key", key_len)?;
-        let iv = suite.expand(&secret, b"iv", NONCE_LEN)?;
+        let mut key = match suite.expand(&secret, b"key", key_len) {
+            Ok(key) => key,
+            Err(err) => {
+                cleanse(&mut secret);
+                return Err(err);
+            }
+        };
+        let mut iv = match suite.expand(&secret, b"iv", NONCE_LEN) {
+            Ok(iv) => iv,
+            Err(err) => {
+                cleanse(&mut key);
+                cleanse(&mut secret);
+                return Err(err);
+            }
+        };
         // SAFETY: `key` holds `key_len` bytes.
-        let ctx =
-            cvt_p(unsafe { ffi::EVP_AEAD_CTX_new(suite.aead, key.as_ptr(), key.len(), TAG_LEN) })?;
+        let ctx_res =
+            cvt_p(unsafe { ffi::EVP_AEAD_CTX_new(suite.aead, key.as_ptr(), key.len(), TAG_LEN) });
+        cleanse(&mut key);
         let mut nonce = [0; NONCE_LEN];
         nonce.copy_from_slice(&iv);
+        cleanse(&mut iv);
+        let ctx = match ctx_res {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                cleanse(&mut nonce);
+                cleanse(&mut secret);
+                return Err(err);
+            }
+        };
+        let Some(ctx) = NonNull::new(ctx) else {
+            cleanse(&mut nonce);
+            cleanse(&mut secret);
+            return Err(ErrorStack::get());
+        };
         Ok(Self {
-            ctx: NonNull::new(ctx).ok_or_else(ErrorStack::get)?,
+            ctx,
             iv: nonce,
             secret,
             seq,
@@ -141,6 +176,8 @@ impl Direction {
 
 impl Drop for Direction {
     fn drop(&mut self) {
+        cleanse(&mut self.secret);
+        cleanse(&mut self.iv);
         // SAFETY: the context came from EVP_AEAD_CTX_new and is freed once.
         unsafe { ffi::EVP_AEAD_CTX_free(self.ctx.as_ptr()) }
     }
@@ -285,29 +322,47 @@ impl Records {
         let nonce = self.write.nonce()?;
         let start = out.len();
         out.reserve(HEADER_LEN + body);
-        out.push(APPLICATION_DATA);
-        out.extend_from_slice(&[3, 3]);
-        out.extend_from_slice(&body_len.to_be_bytes());
-        out.extend_from_slice(plaintext);
-        out.push(content_type);
-        out.resize(start + HEADER_LEN + body, 0);
-        let (header, sealed) = out[start..].split_at_mut(HEADER_LEN);
-        let mut len = 0;
-        // SAFETY: the context is live; input and output are the same buffer, which BoringSSL allows.
-        cvt(unsafe {
-            ffi::EVP_AEAD_CTX_seal(
+        let header = [
+            APPLICATION_DATA,
+            3,
+            3,
+            body_len.to_be_bytes()[0],
+            body_len.to_be_bytes()[1],
+        ];
+        out.extend_from_slice(&header);
+        let extra_in = [content_type];
+        let mut out_tag_len = 0;
+        let spare = out.spare_capacity_mut();
+        let out_ptr = spare.as_mut_ptr().cast::<u8>();
+        // SAFETY: `out.reserve(HEADER_LEN + body)` ensures `spare` has at least `body` writable
+        // bytes (`plaintext.len()` for ciphertext + `1 + TAG_LEN` for encrypted content_type and
+        // tag). `EVP_AEAD_CTX_seal_scatter` writes `plaintext.len()` bytes to `out_ptr` and
+        // `out_tag_len` bytes (`<= 1 + TAG_LEN`) to `out_ptr.add(plaintext.len())`.
+        if let Err(err) = cvt(unsafe {
+            ffi::EVP_AEAD_CTX_seal_scatter(
                 self.write.ctx.as_ptr(),
-                sealed.as_mut_ptr(),
-                &mut len,
-                sealed.len(),
+                out_ptr,
+                out_ptr.add(plaintext.len()),
+                &mut out_tag_len,
+                1 + TAG_LEN,
                 nonce.as_ptr(),
                 NONCE_LEN,
-                sealed.as_ptr(),
-                plaintext.len() + 1,
+                plaintext.as_ptr(),
+                plaintext.len(),
+                extra_in.as_ptr(),
+                extra_in.len(),
                 header.as_ptr(),
                 HEADER_LEN,
             )
-        })
+        }) {
+            out.truncate(start);
+            return Err(err);
+        }
+        // SAFETY: `EVP_AEAD_CTX_seal_scatter` initialized `plaintext.len() + out_tag_len` bytes.
+        unsafe {
+            out.set_len(start + HEADER_LEN + plaintext.len() + out_tag_len);
+        }
+        Ok(())
     }
 
     /// Applies one whole post-handshake message: a session ticket goes to the SSL, and a KeyUpdate replaces the read key.

@@ -74,7 +74,7 @@ impl Drop for Reaping {
         if !self.retired
             && let Some(conns) = self.conns.upgrade()
         {
-            conns.reaping.store(false, Ordering::Release);
+            conns.reap.reaping.store(false, Ordering::Release);
         }
     }
 }
@@ -98,6 +98,13 @@ async fn reap(conns: Weak<Conns>, idle_timeout: Duration, max_lifetime: Option<D
     }
 }
 
+#[repr(align(128))]
+#[derive(Default)]
+struct ReapState {
+    next_reap_ms: AtomicU64,
+    reaping: AtomicBool,
+}
+
 struct Conns {
     shards: Shards,
     inflight_h2: Inflight<H2Dial>,
@@ -105,8 +112,7 @@ struct Conns {
     inflight_h3: Inflight<H3Client>,
     counters: PoolCounters,
     created: Instant,
-    next_reap_ms: AtomicU64,
-    reaping: AtomicBool,
+    reap: ReapState,
 }
 
 impl Conns {
@@ -124,7 +130,7 @@ impl Conns {
             let mut entries = write(&shard.entries);
             let before = entries.len();
             entries.h1.retain(|_, entry| {
-                let idle = entry.idle.queue();
+                let mut idle = entry.idle.lock();
                 idle.retain(|(slot, _, returned_at)| {
                     match slots::h1_stale_for(
                         slot.opened_at,
@@ -144,7 +150,12 @@ impl Conns {
                         }
                     }
                 });
-                !idle.is_empty() || !slots::is_past_idle(entry.last_use, idle_timeout, now)
+                let keep = !idle.is_empty()
+                    || !slots::is_past_idle(entry.last_use.get(), idle_timeout, now);
+                if !keep {
+                    entry.detach();
+                }
+                keep
             });
             entries.mux.retain(|_, entry| {
                 match slots::mux_stale_for(entry, idle_timeout, max_lifetime, now) {
@@ -162,7 +173,7 @@ impl Conns {
             self.shards.removed(before - entries.len());
             empty &= entries.h1.is_empty() && entries.mux.is_empty();
             drop(entries);
-            lock(&shard.h1_permits).retain(|_, slots| Arc::strong_count(&slots.permits) > 1);
+            write(&shard.h1_permits).retain(|_, slots| Arc::strong_count(&slots.permits) > 1);
         }
         if idle_evicted > 0 {
             self.counters.add(Counter::EvictionsIdle, idle_evicted);
@@ -174,12 +185,12 @@ impl Conns {
     }
 
     fn retire(&self) -> bool {
-        self.reaping.store(false, Ordering::Release);
+        self.reap.reaping.store(false, Ordering::Release);
         let refilled = self
             .shards
             .iter()
             .any(|shard| read(&shard.entries).len() > 0);
-        !refilled || self.reaping.swap(true, Ordering::AcqRel)
+        !refilled || self.reap.reaping.swap(true, Ordering::AcqRel)
     }
 }
 
@@ -192,8 +203,7 @@ impl Conns {
             inflight_h3: Inflight::default(),
             counters: PoolCounters::default(),
             created: Instant::now(),
-            next_reap_ms: AtomicU64::default(),
-            reaping: AtomicBool::default(),
+            reap: ReapState::default(),
         }
     }
 }
@@ -202,6 +212,7 @@ impl Conns {
 struct Memory {
     #[cfg(feature = "http3")]
     alt_svc: Mutex<AltSvcCache>,
+    origins_non_empty: AtomicBool,
     origins: Mutex<OriginMemory>,
 }
 
@@ -268,6 +279,7 @@ impl Pool {
             now + flag.ttl(),
             now,
         );
+        self.memory.origins_non_empty.store(true, Ordering::Release);
     }
 
     pub(crate) fn recalls(
@@ -277,6 +289,9 @@ impl Pool {
         port: u16,
         proxy: Option<&crate::net::ProxyUrl>,
     ) -> bool {
+        if !self.memory.origins_non_empty.load(Ordering::Acquire) {
+            return false;
+        }
         lock(&self.memory.origins)[flag as usize]
             .contains(&origin_proxy_key(host, port, proxy), SystemTime::now())
     }
@@ -288,6 +303,9 @@ impl Pool {
         port: u16,
         proxy: Option<&crate::net::ProxyUrl>,
     ) {
+        if !self.memory.origins_non_empty.load(Ordering::Acquire) {
+            return;
+        }
         lock(&self.memory.origins)[flag as usize].remove(&origin_proxy_key(host, port, proxy));
     }
 
@@ -410,14 +428,23 @@ impl Pool {
 
     pub(crate) fn evict_idle(&self, now: Instant) {
         let conns = &*self.conns;
-        let now_ms = now.duration_since(conns.created).as_millis() as u64;
-        if now_ms < conns.next_reap_ms.load(Ordering::Relaxed) {
+        if conns.reap.reaping.load(Ordering::Relaxed) {
             return;
         }
-        conns.next_reap_ms.store(
-            now_ms + POOL_REAP_INTERVAL.as_millis() as u64,
-            Ordering::Relaxed,
-        );
+        let now_ms = now.duration_since(conns.created).as_millis() as u64;
+        let scheduled = conns.reap.next_reap_ms.load(Ordering::Relaxed);
+        if now_ms < scheduled {
+            return;
+        }
+        let next = now_ms + POOL_REAP_INTERVAL.as_millis() as u64;
+        if conns
+            .reap
+            .next_reap_ms
+            .compare_exchange(scheduled, next, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
         conns.evict(
             self.config.idle_timeout,
             self.config.max_lifetime,
@@ -427,13 +454,13 @@ impl Pool {
     }
 
     pub(crate) fn watch_idle(&self) {
-        if self.conns.reaping.load(Ordering::Relaxed) {
+        if self.conns.reap.reaping.load(Ordering::Relaxed) {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        if self.conns.reaping.swap(true, Ordering::AcqRel) {
+        if self.conns.reap.reaping.swap(true, Ordering::AcqRel) {
             return;
         }
         let idle_timeout = self.config.idle_timeout;
@@ -482,6 +509,9 @@ impl Pool {
         for shard in self.conns.shards.iter() {
             let mut entries = write(&shard.entries);
             self.conns.shards.removed(entries.len());
+            for entry in entries.h1.values() {
+                entry.detach();
+            }
             entries.h1.clear();
             entries.mux.clear();
         }

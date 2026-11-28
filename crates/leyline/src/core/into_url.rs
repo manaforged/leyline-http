@@ -37,8 +37,11 @@ pub trait IntoUrl: sealed::Sealed {
     }
 }
 
+const URL_CACHE_SLOTS: usize = 8;
+
 thread_local! {
-    static LAST: RefCell<Option<Arc<Url>>> = const { RefCell::new(None) };
+    static LAST: RefCell<[Option<Arc<Url>>; URL_CACHE_SLOTS]> =
+        const { RefCell::new([const { None }; URL_CACHE_SLOTS]) };
 }
 
 fn parse_with_base(raw: &str, base: Option<&Url>) -> Result<Url> {
@@ -46,23 +49,29 @@ fn parse_with_base(raw: &str, base: Option<&Url>) -> Result<Url> {
 }
 
 fn shared_with_base(raw: &str, base: Option<&Url>) -> Result<Arc<Url>> {
-    if let Some(url) =
-        LAST.with_borrow(|last| last.as_ref().filter(|url| url.as_str() == raw).cloned())
-    {
+    if let Some(url) = LAST.with_borrow_mut(|slots| {
+        let pos = slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|u| u.as_str() == raw))?;
+        if pos > 0 {
+            slots[..=pos].rotate_right(1);
+        }
+        slots[0].clone()
+    }) {
         return Ok(url);
     }
-    if raw.chars().any(|c| c.is_ascii_control()) {
+    if raw.as_bytes().iter().any(u8::is_ascii_control) {
         return Err(Error::new(Kind::Url).with_message("URL contains a control character"));
     }
-    let parsed = Url::parse(raw);
-    if let Ok(url) = &parsed
-        && url.as_str() == raw
-    {
-        let shared = Arc::new(url.clone());
-        LAST.set(Some(Arc::clone(&shared)));
-        return Ok(shared);
-    }
-    match (parsed, base) {
+    match (Url::parse(raw), base) {
+        (Ok(url), _) if url.as_str() == raw => {
+            let shared = Arc::new(url);
+            LAST.with_borrow_mut(|slots| {
+                slots.rotate_right(1);
+                slots[0] = Some(Arc::clone(&shared));
+            });
+            Ok(shared)
+        }
         (Err(url::ParseError::RelativeUrlWithoutBase), Some(base)) => {
             base.join(raw).map(Arc::new).map_err(Error::from)
         }

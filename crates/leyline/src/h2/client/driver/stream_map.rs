@@ -12,6 +12,7 @@ pub(super) struct StreamMap {
     inner: HashMap<u32, StreamActor, BuildHasherDefault<StreamIdHasher>>,
     open: Arc<Streams>,
     stalled: usize,
+    stalled_ids: VecDeque<u32>,
     parked: VecDeque<u32>,
 }
 
@@ -44,6 +45,7 @@ impl StreamMap {
             inner: HashMap::default(),
             open,
             stalled: 0,
+            stalled_ids: VecDeque::new(),
             parked: VecDeque::new(),
         }
     }
@@ -64,8 +66,11 @@ impl StreamMap {
         self.stalled > 0
     }
 
-    pub(super) fn add_stalled(&mut self, chunks: usize) {
+    pub(super) fn add_stalled(&mut self, stream_id: u32, chunks: usize) {
         self.stalled += chunks;
+        if !self.stalled_ids.contains(&stream_id) {
+            self.stalled_ids.push_back(stream_id);
+        }
     }
 
     pub(super) fn park(&mut self, stream_id: u32, pending: PendingSend) {
@@ -91,7 +96,14 @@ impl StreamMap {
 
     pub(super) fn flush_stalled(&mut self) -> Vec<(u32, bool)> {
         let mut drained = Vec::new();
-        for (&sid, actor) in self.inner.iter_mut() {
+        let count = self.stalled_ids.len();
+        for _ in 0..count {
+            let Some(sid) = self.stalled_ids.pop_front() else {
+                break;
+            };
+            let Some(actor) = self.inner.get_mut(&sid) else {
+                continue;
+            };
             let Some(ResponseSink::StreamingEx(sink)) = actor.response_tx.as_ref() else {
                 continue;
             };
@@ -113,7 +125,9 @@ impl StreamMap {
                     }
                 }
             }
-            if !closed && actor.stalled.is_empty() {
+            if !actor.stalled.is_empty() {
+                self.stalled_ids.push_back(sid);
+            } else if !closed {
                 drained.push((sid, actor.remote_done));
             }
         }
@@ -137,6 +151,9 @@ impl StreamMap {
         let actor = self.inner.remove(&stream_id);
         if let Some(actor) = &actor {
             self.stalled = self.stalled.saturating_sub(actor.stalled.len());
+            if !actor.stalled.is_empty() {
+                self.stalled_ids.retain(|&id| id != stream_id);
+            }
         }
         self.unpark(stream_id);
         self.publish();

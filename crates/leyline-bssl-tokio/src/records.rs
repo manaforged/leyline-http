@@ -11,7 +11,7 @@ use leyline_bssl::ssl::Ssl;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const INBOUND: usize = HEADER_LEN + MAX_BODY;
-const INBOUND_START: usize = 4 * 1024;
+const INBOUND_START: usize = INBOUND;
 const INBOUND_MAX: usize = 64 * 1024;
 const MAX_HANDSHAKE: usize = 64 * 1024;
 const RECORDS_PER_WRITE: usize = 4;
@@ -309,6 +309,72 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RecordStream<S> {
             result?;
         }
         Poll::Ready(Ok(take))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.poll_send(cx)?.is_pending() {
+            return Poll::Pending;
+        }
+        let budget = MAX_PLAINTEXT * RECORDS_PER_WRITE;
+        let mut written = 0;
+        let mut scratch = Vec::new();
+        for slice in bufs {
+            if written >= budget {
+                break;
+            }
+            let bytes = &**slice;
+            if bytes.is_empty() {
+                continue;
+            }
+            let take = bytes.len().min(budget - written);
+            let mut rest = &bytes[..take];
+            if !scratch.is_empty() {
+                let fill = (MAX_PLAINTEXT - scratch.len()).min(rest.len());
+                scratch.extend_from_slice(&rest[..fill]);
+                rest = &rest[fill..];
+                if scratch.len() == MAX_PLAINTEXT {
+                    this.records
+                        .seal(APPLICATION_DATA, &scratch, &mut this.outbound)
+                        .map_err(invalid)?;
+                    scratch.clear();
+                }
+            }
+            while rest.len() >= MAX_PLAINTEXT {
+                let (chunk, tail) = rest.split_at(MAX_PLAINTEXT);
+                this.records
+                    .seal(APPLICATION_DATA, chunk, &mut this.outbound)
+                    .map_err(invalid)?;
+                rest = tail;
+            }
+            if !rest.is_empty() {
+                if scratch.is_empty() && bufs.len() == 1 {
+                    this.records
+                        .seal(APPLICATION_DATA, rest, &mut this.outbound)
+                        .map_err(invalid)?;
+                } else {
+                    scratch.extend_from_slice(rest);
+                }
+            }
+            written += take;
+        }
+        if !scratch.is_empty() {
+            this.records
+                .seal(APPLICATION_DATA, &scratch, &mut this.outbound)
+                .map_err(invalid)?;
+        }
+        if let Poll::Ready(result) = this.poll_send(cx) {
+            result?;
+        }
+        Poll::Ready(Ok(written))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

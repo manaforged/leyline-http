@@ -184,33 +184,46 @@ impl Session {
                 continue;
             }
 
+            let code = leg.status.as_u16();
             let next = Turn {
-                code: leg.status.as_u16(),
+                code,
                 headers: &leg.headers,
                 redirect_policy,
             };
-            let prev_url = std::sync::Arc::clone(&journey.url);
+            let prev_url = matches!(code, 301 | 302 | 303 | 307 | 308)
+                .then(|| std::sync::Arc::clone(&journey.url));
             if next.take(&mut journey, digest.as_mut(), replay_body, |u| {
                 self.hsts_upgrade(u)
             })? {
                 drop(leg.body);
-                if journey.url != prev_url {
+                if prev_url.is_none_or(|prev| journey.url != prev) {
                     hop_proxy = None;
                     hop_leased = None;
                 }
                 continue;
             }
 
-            let mut response = leg_session
-                .assemble_response(
+            let mut response = if matches!(leg.body, crate::wire::TransportBody::Streaming(_))
+                && !response.keeps_stream(leg.status.as_u16())
+            {
+                Box::pin(leg_session.assemble_streaming_buffered(
+                    leg,
+                    journey,
+                    audit_headers,
+                    attempt.carry.body_rules,
+                    &attempt.deadline,
+                ))
+                .await?
+            } else {
+                leg_session.assemble_sync_response(
                     leg,
                     journey,
                     audit_headers,
                     response,
                     attempt.carry.body_rules,
                     &attempt.deadline,
-                )
-                .await?;
+                )?
+            };
             if hop_leased.is_some() {
                 response.set_proxy(proxy.as_deref().map(|p| p.url().as_str()));
             }

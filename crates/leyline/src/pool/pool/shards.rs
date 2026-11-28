@@ -1,6 +1,6 @@
 use std::hash::{BuildHasher, Hash};
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, RwLock};
 
 use foldhash::HashMap;
 use foldhash::fast::RandomState;
@@ -11,10 +11,11 @@ use crate::pool::types::{Entries, PoolKey};
 const MIN_ENTRIES_PER_SHARD: usize = 16;
 const MAX_SHARDS: usize = 64;
 
+#[repr(align(128))]
 #[derive(Default)]
 pub(super) struct Shard {
     pub(super) entries: RwLock<Entries>,
-    pub(super) h1_permits: Mutex<HashMap<PoolKey, H1Slots>>,
+    pub(super) h1_permits: RwLock<HashMap<PoolKey, H1Slots>>,
 }
 
 pub(super) struct Shards {

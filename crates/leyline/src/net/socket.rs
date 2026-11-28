@@ -19,10 +19,28 @@ pub(crate) const MAX_UDP_BATCH: usize = 32;
 pub(crate) fn try_send_udp_batch(
     socket: &tokio::net::UdpSocket,
     buf: &[u8],
-    slot_len: usize,
     lens: &[usize],
 ) -> io::Result<usize> {
-    platform::try_send_udp_batch(socket, buf, slot_len, lens)
+    platform::try_send_udp_batch(socket, buf, lens)
+}
+
+#[cfg(all(feature = "http3", target_os = "linux"))]
+pub(crate) fn try_send_udp_gso(
+    socket: &tokio::net::UdpSocket,
+    buf: &[u8],
+    segment_size: u16,
+) -> io::Result<usize> {
+    platform::try_send_udp_gso(socket, buf, segment_size)
+}
+
+#[cfg(all(feature = "http3", target_os = "linux"))]
+pub(crate) fn try_recv_udp_batch(
+    socket: &tokio::net::UdpSocket,
+    buf: &mut [u8],
+    slot_len: usize,
+    lens: &mut [usize],
+) -> io::Result<usize> {
+    platform::try_recv_udp_batch(socket, buf, slot_len, lens)
 }
 
 #[cfg(target_os = "linux")]
@@ -91,6 +109,21 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for QuickAckStream<
     ) -> std::task::Poll<io::Result<usize>> {
         self.flush_quickack();
         std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> std::task::Poll<io::Result<usize>> {
+        self.flush_quickack();
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
     }
 
     #[inline]

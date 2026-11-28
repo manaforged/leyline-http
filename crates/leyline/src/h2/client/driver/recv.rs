@@ -70,7 +70,7 @@ impl StreamActor {
         self.body_limit
             .admit(self.body.len(), d.data.len())
             .map_err(|limit| (H2Error::BodyLimit(limit), ErrorCode::Cancel))?;
-        self.body.extend_from_slice(&d.data);
+        self.body.push(d.data.clone());
         Ok(0)
     }
 
@@ -190,7 +190,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
             Intake::Illegal(err) => self.reject_data(stream_id, err),
             Intake::Taken { queued, failure } => {
-                self.streams.add_stalled(queued);
+                if queued > 0 {
+                    self.streams.add_stalled(stream_id, queued);
+                }
                 match failure {
                     Some((err, code)) => {
                         self.reset_stream(stream_id, err, code)?;

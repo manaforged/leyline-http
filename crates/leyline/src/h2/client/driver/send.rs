@@ -166,14 +166,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 return Err(map_state_err(stream_id, e));
             }
 
-            let wire_len = piece.len() as u64;
-            DataFrame {
-                stream_id,
-                end_stream,
-                data: piece,
-                wire_len,
-            }
-            .encode(self.writer.out());
+            self.writer.write_data(stream_id, end_stream, piece);
 
             self.note_upload_sent(stream_id, chunk_size);
         }

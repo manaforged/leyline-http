@@ -32,8 +32,11 @@ impl<S> AsyncStreamBridge<S> {
         (self.stream, self.inbound, self.start..self.end)
     }
 
-    pub(crate) fn set_waker(&mut self, ctx: Option<&mut Context<'_>>) {
-        self.waker = ctx.map(|ctx| ctx.waker().clone());
+    pub(crate) fn set_waker(&mut self, ctx: &mut Context<'_>) {
+        match &mut self.waker {
+            Some(held) => held.clone_from(ctx.waker()),
+            None => self.waker = Some(ctx.waker().clone()),
+        }
     }
 
     pub(crate) fn with_context<F, R>(&mut self, f: F) -> R

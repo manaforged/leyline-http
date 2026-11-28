@@ -9,7 +9,7 @@ use crate::wire::h1::parse_head;
 
 /// The least work an HTTP/1.1 GET over TLS can do with leyline's own encoder, parser and BoringSSL: the floor the full client is measured against.
 pub struct Floor {
-    out: Vec<u8>,
+    out: bytes::BytesMut,
     rx: Vec<u8>,
     headers: Vec<HeaderPair>,
 }
@@ -52,7 +52,7 @@ impl Floor {
     /// Prepares requests that send `headers` after the request line.
     pub fn new(headers: &[(String, String)]) -> Self {
         Self {
-            out: Vec::new(),
+            out: bytes::BytesMut::new(),
             rx: vec![0; 64 * 1024],
             headers: headers
                 .iter()
@@ -70,7 +70,7 @@ impl Floor {
             host: (!contains_header(headers, "host")).then_some(&*authority),
             headers,
             lines: None,
-            length: None,
+            length: head::Length::None,
             keep_alive: !contains_header(headers, "connection"),
         }
         .encode(&mut self.out);

@@ -133,14 +133,16 @@ impl LegTrace<'_> {
         match leg {
             LegKind::Pooled => trace::connect(self.host, self.port, true, addr),
             LegKind::Fresh => {
-                tracing::Span::current().record("pool.hit", false);
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    tracing::Span::current().record("pool.hit", false);
+                }
             }
         }
         trace::sent(self.host, self.method.as_str(), self.path, self.version);
     }
 
     fn answered(leg: LegKind) {
-        if leg == LegKind::Pooled {
+        if leg == LegKind::Pooled && tracing::enabled!(tracing::Level::DEBUG) {
             tracing::Span::current().record("pool.hit", true);
         }
     }
@@ -188,12 +190,12 @@ where
 
 /// An HTTP/2 exchange, or the HTTP/1.1 answer to its offer.
 pub(crate) enum H2Outcome {
-    Response(Box<TransportResponse>),
+    Response(TransportResponse),
     Http1(NotH2),
 }
 
 impl H2Outcome {
-    pub(crate) fn response(self) -> Result<Box<TransportResponse>, Error> {
+    pub(crate) fn response(self) -> Result<TransportResponse, Error> {
         match self {
             Self::Response(response) => Ok(response),
             Self::Http1(not_h2) => Err(not_h2.error()),
@@ -338,13 +340,13 @@ async fn send_on(
 }
 
 pub(super) fn answered(
-    mut resp: Box<TransportResponse>,
+    mut resp: TransportResponse,
     host: &str,
     tls: TlsInfo,
     connect_ms: Option<u32>,
     send_started: Instant,
     started: Instant,
-) -> Box<TransportResponse> {
+) -> TransportResponse {
     let answered = Instant::now();
     let waited = answered.saturating_duration_since(send_started);
     trace::head(host, resp.status.as_u16(), resp.version, &resp.headers);

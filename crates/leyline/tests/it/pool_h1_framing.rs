@@ -186,7 +186,7 @@ async fn coalesced_informational_and_final_buffered_response_preserves_final_byt
     let TransportBody::Buffered(body) = response.body else {
         panic!("buffered request returns a buffered body");
     };
-    assert_eq!(body, b"hello");
+    assert_eq!(body.as_ref(), b"hello");
 }
 
 #[tokio::test]

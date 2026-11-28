@@ -19,8 +19,8 @@ use crate::wire::{Body, BodyKind, BoxedStream};
 
 impl RequestBuilder {
     /// Sends the request with retries and waits for the response headers.
-    pub fn send(self) -> impl Future<Output = Result<Response>> + Send {
-        self.run()
+    pub async fn send(self) -> Result<Response> {
+        self.respond()?.await
     }
 
     /// Sends the request and decodes the response body as text.

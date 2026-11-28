@@ -58,10 +58,10 @@ impl TransportResponse {
     }
 
     pub(crate) fn streamed(
-        mut self: Box<Self>,
+        mut self,
         mode: ResponseMode,
         rx: Option<mpsc::Receiver<Chunk>>,
-    ) -> Box<Self> {
+    ) -> Self {
         if let Some(rx) = rx
             && mode.keeps_stream(self.status.as_u16())
         {

@@ -23,7 +23,7 @@ pub(crate) use link::parse_links;
 pub(crate) use prefix::StopReason;
 
 pub(crate) enum ResponseBody {
-    Buffered(Vec<u8>),
+    Buffered(bytes::Bytes),
     Streaming(Box<BodyStream>),
     Taken,
 }

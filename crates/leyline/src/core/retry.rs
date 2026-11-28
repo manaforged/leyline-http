@@ -52,6 +52,7 @@ pub struct Retry {
 const BUDGET_TOKEN: i64 = 1000;
 const BUDGET_CAPACITY: i64 = 100 * BUDGET_TOKEN;
 
+#[repr(align(128))]
 #[derive(Debug)]
 struct Budget {
     deposit: i64,

@@ -45,8 +45,8 @@ const WARM: u64 = 64;
 const MEASURED: u64 = 256;
 const ALLOCS_PER_REQUEST: u64 = 8;
 const BYTES_PER_REQUEST: u64 = 8_200;
-const SIGNED_POST_ALLOCS_PER_REQUEST: u64 = 19;
-const SIGNED_POST_BYTES_PER_REQUEST: u64 = 9_400;
+const SIGNED_POST_ALLOCS_PER_REQUEST: u64 = 15;
+const SIGNED_POST_BYTES_PER_REQUEST: u64 = 9_100;
 
 async fn origin() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

@@ -107,7 +107,8 @@ impl Session {
         let referer = referrer.as_deref().map_or(Cow::Borrowed(""), |referrer| {
             referer_for(Some(referrer), &journey.url, &origin)
         });
-        let fetch_site = if plan.reads_site() || !self.inner.inputs.jar().is_empty() {
+        let has_cookies = self.stores_cookies() && !self.inner.inputs.jar().is_empty();
+        let fetch_site = if plan.reads_site() || has_cookies {
             fetch_site_for(journey.initiator.as_deref(), &journey.chain, &journey.url)
         } else {
             FetchSite::CrossSite
@@ -149,7 +150,7 @@ impl Session {
             )
         };
         let plain = extra.is_none() && header_order.is_none();
-        if !plain || strip_sensitive || !self.caches_headers(journey) {
+        if !plain || strip_sensitive || !self.caches_headers(journey, has_cookies) {
             return build().into();
         }
         let key = HeaderKey {
@@ -164,11 +165,11 @@ impl Session {
         request_headers::cached(&key, build)
     }
 
-    fn caches_headers(&self, journey: &Journey) -> bool {
+    fn caches_headers(&self, journey: &Journey, has_cookies: bool) -> bool {
         !journey.initiated
             && matches!(journey.body.0, BodyKind::Empty)
             && self.inner.inputs.credential.is_none()
-            && self.inner.inputs.jar().is_empty()
+            && !has_cookies
     }
 
     pub(super) fn audit_copy(&self, headers: &[HeaderPair]) -> Vec<(String, String)> {

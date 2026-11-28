@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -9,7 +9,9 @@ use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 
 const SHARDS: usize = 32;
+const WHEEL_SLOTS: usize = 64;
 const COARSE_TICK: Duration = Duration::from_millis(250);
+const COARSE_TICK_MS: u64 = 250;
 const TICKER_IDLE: u8 = 0;
 const TICKER_QUIET: u8 = 1;
 const TICKER_ACTIVE: u8 = 2;
@@ -26,11 +28,26 @@ pub(crate) enum Wake {
     Tick,
 }
 
-#[derive(Default)]
 pub(crate) struct Shutdown {
     stopped: AtomicBool,
     ticker: AtomicU8,
+    coarse_waiters: AtomicUsize,
+    wheel_tick: AtomicU64,
     wake: [PaddedNotify; SHARDS],
+    wheel: [PaddedNotify; WHEEL_SLOTS],
+}
+
+impl Default for Shutdown {
+    fn default() -> Self {
+        Self {
+            stopped: AtomicBool::new(false),
+            ticker: AtomicU8::new(TICKER_IDLE),
+            coarse_waiters: AtomicUsize::new(0),
+            wheel_tick: AtomicU64::new(0),
+            wake: std::array::from_fn(|_| PaddedNotify::default()),
+            wheel: std::array::from_fn(|_| PaddedNotify::default()),
+        }
+    }
 }
 
 impl Shutdown {
@@ -43,6 +60,9 @@ impl Shutdown {
         for slot in &self.wake {
             slot.0.notify_waiters();
         }
+        for slot in &self.wheel {
+            slot.0.notify_waiters();
+        }
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -53,8 +73,23 @@ impl Shutdown {
         let idx = shard();
         Wait {
             shutdown: self,
-            shard: idx,
+            target: WaitTarget::Stop(idx),
             notified: self.wake[idx].0.notified(),
+        }
+    }
+
+    pub(crate) fn wait_coarse(&self, at: tokio::time::Instant) -> Wait<'_> {
+        self.coarse_waiters.fetch_add(1, Ordering::AcqRel);
+        let cur = self.wheel_tick.load(Ordering::Acquire);
+        let remaining_ms = at
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_millis() as u64;
+        let ticks_ahead = remaining_ms.div_ceil(COARSE_TICK_MS).max(1);
+        let slot = (cur.wrapping_add(ticks_ahead) as usize) & (WHEEL_SLOTS - 1);
+        Wait {
+            shutdown: self,
+            target: WaitTarget::Wheel(slot),
+            notified: self.wheel[slot].0.notified(),
         }
     }
 
@@ -116,8 +151,14 @@ impl Shutdown {
                     return;
                 }
                 let prev = shutdown.ticker.swap(TICKER_QUIET, Ordering::AcqRel);
-                shutdown.wake_all();
-                if prev == TICKER_ACTIVE {
+                let tick = shutdown
+                    .wheel_tick
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1);
+                shutdown.wheel[(tick as usize) & (WHEEL_SLOTS - 1)]
+                    .0
+                    .notify_waiters();
+                if prev == TICKER_ACTIVE || shutdown.coarse_waiters.load(Ordering::Acquire) > 0 {
                     idle_ticks = 0;
                     continue;
                 }
@@ -173,12 +214,26 @@ fn shard() -> usize {
     SHARD.with(|shard| *shard)
 }
 
+#[derive(Clone, Copy)]
+enum WaitTarget {
+    Stop(usize),
+    Wheel(usize),
+}
+
 pin_project_lite::pin_project! {
     pub(crate) struct Wait<'a> {
         shutdown: &'a Shutdown,
-        shard: usize,
+        target: WaitTarget,
         #[pin]
         notified: Notified<'a>,
+    }
+
+    impl PinnedDrop for Wait<'_> {
+        fn drop(this: Pin<&mut Self>) {
+            if matches!(this.target, WaitTarget::Wheel(_)) {
+                this.shutdown.coarse_waiters.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
     }
 }
 
@@ -198,9 +253,12 @@ impl<'a> Wait<'a> {
                 if this.shutdown.is_stopped() {
                     Poll::Ready(Wake::Stopped)
                 } else {
-                    let shard = *this.shard;
                     let shutdown = *this.shutdown;
-                    this.notified.set(shutdown.wake[shard].0.notified());
+                    let notify = match *this.target {
+                        WaitTarget::Stop(idx) => &shutdown.wake[idx].0,
+                        WaitTarget::Wheel(slot) => &shutdown.wheel[slot].0,
+                    };
+                    this.notified.set(notify.notified());
                     Poll::Ready(Wake::Tick)
                 }
             }

@@ -143,6 +143,23 @@ pub(super) fn apply_low_latency(socket: &Socket, options: &super::SocketOptions)
             "SO_BUSY_POLL",
             policy,
         )?;
+        const SO_PREFER_BUSY_POLL: libc::c_int = 69;
+        const SO_BUSY_POLL_BUDGET: libc::c_int = 70;
+        const BUSY_POLL_BUDGET: libc::c_int = 64;
+        drop(set_int_opt(
+            socket,
+            libc::SOL_SOCKET,
+            SO_PREFER_BUSY_POLL,
+            1,
+            "SO_PREFER_BUSY_POLL",
+        ));
+        drop(set_int_opt(
+            socket,
+            libc::SOL_SOCKET,
+            SO_BUSY_POLL_BUDGET,
+            BUSY_POLL_BUDGET,
+            "SO_BUSY_POLL_BUDGET",
+        ));
     }
     Ok(())
 }
@@ -309,7 +326,6 @@ pub(super) fn bind_interface(socket: &Socket, name: &str, is_v6: bool) -> io::Re
 pub(super) fn try_send_udp_batch(
     socket: &tokio::net::UdpSocket,
     buf: &[u8],
-    slot_len: usize,
     lens: &[usize],
 ) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
@@ -324,9 +340,10 @@ pub(super) fn try_send_udp_batch(
     }; super::MAX_UDP_BATCH];
     // SAFETY: libc::mmsghdr is a plain C struct where zero-initialization is a valid empty header.
     let mut msgs: [libc::mmsghdr; super::MAX_UDP_BATCH] = unsafe { std::mem::zeroed() };
+    let mut offset = 0usize;
     for (i, &len) in lens[..count].iter().enumerate() {
-        let offset = i * slot_len;
         let slice = &buf[offset..offset + len];
+        offset += len;
         iovecs[i] = libc::iovec {
             iov_base: slice.as_ptr().cast_mut().cast::<libc::c_void>(),
             iov_len: len,
@@ -356,6 +373,123 @@ pub(super) fn try_send_udp_batch(
         }
         Ok(usize::try_from(ret).unwrap_or(0))
     })
+}
+
+#[cfg(all(feature = "http3", target_os = "linux"))]
+pub(super) fn try_send_udp_gso(
+    socket: &tokio::net::UdpSocket,
+    buf: &[u8],
+    segment_size: u16,
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+
+    const UDP_SEGMENT: libc::c_int = 103;
+    const CTRL_CAP: usize = 32;
+    #[repr(C)]
+    union ControlBuf {
+        bytes: [u8; CTRL_CAP],
+        _align: libc::cmsghdr,
+    }
+
+    if buf.is_empty() || segment_size == 0 {
+        return Ok(0);
+    }
+    let mut iov = libc::iovec {
+        iov_base: buf.as_ptr().cast_mut().cast::<libc::c_void>(),
+        iov_len: buf.len(),
+    };
+    let mut ctrl = ControlBuf {
+        bytes: [0u8; CTRL_CAP],
+    };
+    // SAFETY: CMSG_SPACE and CMSG_LEN are pure size calculations for a u16 payload.
+    let (ctrl_space, ctrl_len) = unsafe {
+        (
+            libc::CMSG_SPACE(std::mem::size_of::<u16>() as libc::c_uint),
+            libc::CMSG_LEN(std::mem::size_of::<u16>() as libc::c_uint),
+        )
+    };
+    debug_assert!((ctrl_space as usize) <= CTRL_CAP);
+
+    // SAFETY: libc::msghdr is a plain C struct where zero-initialization is valid.
+    let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
+    hdr.msg_iov = &raw mut iov;
+    hdr.msg_iovlen = 1;
+    hdr.msg_control = (&raw mut ctrl).cast::<libc::c_void>();
+    hdr.msg_controllen = ctrl_space as _;
+
+    // SAFETY: `hdr.msg_control` points to an aligned `ControlBuf` of at least `ctrl_space` bytes, so `CMSG_FIRSTHDR` returns a valid pointer to write the `UDP_SEGMENT` u16 option.
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&hdr);
+        (*cmsg).cmsg_level = libc::SOL_UDP;
+        (*cmsg).cmsg_type = UDP_SEGMENT;
+        (*cmsg).cmsg_len = ctrl_len as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<u16>(), segment_size);
+    }
+
+    socket.try_io(tokio::io::Interest::WRITABLE, || {
+        // SAFETY: fd is valid for this borrow, `hdr` points to live `iov` and `ctrl` on this stack frame, and `buf` outlives the syscall.
+        let ret = unsafe { libc::sendmsg(socket.as_raw_fd(), &hdr, libc::MSG_DONTWAIT) };
+        if ret < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(usize::try_from(ret).unwrap_or(0))
+    })
+}
+
+#[cfg(all(feature = "http3", target_os = "linux"))]
+pub(super) fn try_recv_udp_batch(
+    socket: &tokio::net::UdpSocket,
+    buf: &mut [u8],
+    slot_len: usize,
+    lens: &mut [usize],
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+
+    let count = lens
+        .len()
+        .min(super::MAX_UDP_BATCH)
+        .min(buf.len().checked_div(slot_len).unwrap_or(0));
+    if count == 0 {
+        return Ok(0);
+    }
+    let mut iovecs = [libc::iovec {
+        iov_base: std::ptr::null_mut(),
+        iov_len: 0,
+    }; super::MAX_UDP_BATCH];
+    // SAFETY: libc::mmsghdr is a plain C struct where zero-initialization is a valid empty header.
+    let mut msgs: [libc::mmsghdr; super::MAX_UDP_BATCH] = unsafe { std::mem::zeroed() };
+    let base = buf.as_mut_ptr();
+    for i in 0..count {
+        // SAFETY: `i * slot_len + slot_len <= buf.len()` because `count <= buf.len() / slot_len`, and slots are disjoint.
+        let slot_ptr = unsafe { base.add(i * slot_len) };
+        iovecs[i] = libc::iovec {
+            iov_base: slot_ptr.cast::<libc::c_void>(),
+            iov_len: slot_len,
+        };
+        msgs[i].msg_hdr.msg_iov = &raw mut iovecs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+    }
+    let n_msgs = u32::try_from(count).unwrap_or(u32::MAX);
+    let received = socket.try_io(tokio::io::Interest::READABLE, || {
+        // SAFETY: fd is valid for this borrow, msgs[..count] and iovecs[..count] point to disjoint writable slices in buf, and recvmmsg writes at most count entries.
+        let ret = unsafe {
+            libc::recvmmsg(
+                socket.as_raw_fd(),
+                msgs.as_mut_ptr(),
+                n_msgs,
+                libc::MSG_DONTWAIT,
+                std::ptr::null_mut(),
+            )
+        };
+        if ret < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(usize::try_from(ret).unwrap_or(0))
+    })?;
+    for i in 0..received {
+        lens[i] = msgs[i].msg_len as usize;
+    }
+    Ok(received)
 }
 
 #[cfg(not(any(

@@ -54,20 +54,20 @@ struct PendingSend {
 }
 
 pub(crate) struct StreamingSink {
-    pub(super) headers_tx: Option<oneshot::Sender<Result<Box<TransportResponse>, H2Error>>>,
+    pub(super) headers_tx: Option<oneshot::Sender<Result<TransportResponse, H2Error>>>,
     pub(super) body_tx: mpsc::Sender<io::Result<Bytes>>,
     pub(super) terminal: mpsc::OwnedPermit<io::Result<Bytes>>,
 }
 
 pub(crate) struct AdaptiveSink {
-    pub(super) tx: oneshot::Sender<Result<Box<TransportResponse>, H2Error>>,
+    pub(super) tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
     pub(super) body_tx: mpsc::Sender<io::Result<Bytes>>,
     pub(super) terminal: mpsc::OwnedPermit<io::Result<Bytes>>,
     pub(super) mode: ResponseMode,
 }
 
 pub(crate) enum ResponseSink {
-    Buffered(oneshot::Sender<Result<Box<TransportResponse>, H2Error>>),
+    Buffered(oneshot::Sender<Result<TransportResponse, H2Error>>),
     StreamingEx(Box<StreamingSink>),
     Adaptive(Box<AdaptiveSink>),
 }
@@ -87,14 +87,14 @@ impl ResponseSink {
     }
 
     pub(super) fn streaming(
-        headers_tx: oneshot::Sender<Result<Box<TransportResponse>, H2Error>>,
+        headers_tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
     ) -> (Self, mpsc::Receiver<io::Result<Bytes>>) {
         let (sink, body_rx) = Self::adaptive(headers_tx, ResponseMode::Streamed);
         (sink.settle(http::StatusCode::OK), body_rx)
     }
 
     pub(super) fn adaptive(
-        tx: oneshot::Sender<Result<Box<TransportResponse>, H2Error>>,
+        tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
         mode: ResponseMode,
     ) -> (Self, mpsc::Receiver<io::Result<Bytes>>) {
         let (body_tx, terminal, body_rx) = crate::wire::body_channel();
@@ -147,6 +147,63 @@ enum SendBodyInput {
     },
 }
 
+#[derive(Default)]
+enum BufferedBody {
+    #[default]
+    Empty,
+    One(Bytes),
+    Many(BytesMut),
+}
+
+impl BufferedBody {
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(b) => b.len(),
+            Self::Many(m) => m.len(),
+        }
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        if additional <= DEFAULT_MAX_FRAME_SIZE as usize {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::Many(BytesMut::with_capacity(additional)),
+            Self::One(b) => {
+                let mut m = BytesMut::with_capacity(b.len() + additional);
+                m.extend_from_slice(b);
+                *self = Self::Many(m);
+            }
+            Self::Many(m) => m.reserve(additional),
+        }
+    }
+
+    fn push(&mut self, chunk: Bytes) {
+        if chunk.is_empty() {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::One(chunk),
+            Self::One(first) => {
+                let mut m = BytesMut::with_capacity(first.len() + chunk.len());
+                m.extend_from_slice(first);
+                m.extend_from_slice(&chunk);
+                *self = Self::Many(m);
+            }
+            Self::Many(m) => m.extend_from_slice(&chunk),
+        }
+    }
+
+    fn take(&mut self) -> Bytes {
+        match std::mem::take(self) {
+            Self::Empty => Bytes::new(),
+            Self::One(b) => b,
+            Self::Many(m) => m.freeze(),
+        }
+    }
+}
+
 struct StreamActor {
     state: StreamState,
     send_window: i64,
@@ -155,7 +212,7 @@ struct StreamActor {
     status: http::StatusCode,
     response: ResponseState,
     resp_headers: crate::wire::Fields,
-    body: Vec<u8>,
+    body: BufferedBody,
     trailers: http::HeaderMap,
     head_request: bool,
     has_body: bool,
@@ -185,7 +242,7 @@ impl StreamActor {
             status: http::StatusCode::OK,
             response: ResponseState::default(),
             resp_headers: crate::wire::Fields::default(),
-            body: Vec::new(),
+            body: BufferedBody::Empty,
             trailers: http::HeaderMap::new(),
             head_request,
             has_body: !head_request,
@@ -204,28 +261,28 @@ impl StreamActor {
         crate::wire::length_mismatch(self.has_body, self.declared_len, self.recv_len)
     }
 
-    fn response(&mut self, body: Vec<u8>) -> Box<TransportResponse> {
-        Box::new(TransportResponse::new(
+    fn response(&mut self, body: Bytes) -> TransportResponse {
+        TransportResponse::new(
             http::Version::HTTP_2,
             self.status,
             std::mem::take(&mut self.resp_headers),
             std::mem::take(&mut self.trailers),
             TransportBody::Buffered(body),
-        ))
+        )
     }
 
     fn deliver_headers_streaming(&mut self) {
         if let Some(ResponseSink::StreamingEx(sink)) = self.response_tx.as_mut()
             && let Some(tx) = sink.headers_tx.take()
         {
-            drop(tx.send(Ok(self.response(Vec::new()))));
+            drop(tx.send(Ok(self.response(Bytes::new()))));
         }
     }
 
     fn deliver_ok(&mut self) {
         match self.response_tx.take() {
             Some(ResponseSink::Buffered(tx)) => {
-                let body = std::mem::take(&mut self.body);
+                let body = self.body.take();
                 drop(tx.send(Ok(self.response(body))));
             }
             Some(ResponseSink::StreamingEx(sink))

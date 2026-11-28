@@ -137,13 +137,8 @@ impl<S> SslStream<S> {
     where
         F: FnOnce(&mut ssl::SslStream<AsyncStreamBridge<S>>) -> R,
     {
-        self.0.get_mut().set_waker(Some(ctx));
-
-        let result = f(&mut self.0);
-
-        self.0.get_mut().set_waker(None);
-
-        result
+        self.0.get_mut().set_waker(ctx);
+        f(&mut self.0)
     }
 }
 
@@ -315,33 +310,27 @@ where
     fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut mid_handshake = self.0.take().expect("future polled after completion");
 
-        mid_handshake.get_mut().set_waker(Some(ctx));
+        mid_handshake.get_mut().set_waker(ctx);
         mid_handshake
             .ssl_mut()
             .set_task_waker(Some(ctx.waker().clone()));
 
         match mid_handshake.handshake() {
             Ok(mut stream) => {
-                stream.get_mut().set_waker(None);
                 stream.ssl_mut().set_task_waker(None);
 
                 Poll::Ready(Ok(SslStream(stream)))
             }
             Err(ssl::HandshakeError::WouldBlock(mut mid_handshake)) => {
-                mid_handshake.get_mut().set_waker(None);
                 mid_handshake.ssl_mut().set_task_waker(None);
 
                 self.0 = Some(mid_handshake);
 
                 Poll::Pending
             }
-            Err(ssl::HandshakeError::Failure(mut mid_handshake)) => {
-                mid_handshake.get_mut().set_waker(None);
-
-                Poll::Ready(Err(HandshakeError(ssl::HandshakeError::Failure(
-                    mid_handshake,
-                ))))
-            }
+            Err(ssl::HandshakeError::Failure(mid_handshake)) => Poll::Ready(Err(HandshakeError(
+                ssl::HandshakeError::Failure(mid_handshake),
+            ))),
             Err(err @ ssl::HandshakeError::SetupFailure(_)) => {
                 Poll::Ready(Err(HandshakeError(err)))
             }

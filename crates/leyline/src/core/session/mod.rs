@@ -118,7 +118,7 @@ pub(crate) struct SessionInner {
     doh: Option<Arc<crate::core::doh::DohResolver>>,
     h2_config: H2Config,
     pool: Arc<Pool>,
-    hsts: Arc<std::sync::Mutex<crate::core::hsts::HstsStore>>,
+    hsts: Arc<crate::core::hsts::Hsts>,
     digest_nonces: Arc<crate::core::digest::DigestNonces>,
     shutdown: Arc<crate::core::shutdown::Shutdown>,
     writers: Arc<std::sync::Mutex<Vec<AutosaveWriter>>>,

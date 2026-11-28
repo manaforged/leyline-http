@@ -26,9 +26,20 @@ pub fn encode(src: &[u8], dst: &mut Vec<u8>) {
 
 const SHORTEST_CODE_BITS: usize = 5;
 
+#[cfg(test)]
 pub fn decode(src: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let table = decode_table();
     let mut dst = Vec::with_capacity(src.len() * 8 / SHORTEST_CODE_BITS + 1);
+    decode_into(src, &mut dst)?;
+    Ok(dst)
+}
+
+pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
+    let table = decode_table();
+    dst.clear();
+    let needed = src.len() * 8 / SHORTEST_CODE_BITS + 1;
+    if dst.capacity() < needed {
+        dst.reserve(needed - dst.len());
+    }
     let mut acc: u64 = 0;
     let mut acc_bits: u8 = 0;
 
@@ -61,7 +72,7 @@ pub fn decode(src: &[u8]) -> Result<Vec<u8>, &'static str> {
         }
     }
 
-    Ok(dst)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

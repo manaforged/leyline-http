@@ -121,7 +121,7 @@ impl futures_util::Stream for BodyChannel {
 /// A response body as a transport returns it.
 pub enum TransportBody {
     /// The whole body, read before return.
-    Buffered(Vec<u8>),
+    Buffered(bytes::Bytes),
     /// The body, streamed after the head.
     Streaming(BodyChannel),
 }
@@ -152,8 +152,8 @@ pub struct TransportResponse {
 }
 
 const _: () = assert!(
-    size_of::<TransportResponse>() <= 160,
-    "TransportResponse moves through every response channel; keep it at most 160 bytes"
+    size_of::<TransportResponse>() <= 168,
+    "TransportResponse moves through every response channel; keep it at most 168 bytes"
 );
 
 pub(crate) fn check_framing(headers: &[HeaderPair]) -> Result<()> {

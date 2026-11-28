@@ -48,7 +48,7 @@ pub(crate) async fn send_h3(
     pool: &Arc<Pool>,
     target: &H3Target<'_>,
     req: Prepared<'_>,
-) -> Result<Box<TransportResponse>, Error> {
+) -> Result<TransportResponse, Error> {
     let Prepared {
         method,
         url,
@@ -107,7 +107,7 @@ async fn reopen_h3(
     target: &H3Target<'_>,
     key: PoolKey,
     body: Body,
-) -> Result<Reopened<H3Client, Box<TransportResponse>>, Error> {
+) -> Result<Reopened<H3Client, TransportResponse>, Error> {
     let opened = open_h3(pool, target, key).await?;
     Ok(ControlFlow::Continue((opened, body)))
 }
@@ -117,7 +117,7 @@ async fn send_on(
     opened: Opened<H3Client>,
     body: Body,
     first: bool,
-) -> Result<Sent<Box<TransportResponse>>, Error> {
+) -> Result<Sent<TransportResponse>, Error> {
     let leg = opened.leg();
     let replay = body.try_clone();
     let request = ctx.request;

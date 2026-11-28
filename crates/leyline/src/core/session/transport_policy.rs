@@ -22,7 +22,7 @@ use std::future::Future;
 use std::ops::ControlFlow;
 
 #[cfg(feature = "http3")]
-type Raced<'r> = ControlFlow<Result<Box<TransportResponse>>, (Route, Prepared<'r>)>;
+type Raced<'r> = ControlFlow<Result<TransportResponse>, (Route, Prepared<'r>)>;
 
 #[cfg(feature = "http3")]
 static RACE_PROXY_FALLBACK_LOGGED: std::sync::Once = std::sync::Once::new();
@@ -87,7 +87,7 @@ impl Session {
         &'a self,
         req: Prepared<'a>,
         protocol: Protocol,
-    ) -> impl Future<Output = Result<Box<TransportResponse>>> + 'a {
+    ) -> impl Future<Output = Result<TransportResponse>> + 'a {
         if let Err(err) = self.check_https_only(req.url) {
             return Either::Left(std::future::ready(Err(err)));
         }
@@ -106,7 +106,7 @@ impl Session {
         &self,
         req: Prepared<'_>,
         protocol: Protocol,
-    ) -> Result<Box<TransportResponse>> {
+    ) -> Result<TransportResponse> {
         let (route, req) = match protocol.plan() {
             Plan::Tcp(route) => (route, req),
             #[cfg(feature = "http3")]
@@ -128,7 +128,7 @@ impl Session {
     }
 
     #[cfg(feature = "http3")]
-    async fn send_h3_only(&self, req: Prepared<'_>) -> Result<Box<TransportResponse>> {
+    async fn send_h3_only(&self, req: Prepared<'_>) -> Result<TransportResponse> {
         #[cfg(unix)]
         if self.inner.connector.dialer().unix_socket().is_some() {
             return Err(Error::config(UNIX_SOCKET_H3_ERR));

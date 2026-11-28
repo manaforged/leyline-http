@@ -11,6 +11,8 @@ use super::*;
 use crate::quic::transport::DatagramTransport;
 
 const RECV_BATCH_LIMIT: usize = 64;
+#[cfg(target_os = "linux")]
+const RECV_BATCH_SLOT: usize = 2048;
 const CHANNEL_BATCH_LIMIT: usize = 64;
 const TIMER_RESET_SLACK: Duration = Duration::from_millis(1);
 
@@ -30,6 +32,9 @@ pub(super) struct H3Loop {
     streams: HashMap<u64, H3Stream>,
     egress: EgressBatch,
     buf: Vec<u8>,
+    body_slab: bytes::BytesMut,
+    #[cfg(target_os = "linux")]
+    recv_batch: Vec<u8>,
     pending: VecDeque<H3Command>,
     admit_cap: Option<usize>,
     commands_closed: bool,
@@ -74,6 +79,9 @@ impl H3Loop {
             streams: driver.streams,
             egress: EgressBatch::new(max_udp_payload),
             buf: vec![0u8; crate::quic::connection::UDP_RECV_BUFFER],
+            body_slab: bytes::BytesMut::new(),
+            #[cfg(target_os = "linux")]
+            recv_batch: vec![0u8; crate::net::MAX_UDP_BATCH * RECV_BATCH_SLOT],
             pending: VecDeque::new(),
             admit_cap: None,
             commands_closed: false,
@@ -124,7 +132,7 @@ impl H3Loop {
             &mut self.h3,
             &mut self.conn,
             &mut self.streams,
-            &mut self.buf,
+            &mut self.body_slab,
         )
     }
 
@@ -270,17 +278,21 @@ impl H3Loop {
         }
     }
 
-    fn ingest_datagram(&mut self, len: usize) -> Result<(), DatagramStop> {
-        if len == 0 {
+    fn ingest_packet(
+        conn: &mut quiche::Connection,
+        peer_addr: SocketAddr,
+        local_addr: SocketAddr,
+        packet: &mut [u8],
+    ) -> Result<(), DatagramStop> {
+        if packet.is_empty() {
             return Ok(());
         }
         let recv_info = quiche::RecvInfo {
-            from: self.peer_addr,
-            to: self.local_addr,
+            from: peer_addr,
+            to: local_addr,
         };
-        if let Err(e) = self.conn.recv(&mut self.buf[..len], recv_info) {
-            if matches!(e, quiche::Error::TlsFail)
-                || crate::quic::connection::is_crypto_close(&self.conn)
+        if let Err(e) = conn.recv(packet, recv_info) {
+            if matches!(e, quiche::Error::TlsFail) || crate::quic::connection::is_crypto_close(conn)
             {
                 let stack = leyline_bssl::error::ErrorStack::get();
                 let reason = if stack.errors().is_empty() {
@@ -295,12 +307,22 @@ impl H3Loop {
         Ok(())
     }
 
+    fn ingest_datagram(&mut self, len: usize) -> Result<(), DatagramStop> {
+        Self::ingest_packet(
+            &mut self.conn,
+            self.peer_addr,
+            self.local_addr,
+            &mut self.buf[..len],
+        )
+    }
+
     fn drain_h3(&mut self) -> Result<(), DatagramStop> {
         let goaway = Drain {
             h3: &mut self.h3,
             conn: &mut self.conn,
             streams: &mut self.streams,
             scratch: &mut self.buf,
+            body_slab: &mut self.body_slab,
             admit: &mut self.admit_cap,
             draining: self.draining,
         }
@@ -316,6 +338,10 @@ impl H3Loop {
         let len = first.map_err(|e| closed_stop(format!("udp recv: {e}")))?;
         self.ingest_datagram(len)?;
         self.drain_h3()?;
+        #[cfg(target_os = "linux")]
+        if self.socket.supports_direct_batch() {
+            return self.recv_batch_linux();
+        }
         for _ in 1..RECV_BATCH_LIMIT {
             if self.conn.is_closed() {
                 break;
@@ -328,6 +354,43 @@ impl H3Loop {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(closed_stop(format!("udp recv: {e}"))),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recv_batch_linux(&mut self) -> Result<(), DatagramStop> {
+        let mut lens = [0usize; crate::net::MAX_UDP_BATCH];
+        let mut total = 1usize;
+        while total < RECV_BATCH_LIMIT && !self.conn.is_closed() {
+            let received =
+                match self
+                    .socket
+                    .try_recv_batch(&mut self.recv_batch, RECV_BATCH_SLOT, &mut lens)
+                {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(closed_stop(format!("udp recv: {e}"))),
+                };
+            for (i, &pkt_len) in lens[..received].iter().enumerate() {
+                if self.conn.is_closed() {
+                    break;
+                }
+                let start = i * RECV_BATCH_SLOT;
+                Self::ingest_packet(
+                    &mut self.conn,
+                    self.peer_addr,
+                    self.local_addr,
+                    &mut self.recv_batch[start..start + pkt_len],
+                )?;
+                self.drain_h3()?;
+            }
+            total += received;
+            if received < crate::net::MAX_UDP_BATCH {
+                break;
             }
         }
         Ok(())

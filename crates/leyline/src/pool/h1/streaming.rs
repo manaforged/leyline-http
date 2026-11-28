@@ -24,7 +24,7 @@ pub(super) async fn run_h1_stream_pump(mut pump: H1StreamPump) {
             &pump.key,
             H1Slot {
                 io: pump.io,
-                buf: Vec::new(),
+                buf: bytes::BytesMut::new(),
                 opened_at: pump.opened_at,
             },
             pump.tls,
@@ -203,10 +203,11 @@ fn chunk_io(error: H1Error) -> io::Error {
 
 pub(super) async fn stream_chunked_into(
     stream: &mut dyn H1Io,
-    mut buf: Vec<u8>,
+    buf: Vec<u8>,
     tx: &mpsc::Sender<io::Result<Bytes>>,
     inline: bool,
 ) -> io::Result<bool> {
+    let mut buf = bytes::BytesMut::from(buf.as_slice());
     let mut chunked = Chunked::new();
     loop {
         let Some(step) = until_closed(tx, chunked.next(stream, &mut buf)).await else {
@@ -215,8 +216,7 @@ pub(super) async fn stream_chunked_into(
         match step.map_err(chunk_io)? {
             Step::Size(_) => {}
             Step::Data(n) => {
-                let piece = Bytes::copy_from_slice(&buf[..n]);
-                buf.drain(..n);
+                let piece = buf.split_to(n).freeze();
                 if !send_chunk(tx, piece, inline).await {
                     return Ok(false);
                 }
@@ -228,6 +228,7 @@ pub(super) async fn stream_chunked_into(
 pub(super) struct Exchange<'a> {
     pub(super) pool: &'a Arc<Pool>,
     pub(super) key: &'a PoolKey,
+    pub(super) h1_entry: Option<&'a Arc<crate::pool::types::H1Entry>>,
     pub(super) req: &'a H1Request<'a>,
     pub(super) started: Instant,
     pub(super) parked: bool,
@@ -296,7 +297,15 @@ impl Exchange<'_> {
             reusable,
             count_install,
         };
-        let answer = deliver_head(self.pool, self.key, leg, req.response, req.body_limit).await?;
+        let answer = deliver_head(
+            self.pool,
+            self.key,
+            self.h1_entry,
+            leg,
+            req.response,
+            req.body_limit,
+        )
+        .await?;
         let timing = ResponseTiming::leg(self.started, connect_ms);
         Ok(Delivered::new(answer, tls, timing)?)
     }
@@ -304,7 +313,7 @@ impl Exchange<'_> {
 
 /// A response and, when its body streams, the pump that feeds it.
 pub(super) struct Delivered {
-    response: Box<TransportResponse>,
+    response: TransportResponse,
     pump: Option<Box<H1StreamPump>>,
 }
 
@@ -316,7 +325,7 @@ struct Answer {
 }
 
 enum Delivery {
-    Buffered(Vec<u8>),
+    Buffered(Bytes),
     Streaming(mpsc::Receiver<io::Result<Bytes>>, Box<H1StreamPump>),
 }
 
@@ -336,19 +345,14 @@ impl Delivered {
                 Some(pump),
             ),
         };
-        let mut response = Box::new(TransportResponse::new(
-            http::Version::HTTP_11,
-            status,
-            headers,
-            trailers,
-            body,
-        ));
+        let mut response =
+            TransportResponse::new(http::Version::HTTP_11, status, headers, trailers, body);
         response.tls = Some(tls);
         response.timing = timing;
         Ok(Self { response, pump })
     }
 
-    pub(super) fn respond(self, permit: OwnedSemaphorePermit) -> Box<TransportResponse> {
+    pub(super) fn respond(self, permit: OwnedSemaphorePermit) -> TransportResponse {
         let Self { mut response, pump } = self;
         let Some(mut pump) = pump else {
             return response;
@@ -357,7 +361,7 @@ impl Delivered {
         let blocking = matches!(pump.pool.io(), crate::pool::Io::Blocking(_));
         let pump = run_h1_stream_pump(*pump);
         if blocking {
-            let body = std::mem::replace(&mut response.body, TransportBody::Buffered(Vec::new()));
+            let body = std::mem::replace(&mut response.body, TransportBody::Buffered(Bytes::new()));
             if let TransportBody::Streaming(channel) = body {
                 response.body = TransportBody::Streaming(channel.pumped_by(pump));
             }
@@ -390,6 +394,7 @@ fn inline_error_len(response: ResponseMode, head: &H1Head) -> Option<(ErrorBudge
 async fn deliver_head(
     pool: &Arc<Pool>,
     key: &PoolKey,
+    h1_entry: Option<&Arc<crate::pool::types::H1Entry>>,
     leg: HeadLeg,
     response: ResponseMode,
     body_limit: BodyLimit,
@@ -425,7 +430,9 @@ async fn deliver_head(
         } = body;
         if complete && reusable && !excess {
             let buf = std::mem::take(&mut head.initial_body);
-            if pool.return_h1(key, H1Slot { io, buf, opened_at }, tls) && count_install {
+            if pool.return_h1_direct(h1_entry, key, H1Slot { io, buf, opened_at }, tls)
+                && count_install
+            {
                 pool.note(Counter::Installs);
             }
         }
@@ -436,6 +443,39 @@ async fn deliver_head(
             body: Delivery::Buffered(body),
         });
     }
+    Ok(build_streaming_answer(
+        pool,
+        key,
+        io,
+        opened_at,
+        tls,
+        status,
+        headers,
+        head,
+        reusable,
+        count_install,
+        response,
+    ))
+}
+
+#[cold]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cold streaming builder keeps H1StreamPump off deliver_head's future frame"
+)]
+fn build_streaming_answer(
+    pool: &Arc<Pool>,
+    key: &PoolKey,
+    io: Box<dyn H1Io>,
+    opened_at: Instant,
+    tls: TlsInfo,
+    status: u16,
+    headers: crate::wire::Fields,
+    head: H1Head,
+    reusable: bool,
+    count_install: bool,
+    response: ResponseMode,
+) -> Answer {
     let (tx, rx) = mpsc::channel(crate::wire::STREAM_CHANNEL_DEPTH);
     let pump = H1StreamPump {
         io,
@@ -445,7 +485,7 @@ async fn deliver_head(
         key: key.clone(),
         tls,
         framing: head.framing,
-        initial_body: head.initial_body,
+        initial_body: head.initial_body.to_vec(),
         reusable,
         count_install,
         drain_limit: response
@@ -453,12 +493,12 @@ async fn deliver_head(
             .map_or(0, |budget| budget.bytes as u64),
         tx,
     };
-    Ok(Answer {
+    Answer {
         status,
         headers,
         trailers: http::HeaderMap::new(),
         body: Delivery::Streaming(rx, Box::new(pump)),
-    })
+    }
 }
 
 async fn read_error_prefix(
@@ -467,7 +507,7 @@ async fn read_error_prefix(
     budget: ErrorBudget,
     len: usize,
 ) -> (Buffered, bool) {
-    let mut body = std::mem::take(&mut head.initial_body);
+    let mut body = std::mem::take(&mut head.initial_body).to_vec();
     let excess = has_excess(head.framing, body.len());
     let complete = matches!(
         within(Some(budget.wait), read_fixed_into(io, &mut body, len)).await,
@@ -475,7 +515,7 @@ async fn read_error_prefix(
     );
     body.truncate(len);
     let body = Buffered {
-        body,
+        body: Bytes::from(body),
         trailers: http::HeaderMap::new(),
         excess,
     };

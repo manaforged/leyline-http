@@ -64,7 +64,7 @@ impl Response {
     /// Reads the whole decoded body and fails when it exceeds the size limit.
     pub async fn bytes(self) -> crate::error::Result<Bytes> {
         let stream = match self.parts.body {
-            ResponseBody::Buffered(b) => return Ok(Bytes::from(b)),
+            ResponseBody::Buffered(b) => return Ok(b),
             ResponseBody::Taken => {
                 return Err(Error::new(Kind::Body).with_message(
                     "response body stream was taken by `bytes_stream`; read the bytes from that stream",
@@ -85,7 +85,7 @@ impl Response {
     fn take_stream(mut self) -> Result<BodyStream> {
         match std::mem::replace(&mut self.parts.body, ResponseBody::Taken) {
             ResponseBody::Streaming(s) => Ok(*s),
-            ResponseBody::Buffered(b) => Ok(BodyStream::from_bytes(bytes::Bytes::from(b))),
+            ResponseBody::Buffered(b) => Ok(BodyStream::from_bytes(b)),
             ResponseBody::Taken => Err(Error::new(Kind::Body)
                 .with_message("response body has already been taken as a stream")),
         }

@@ -27,6 +27,15 @@ pub fn session_builder(ca: Option<&[u8]>) -> SessionBuilder {
     if env::var_os("CMP_RECONNECT").is_some() {
         b = b.keep_alive(false);
     }
+    if env::var_os("CMP_QUICKACK").is_some() {
+        b = b.tcp_quickack(true);
+    }
+    if let Some(us) = env::var("CMP_BUSY_POLL_US")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        b = b.tcp_busy_poll(Duration::from_micros(us));
+    }
     if let Some(ca) = ca {
         b = b.tls(Tls::new().system_roots(false).env_roots(false).ca_der(ca));
     } else {

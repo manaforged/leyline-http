@@ -14,7 +14,7 @@ fn grid_response(status: u16, retry_after: Option<&str>) -> Response {
         version: http::Version::HTTP_2,
         headers: headers.into(),
         trailers: None,
-        body: crate::core::response::ResponseBody::Buffered(Vec::new()),
+        body: crate::core::response::ResponseBody::Buffered(bytes::Bytes::new()),
         url: std::sync::Arc::new(url::Url::parse("https://example.test/").unwrap()),
         redirect_chain: Vec::new(),
         request_headers: Vec::new(),

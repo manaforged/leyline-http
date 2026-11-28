@@ -9,7 +9,7 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## 0.3.1 - 2026-11-26
+## 0.3.1 - 2026-11-27
 
 ### Added
 
@@ -42,10 +42,18 @@ and publish as separate crates.
   unsupported schemes, or `Protocol::Http2` with `http://` (and `Kind::Http2`
   when a strict `Protocol::Http2` origin negotiates HTTP/1.1), and is a no-op
   for `Protocol::Http3`, `Proxy::list`, or an already-busy HTTP/1.1 pool.
-- Warm signed `POST` requests through `before_send` now stay within a 19
+- Warm signed `POST` requests through `before_send` now stay within a 15
   allocations/request budget (inline 30-byte small-string header values,
-  bounded thread-local `HeaderMap` recycling, and zero-copy header merging and
-  HTTP/1.1 framing).
+  bounded thread-local `HeaderMap` recycling, zero-copy header merging and
+  HTTP/1.1 framing, single-write coalescing when headers and buffered body fit
+  within 1,400 B (matching Chromium's `kMaxMergedHeaderAndBodySize`),
+  zero-alloc header anchor matching, and an 8-slot thread-local URL cache).
+- Added lock-free atomic fast-paths on `CookieJar`, `Hsts`, `Outliers`, and
+  `Pool::memory`, 128-byte cache-line alignment on pool shards, `compare_exchange`
+  guarding on inline pool reaping (skipped when the background reaper is active),
+  single-turn HTTP/2 `FrameWriter` flushing, single-address Happy Eyeballs
+  fast-path, zero-copy `EVP_AEAD_CTX_seal_scatter` TLS 1.3 record sealing, and
+  `RecordStream::poll_write_vectored`.
 - `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead
   of invoking `git init` and `git apply`, so published builds need only a C and
   C++ compiler.
@@ -58,6 +66,9 @@ and publish as separate crates.
 
 ### Security
 
+- Zeroized TLS 1.3 traffic secrets, derived AEAD keys, and IVs in
+  `leyline-bssl` (`Direction::drop` and key-derivation paths) via
+  `OPENSSL_cleanse`.
 - Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`,
   `CVE-2026-84785`, and `CVE-2026-84786` against the bundled BoringSSL revision
   (`5b83e5d1abf0`); none apply.

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -31,6 +32,7 @@ impl Default for OutlierConfig {
 #[derive(Debug, Default)]
 pub(crate) struct Outliers {
     config: OutlierConfig,
+    tracked: AtomicUsize,
     records: Mutex<HashMap<SocketAddr, Record>>,
 }
 
@@ -45,6 +47,7 @@ impl Outliers {
     pub(crate) fn with_config(config: OutlierConfig) -> Self {
         Self {
             config,
+            tracked: AtomicUsize::new(0),
             records: Mutex::default(),
         }
     }
@@ -54,6 +57,7 @@ impl Outliers {
         if records.len() >= MAX_TRACKED && !records.contains_key(&addr) {
             let now = Instant::now();
             records.retain(|_, record| record.until.is_some_and(|until| until > now));
+            self.tracked.store(records.len(), Ordering::Release);
             if records.len() >= MAX_TRACKED {
                 return;
             }
@@ -70,16 +74,23 @@ impl Outliers {
                 .min(self.config.max);
             record.until = Some(crate::util::saturating_after_tokio(Instant::now(), time));
         }
+        self.tracked.store(records.len(), Ordering::Release);
     }
 
     pub(crate) fn succeeded(&self, addr: SocketAddr) {
+        if self.tracked.load(Ordering::Acquire) == 0 {
+            return;
+        }
         let mut records = crate::util::lock(&self.records);
-        if !records.is_empty() {
-            records.remove(&addr);
+        if records.remove(&addr).is_some() {
+            self.tracked.store(records.len(), Ordering::Release);
         }
     }
 
     pub(crate) fn order(&self, mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+        if self.tracked.load(Ordering::Acquire) == 0 {
+            return addrs;
+        }
         let records = crate::util::lock(&self.records);
         if records.is_empty() {
             return addrs;

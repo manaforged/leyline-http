@@ -129,7 +129,11 @@ impl Pool {
         if !self.config.keepalive {
             return (handle, tls);
         }
-        let replaces = entries.h1.remove(&key).is_some() || entries.mux.contains_key(&key);
+        let removed_h1 = entries.h1.remove(&key);
+        if let Some(old) = &removed_h1 {
+            old.detach();
+        }
+        let replaces = removed_h1.is_some() || entries.mux.contains_key(&key);
         let evicted = if replaces {
             Vec::new()
         } else {
@@ -154,9 +158,19 @@ impl Pool {
     }
 
     pub(crate) fn checkout_h1(&self, key: &PoolKey, now: Instant) -> Option<(H1Slot, TlsInfo)> {
-        let mut entries = write(&self.conns.shards.of(key).entries);
-        let hit = entries.h1.get_mut(key).and_then(|entry| {
-            while let Some((slot, tls, returned_at)) = entry.idle.queue().pop_back() {
+        self.checkout_h1_aged(key, now)
+            .map(|(slot, tls, _, _)| (slot, tls))
+    }
+
+    pub(crate) fn checkout_h1_aged(
+        &self,
+        key: &PoolKey,
+        now: Instant,
+    ) -> Option<(H1Slot, TlsInfo, Duration, Arc<H1Entry>)> {
+        let entries = read(&self.conns.shards.of(key).entries);
+        let hit = entries.h1.get(key).and_then(|entry| {
+            let mut queue = entry.idle.lock();
+            while let Some((slot, tls, returned_at)) = queue.pop_back() {
                 if let Some(counter) = h1_stale_for(
                     slot.opened_at,
                     returned_at,
@@ -167,8 +181,13 @@ impl Pool {
                     self.conns.counters.add(counter, 1);
                     continue;
                 }
-                entry.last_use = now;
-                return Some((slot, tls));
+                entry.last_use.touch(now);
+                return Some((
+                    slot,
+                    tls,
+                    now.saturating_duration_since(returned_at),
+                    Arc::clone(entry),
+                ));
             }
             None
         });
@@ -183,6 +202,33 @@ impl Pool {
         self.park_h1(key, slot, tls)
     }
 
+    pub(crate) fn return_h1_direct(
+        &self,
+        entry: Option<&Arc<H1Entry>>,
+        key: &PoolKey,
+        slot: H1Slot,
+        tls: TlsInfo,
+    ) -> bool {
+        if !self.config.keepalive {
+            return false;
+        }
+        let now = Instant::now();
+        if self.past_lifetime(slot.opened_at, now) {
+            return false;
+        }
+        if let Some(entry) = entry
+            && !entry.is_detached()
+        {
+            entry.idle.lock().push_back((slot, tls, now));
+            entry.last_use.touch(now);
+            self.watch_idle();
+            return true;
+        }
+        let parked = self.park_h1_locked(key, slot, tls, now);
+        self.watch_idle();
+        parked
+    }
+
     pub(crate) fn install_h1(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
         let parked = self.park_h1(key, slot, tls);
         if parked {
@@ -192,21 +238,32 @@ impl Pool {
     }
 
     pub(crate) fn park_h1(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
-        if self.past_lifetime(slot.opened_at, Instant::now()) {
+        let now = Instant::now();
+        if self.past_lifetime(slot.opened_at, now) {
             return false;
         }
-        let parked = self.park_h1_locked(key, slot, tls);
+        let parked = self.park_h1_locked(key, slot, tls, now);
         self.watch_idle();
         parked
     }
 
-    fn park_h1_locked(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
+    fn park_h1_locked(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo, now: Instant) -> bool {
         let shard = self.conns.shards.of(key);
+        {
+            let entries = read(&shard.entries);
+            if let Some(entry) = entries.h1.get(key) {
+                entry.idle.lock().push_back((slot, tls, now));
+                entry.last_use.touch(now);
+                return true;
+            }
+            if entries.mux.contains_key(key) {
+                return false;
+            }
+        }
         let mut entries = write(&shard.entries);
-        if let Some(entry) = entries.h1.get_mut(key) {
-            let now = Instant::now();
-            entry.idle.queue().push_back((slot, tls, now));
-            entry.last_use = now;
+        if let Some(entry) = entries.h1.get(key) {
+            entry.idle.lock().push_back((slot, tls, now));
+            entry.last_use.touch(now);
             return true;
         }
         if entries.mux.contains_key(key) {
@@ -214,14 +271,10 @@ impl Pool {
         }
         let evicted = self.evict_for_new_entry(&mut entries);
         let mut idle = H1Idle::default();
-        idle.queue().push_back((slot, tls, Instant::now()));
-        entries.h1.insert(
-            key.clone(),
-            H1Entry {
-                idle,
-                last_use: Instant::now(),
-            },
-        );
+        idle.queue().push_back((slot, tls, now));
+        entries
+            .h1
+            .insert(key.clone(), Arc::new(H1Entry::new(idle, Stamp::now())));
         drop(entries);
         drop(evicted);
         self.evict_excess_across_shards(shard);
@@ -272,7 +325,11 @@ impl Pool {
     fn h1_slots(&self, key: &PoolKey) -> H1Slots {
         let max_per_host = self.config.max_h1_conns_per_host;
         let host = key.host_key();
-        let mut permits = crate::util::lock(&self.conns.shards.of(&*host).h1_permits);
+        let shard = self.conns.shards.of(&*host);
+        if let Some(slots) = read(&shard.h1_permits).get(&*host).cloned() {
+            return slots;
+        }
+        let mut permits = write(&shard.h1_permits);
         match permits.get(&*host).cloned() {
             Some(slots) => slots,
             None => permits
@@ -291,6 +348,13 @@ impl Pool {
         &self,
         key: &PoolKey,
     ) -> Result<OwnedSemaphorePermit, Error> {
+        let host = key.host_key();
+        let shard = self.conns.shards.of(&*host);
+        if let Some(slots) = read(&shard.h1_permits).get(&*host)
+            && let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned()
+        {
+            return Ok(permit);
+        }
         let slots = self.h1_slots(key);
         if let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned() {
             return Ok(permit);

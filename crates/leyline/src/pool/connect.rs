@@ -402,6 +402,42 @@ async fn scan_lanes(
     now: Instant,
     lanes: u8,
 ) -> ControlFlow<Opened<H2Client>, Scan> {
+    if lanes > 1 {
+        thread_local! {
+            static LANE_CURSOR: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+        }
+        let start = LANE_CURSOR.with(|c| {
+            let cur = c.get() % lanes;
+            c.set(cur.wrapping_add(1));
+            cur
+        });
+        key.lane = start;
+        if let Some(hit) = checkout_live_h2(pool, key, now).await {
+            if let Some(slot) = hit.0.reserve() {
+                return ControlFlow::Break(opened(hit).on_lane(start).with_slot(Some(slot)));
+            }
+            let mut least: Option<(Pooled, u8)> = Some((hit, start));
+            let mut missing = None;
+            for offset in 1..lanes {
+                let lane = (start + offset) % lanes;
+                key.lane = lane;
+                let Some(hit) = checkout_live_h2(pool, key, now).await else {
+                    missing.get_or_insert(lane);
+                    break;
+                };
+                if let Some(slot) = hit.0.reserve() {
+                    return ControlFlow::Break(opened(hit).on_lane(lane).with_slot(Some(slot)));
+                }
+                if least
+                    .as_ref()
+                    .is_none_or(|(l, _)| hit.0.load() < l.0.load())
+                {
+                    least = Some((hit, lane));
+                }
+            }
+            return ControlFlow::Continue((least, missing));
+        }
+    }
     let mut least: Option<(Pooled, u8)> = None;
     let mut missing = None;
     for lane in 0..lanes {

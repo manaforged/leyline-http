@@ -181,13 +181,13 @@ async fn deliver_is_once_only() {
 
     let got = rx.await.expect("sender delivered").expect("ok response");
     assert_eq!(got.status, 200);
-    assert!(matches!(got.body, TransportBody::Buffered(body) if body == b"hello"));
+    assert!(matches!(got.body, TransportBody::Buffered(body) if body.as_ref() == b"hello"));
 }
 
 #[test]
 fn cancelled_stream_ids_selects_only_dropped_receivers() {
     let mut streams = HashMap::new();
-    let (tx_live, _rx_live) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let (tx_live, _rx_live) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     streams.insert(
         1u64,
         H3Stream::new(
@@ -200,7 +200,7 @@ fn cancelled_stream_ids_selects_only_dropped_receivers() {
             crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
         ),
     );
-    let (tx_dead, rx_dead) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let (tx_dead, rx_dead) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     streams.insert(
         2u64,
         H3Stream::new(
@@ -225,7 +225,7 @@ fn cancelled_stream_ids_selects_only_dropped_receivers() {
 
 #[tokio::test]
 async fn cancellation_tracks_resp_then_body_receiver_across_the_head() {
-    let (tx, rx) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let (tx, rx) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     let (body_tx, terminal, body_rx) = crate::wire::body_channel();
     let mut s = H3Stream::new(
         tx,

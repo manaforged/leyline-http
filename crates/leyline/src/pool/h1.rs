@@ -110,15 +110,18 @@ fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
     }
 }
 
+const FRESH_PROBE_SKIP: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn checkout_live_h1(
     pool: &Arc<Pool>,
     key: &PoolKey,
     strict: bool,
     now: Instant,
-) -> Option<(H1Slot, TlsInfo)> {
-    while let Some((mut slot, tls)) = pool.checkout_h1(key, now) {
-        if conn_is_live(slot.io.as_mut(), strict) {
-            return Some((slot, tls));
+    skip_fresh_probe: bool,
+) -> Option<(H1Slot, TlsInfo, Arc<crate::pool::types::H1Entry>)> {
+    while let Some((mut slot, tls, idle, entry)) = pool.checkout_h1_aged(key, now) {
+        if (skip_fresh_probe && idle < FRESH_PROBE_SKIP) || conn_is_live(slot.io.as_mut(), strict) {
+            return Some((slot, tls, entry));
         }
         pool.note(Counter::StaleProbed);
     }
@@ -158,9 +161,7 @@ pub async fn send_request_h1_pooled(
         body_limit: BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
         stale_resend: true,
     };
-    send_http1(pool, connector, req)
-        .await
-        .map(|response| *response)
+    send_http1(pool, connector, req).await
 }
 
 struct H1Request<'a> {
@@ -293,10 +294,11 @@ pub(super) async fn send_h1<W: Copy + Send>(
     let now = Instant::now();
     pool.evict_idle(now);
     let resendable = !body.is_stream() && is_idempotent(req.method);
-    let (started, first) = first_leg(pool, &key, opened, !resendable, now);
+    let (started, first, h1_entry) = first_leg(pool, &key, opened, !resendable, now);
     let exchange = &Exchange {
         pool,
         key: &key,
+        h1_entry: h1_entry.as_ref(),
         req: &req,
         started,
         parked: first.as_ref().is_some_and(|o| o.leg() == LegKind::Fresh),
@@ -350,8 +352,8 @@ pub(crate) async fn warm_h1(
     };
     let now = Instant::now();
     pool.evict_idle(now);
-    if let Some((slot, tls)) = checkout_live_h1(pool, &key, false, now) {
-        pool.park_h1(&key, slot, tls);
+    if let Some((slot, tls, entry)) = checkout_live_h1(pool, &key, false, now, false) {
+        pool.return_h1_direct(Some(&entry), &key, slot, tls);
         return Ok(());
     }
     match dial::open_new(pool, &key, connector, h2_offer.map(|cfg| (cfg, ()))).await? {
@@ -368,7 +370,7 @@ pub(super) async fn send_http1(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
     req: Prepared<'_>,
-) -> Result<Box<TransportResponse>, Error> {
+) -> Result<TransportResponse, Error> {
     let H1Outcome::Response(response) =
         send_h1(pool, connector, None::<(&H2Config, Infallible)>, req, None).await?;
     Ok(response)
@@ -428,7 +430,7 @@ struct H1Head {
     headers: crate::wire::Fields,
     minor: u8,
     framing: BodyFraming,
-    initial_body: Vec<u8>,
+    initial_body: bytes::BytesMut,
 }
 
 struct H1StreamPump {

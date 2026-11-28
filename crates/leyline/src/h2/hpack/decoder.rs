@@ -13,6 +13,8 @@ pub struct Decoder {
     dynamic: DynamicTable,
     max_table_size: usize,
     max_header_list_size: usize,
+    name_scratch: Vec<u8>,
+    value_scratch: Vec<u8>,
 }
 
 #[cfg(any(test, feature = "bench-internals"))]
@@ -34,6 +36,8 @@ impl Decoder {
             dynamic: DynamicTable::new(),
             max_table_size: DEFAULT_HEADER_TABLE_SIZE as usize,
             max_header_list_size: crate::wire::DEFAULT_MAX_HEADER_LIST_BYTES,
+            name_scratch: Vec::new(),
+            value_scratch: Vec::new(),
         }
     }
 
@@ -172,10 +176,10 @@ impl Decoder {
             integer::decode(byte & mask, prefix_bits, &src[offset..]).map_err(|e| e.to_string())?;
         offset += consumed;
 
-        let (name, typed_name) = if name_index == 0 {
-            let (s, consumed) = decode_string(&src[offset..])?;
+        let (name_slice, typed_name): (&[u8], Option<http::HeaderName>) = if name_index == 0 {
+            let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
             offset += consumed;
-            let typed = parse_name(&s);
+            let typed = parse_name(s);
             (s, typed)
         } else {
             let (n, _, entry_typed) = table::entry(name_index, &self.dynamic)
@@ -184,26 +188,34 @@ impl Decoder {
                 Some((typed, _)) => Some(typed.clone()),
                 None => parse_name(n),
             };
-            (std::borrow::Cow::Borrowed(n), typed)
+            (n, typed)
         };
 
-        let (value, consumed) = decode_string(&src[offset..])?;
+        let (value_slice, consumed) = decode_string_into(&src[offset..], &mut self.value_scratch)?;
         offset += consumed;
 
-        self.account(total_size, name.len() + value.len())?;
-        let valid = crate::wire::is_valid_h2_field(&name, &value);
+        let total_add = name_slice.len() + value_slice.len();
+        let valid = crate::wire::is_valid_h2_field(name_slice, value_slice);
+        if *total_size + total_add + table::ENTRY_OVERHEAD > self.max_header_list_size {
+            *total_size += total_add + table::ENTRY_OVERHEAD;
+            return Err(format!(
+                "decoded header list size {} exceeds max {}",
+                total_size, self.max_header_list_size
+            ));
+        }
+        *total_size += total_add + table::ENTRY_OVERHEAD;
         if !add_to_table {
             let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-                http::HeaderValue::from_bytes(&value)
+                http::HeaderValue::from_bytes(value_slice)
                     .ok()
                     .map(|value| (name, value))
             });
-            each(&name, &value, typed);
+            each(name_slice, value_slice, typed);
             return Ok(offset - pos);
         }
 
-        let name = cow_to_bytes(name);
-        let value = cow_to_bytes(value);
+        let name = Bytes::copy_from_slice(name_slice);
+        let value = Bytes::copy_from_slice(value_slice);
         let typed = valid.then_some(typed_name).flatten().and_then(|name| {
             http::HeaderValue::from_maybe_shared(value.clone())
                 .ok()
@@ -224,7 +236,10 @@ fn parse_name(name: &[u8]) -> Option<http::HeaderName> {
     http::HeaderName::from_bytes(name).ok()
 }
 
-fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), String> {
+fn decode_string_into<'a>(
+    src: &'a [u8],
+    scratch: &'a mut Vec<u8>,
+) -> Result<(&'a [u8], usize), String> {
     if src.is_empty() {
         return Err("unexpected end of string".into());
     }
@@ -241,19 +256,20 @@ fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), Stri
     let raw = &src[start..end];
 
     let value = if huffman_encoded {
-        std::borrow::Cow::Owned(huffman::decode(raw).map_err(|e| e.to_string())?)
+        huffman::decode_into(raw, scratch).map_err(|e| e.to_string())?;
+        scratch.as_slice()
     } else {
-        std::borrow::Cow::Borrowed(raw)
+        raw
     };
 
     Ok((value, end))
 }
 
-fn cow_to_bytes(value: std::borrow::Cow<'_, [u8]>) -> Bytes {
-    match value {
-        std::borrow::Cow::Borrowed(raw) => Bytes::copy_from_slice(raw),
-        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
-    }
+#[cfg(test)]
+fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), String> {
+    let mut scratch = Vec::new();
+    let (slice, consumed) = decode_string_into(src, &mut scratch)?;
+    Ok((std::borrow::Cow::Owned(slice.to_vec()), consumed))
 }
 
 #[cfg(test)]

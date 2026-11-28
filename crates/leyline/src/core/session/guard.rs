@@ -35,11 +35,15 @@ impl Session {
         let fut: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Response>> + Send + '_>,
         > = Box::pin(self.execute_inner(attempt));
+        let stop = match &timer {
+            Some(Timer::Coarse(at)) => self.inner.shutdown.wait_coarse(*at),
+            _ => self.inner.shutdown.wait(),
+        };
         trace::scope(
             self.inner.inputs.trace.as_ref(),
             Guarded {
                 shutdown: &self.inner.shutdown,
-                stop: self.inner.shutdown.wait(),
+                stop,
                 fut,
                 timer,
                 span,
@@ -187,9 +191,13 @@ where
         let at = this.timer.as_ref().map(Timer::deadline);
         let out = if this.stop.shutdown().is_stopped() {
             Err(Error::shut_down())
-        } else if let std::task::Poll::Ready(out) =
-            crate::deadline::expiring(at, || this.span.in_scope(|| this.fut.poll(cx)))
-        {
+        } else if let std::task::Poll::Ready(out) = crate::deadline::expiring(at, || {
+            if this.span.is_disabled() {
+                this.fut.poll(cx)
+            } else {
+                this.span.in_scope(|| this.fut.poll(cx))
+            }
+        }) {
             out
         } else {
             loop {

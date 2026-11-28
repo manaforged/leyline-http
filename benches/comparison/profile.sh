@@ -13,8 +13,8 @@ OUT=${OUT:-$C/results/$(date +%F-%H%M%S)-profile-$PROTO}; mkdir -p "$OUT" bin
 cc -O2 -shared -fPIC -o "$OUT/alloc-count.so" alloc-count.c || exit 1
 export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only RUSTFLAGS="-C force-frame-pointers=yes"
 for lib in "$@"; do
-  (cd "$lib-client" && CARGO_TARGET_DIR=target-profile cargo build --release -q) || exit 1
-  b=$(ls "$lib-client"/target-profile/release/{"$lib"-cmp-client,"$lib"} 2>/dev/null | head -1)
+  (cd "$lib-client" && cargo build --release -q) || exit 1
+  b=$(ls "$lib-client"/target/release/{"$lib"-cmp-client,"$lib"} 2>/dev/null | head -1)
   cp "$b" "bin/$lib-profile"
 done
 unset RUSTFLAGS CARGO_PROFILE_RELEASE_DEBUG
