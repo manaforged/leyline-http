@@ -18,6 +18,7 @@ struct Entry {
     hello: Browser,
     platforms: &'static [(&'static str, Browser)],
     digest: u64,
+    legacy_digest: u64,
     source: &'static str,
     base: Browser,
     brand: Option<ChromiumBrand>,
@@ -69,6 +70,10 @@ impl Browser {
 
     pub(crate) fn profile_digest(self) -> u64 {
         self.entry().digest
+    }
+
+    pub(crate) fn legacy_profile_digest(self) -> u64 {
+        self.entry().legacy_digest
     }
 
     pub(crate) fn base(self) -> Self {

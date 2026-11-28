@@ -253,6 +253,21 @@ fn proxy_target(
     (H1Target::AbsoluteForm, extra)
 }
 
+fn h1_key(
+    pool: &Pool,
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    proxy: Option<&crate::net::ProxyUrl>,
+    h1_only_lane: bool,
+) -> PoolKey {
+    let mut key = pool.key(scheme, host, port, proxy, Carrier::Tcp);
+    if h1_only_lane && scheme.is_secure() {
+        key.lane = H1_ONLY_LANE;
+    }
+    key
+}
+
 pub(super) async fn send_h1<W: Copy + Send>(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
@@ -266,10 +281,14 @@ pub(super) async fn send_h1<W: Copy + Send>(
         None => &req.headers,
     };
     validate(req.method, checked)?;
-    let mut key = pool.key(req.scheme, req.host, req.port, req.proxy, Carrier::Tcp);
-    if offer.is_none() && req.scheme.is_secure() {
-        key.lane = H1_ONLY_LANE;
-    }
+    let key = h1_key(
+        pool,
+        req.scheme,
+        req.host,
+        req.port,
+        req.proxy,
+        offer.is_none(),
+    );
     let permit = pool.acquire_h1_permit(&key).await?;
     let now = Instant::now();
     pool.evict_idle(now);
@@ -312,6 +331,35 @@ pub(super) async fn send_h1<W: Copy + Send>(
                 _offered: offered,
             })
         }
+    }
+}
+
+/// Opens one HTTP/1.1 connection and parks it in `pool` when none is already idle.
+pub(crate) async fn warm_h1(
+    pool: &Arc<Pool>,
+    connector: &FingerprintConnector,
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    proxy: Option<&crate::net::ProxyUrl>,
+    h2_offer: Option<&H2Config>,
+) -> Result<(), Error> {
+    let key = h1_key(pool, scheme, host, port, proxy, h2_offer.is_none());
+    let Some(_permit) = pool.try_acquire_h1_permit(&key) else {
+        return Ok(());
+    };
+    let now = Instant::now();
+    pool.evict_idle(now);
+    if let Some((slot, tls)) = checkout_live_h1(pool, &key, false, now) {
+        pool.park_h1(&key, slot, tls);
+        return Ok(());
+    }
+    match dial::open_new(pool, &key, connector, h2_offer.map(|cfg| (cfg, ()))).await? {
+        dial::Dialed::H1(io, tls) => {
+            pool.install_h1(&key, H1Slot::new(io), tls);
+            Ok(())
+        }
+        dial::Dialed::H2(_, _, ()) => Ok(()),
     }
 }
 

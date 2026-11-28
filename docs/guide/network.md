@@ -65,6 +65,7 @@ first address when the host has none.
 | --- | --- | --- |
 | `happy_eyeballs_delay` | 250 ms | Wait before Leyline starts the next address |
 | `happy_eyeballs_attempts` | 8 | Most addresses tried for one connect |
+| `outlier_ejection(failures, base, max)` | 5, 30 s, 300 s | Consecutive connect failures before moving an IP to the back of the dial order, initial ejection duration, and maximum ejection cap (`failures >= 1`, `base > 0`, `max >= base`, else `Kind::Config`) |
 
 ```rust,no_run
 # fn run() -> leyline::Result<()> {
@@ -91,6 +92,8 @@ connects.
 | Method | Default | Effect |
 | --- | --- | --- |
 | `tcp_nodelay` | on, from the platform TCP profile (off on Android) | `TCP_NODELAY`; pass `false` to allow Nagle batching |
+| `tcp_quickack` | unset | `TCP_QUICKACK` on Linux (re-armed on socket drain or before the next write); warns once on permission/unsupported errors unless `strict_socket_options(true)` is set |
+| `tcp_busy_poll` | unset | `SO_BUSY_POLL` in microseconds on Linux (below Linux 6.4 requires `net.core.busy_read` or `CAP_NET_ADMIN`; Linux 6.4+ needs no extra privilege); warns once on permission/unsupported errors unless `strict_socket_options(true)` is set |
 | `tcp_keepalive` | 60 s | Idle time before the first keepalive probe |
 | `tcp_keepalive_interval` | 30 s | Time between probes |
 | `tcp_keepalive_retries` | 3 | Failed probes before the socket closes |
@@ -127,10 +130,13 @@ retransmits for many minutes and the request waits for its total timeout.
 With it, the kernel closes the socket, the request fails, and a retry policy
 can use a fresh connection.
 
-Where an option is unsupported, Leyline logs one warning on `leyline::socket`
-and continues. With `strict_socket_options(true)`, connect fails with
-`Kind::Config` wrapping `io::ErrorKind::Unsupported`. `tcp_keepalive_retries`
-falls back to the OS default where it cannot be set.
+Where a platform-optional option (`tcp_user_timeout`, `tcp_quickack`, or
+`tcp_busy_poll`) is unsupported or denied by the OS, Leyline logs one warning on
+`leyline::socket` and continues; with `strict_socket_options(true)`, connect
+fails with `Kind::Config` wrapping `io::ErrorKind::Unsupported` or
+`io::ErrorKind::PermissionDenied`. Explicit `tcp_nodelay`, `send_buffer_size`,
+`recv_buffer_size`, and keepalive errors always fail connect.
+`tcp_keepalive_retries` falls back to the OS default where it cannot be set.
 
 ### Local binding and Unix sockets
 

@@ -20,7 +20,7 @@ use super::config::Io;
 use super::h1::H1Io;
 use super::liveness::{Probe, confirm};
 use super::pool::{OriginFlag, Pool};
-use super::types::{Counter, H1Slot, Opened, PoolKey, Proto};
+use super::types::{H1Slot, Opened, PoolKey, Proto};
 use crate::profile::Carrier;
 use crate::wire::{TlsFacts, TlsInfo};
 
@@ -140,13 +140,14 @@ async fn open_fresh_h2(
         .await
         .map_err(Error::from)?;
     let tls = tls_info(&tls_stream);
+    let quickack = connector.dialer().tcp_quickack();
     if !tls_stream.is_h2() {
         let not_h2 = NotH2::of(tls_stream.alpn.as_deref());
-        park_h1(&pool, key, tls_stream, tls.clone())?;
+        park_h1(&pool, key, tls_stream, tls.clone(), quickack)?;
         return Ok((H2Dial::Http1(not_h2), tls));
     }
 
-    let (handle, tls) = start_h2(&pool, key, tls_stream, tls, h2_config).await?;
+    let (handle, tls) = start_h2(&pool, key, tls_stream, tls, h2_config, quickack).await?;
     Ok((H2Dial::Mux(handle), tls))
 }
 
@@ -157,10 +158,83 @@ pub(crate) async fn start_h2(
     tls_stream: TlsStream,
     tls: TlsInfo,
     h2_config: H2Config,
+    quickack: bool,
 ) -> Result<(H2Client, TlsInfo), Error> {
-    let handle = crate::h2::start(tls_stream.stream, h2_config).await?;
+    #[cfg(target_os = "linux")]
+    let handle = if quickack && let Some(fd) = tls_stream.stream.quickack_fd() {
+        crate::h2::start(
+            crate::net::QuickAckStream::new(tls_stream.stream, fd),
+            h2_config,
+        )
+        .await?
+    } else {
+        crate::h2::start(tls_stream.stream, h2_config).await?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let handle = {
+        let _ = quickack;
+        crate::h2::start(tls_stream.stream, h2_config).await?
+    };
     pool.forget(OriginFlag::H1Only, &key.host, key.port, key.proxy.as_ref());
     Ok(pool.install_mux(key, handle, tls))
+}
+
+pub(crate) trait QuickAckFd {
+    fn quickack_fd(&self) -> Option<i32>;
+}
+
+impl QuickAckFd for TlsIo {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            self.raw_fd()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+impl QuickAckFd for crate::net::BlockingTcp {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            Some(self.raw_fd())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+impl QuickAckFd for tokio::net::TcpStream {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            Some(self.as_raw_fd())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+/// Wraps an H1 stream with Linux `TCP_QUICKACK` re-arming when enabled and an fd is available.
+pub(crate) fn box_h1_io<S>(io: S, quickack: bool) -> Box<dyn H1Io>
+where
+    S: H1Io + QuickAckFd + 'static,
+{
+    #[cfg(target_os = "linux")]
+    if quickack && let Some(fd) = io.quickack_fd() {
+        return Box::new(crate::net::QuickAckStream::new(io, fd));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (io.quickack_fd(), quickack);
+    Box::new(io)
 }
 
 /// Boxes a stream for HTTP/1.1, on blocking IO when the pool uses it and no proxy carries the stream.
@@ -168,12 +242,13 @@ pub(crate) fn h1_io(
     pool: &Pool,
     proxy: Option<&crate::net::ProxyUrl>,
     tls_stream: TlsStream,
+    quickack: bool,
 ) -> std::io::Result<Box<dyn H1Io>> {
     let io = match (pool.io(), proxy) {
         (Io::Blocking(wait), None) => tls_stream.stream.blocking(wait)?,
         _ => tls_stream.stream,
     };
-    Ok(Box::new(io))
+    Ok(box_h1_io(io, quickack))
 }
 
 pub(crate) fn tls_info(tls_stream: &TlsStream) -> TlsInfo {
@@ -197,11 +272,16 @@ pub(crate) fn remote_addr(io: &TlsIo) -> Option<std::net::SocketAddr> {
     }
 }
 
-fn park_h1(pool: &Pool, key: PoolKey, tls_stream: TlsStream, tls: TlsInfo) -> std::io::Result<()> {
-    let io = h1_io(pool, key.proxy.as_ref(), tls_stream)?;
+fn park_h1(
+    pool: &Pool,
+    key: PoolKey,
+    tls_stream: TlsStream,
+    tls: TlsInfo,
+    quickack: bool,
+) -> std::io::Result<()> {
+    let io = h1_io(pool, key.proxy.as_ref(), tls_stream, quickack)?;
     pool.remember(OriginFlag::H1Only, &key.host, key.port, key.proxy.as_ref());
-    pool.park_h1(&key.h1_key(), H1Slot::new(io), tls);
-    pool.note(Counter::Installs);
+    pool.install_h1(&key.h1_key(), H1Slot::new(io), tls);
     Ok(())
 }
 

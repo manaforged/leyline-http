@@ -39,6 +39,11 @@ impl Session {
         let referer = request.referer;
         let ctx = self.header_context(&request);
         let mut headers = plan.headers(&ctx, !matches!(current_body.0, BodyKind::Empty));
+        let extra_cap = extra_headers.map_or(0, HeaderList::len)
+            + usize::from(!matches!(current_body.0, BodyKind::Empty));
+        if extra_cap > 0 {
+            headers.reserve(extra_cap);
+        }
         if plan.has_origin() {
             shape_origin(&mut headers, current_method, request.origin_downgrade);
         }
@@ -183,6 +188,12 @@ impl Session {
         strip_sensitive: bool,
         target: &Url,
     ) {
+        if self.inner.header_plan.append().is_empty()
+            && self.inner.default_headers.is_empty()
+            && self.inner.inputs.credential.is_none()
+        {
+            return;
+        }
         let caller_has = |name: &str| caller.is_some_and(|h| h.get(name).is_some());
         let profile = self
             .inner
@@ -319,10 +330,7 @@ fn set_content_length(headers: &mut Vec<HeaderPair>, method: &Method, body: &Bod
         }
     } else if let Some(len) = body.len_hint() {
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
-        headers.insert(
-            0,
-            ("content-length".into(), HeaderStr::from(len.to_string())),
-        );
+        headers.insert(0, ("content-length".into(), HeaderStr::from_u64(len)));
     }
 }
 

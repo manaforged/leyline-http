@@ -6,12 +6,13 @@ use super::PROFILE;
 use crate::profile::TcpProfile;
 
 #[cfg(unix)]
-fn set_int_opt(
+fn set_int_opt_with(
     socket: &Socket,
     level: libc::c_int,
     opt: libc::c_int,
     val: libc::c_int,
     label: &'static str,
+    policy: super::Policy,
 ) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     // SAFETY: `socket` is borrowed for the whole call, so its fd stays open, and `val` lives on this stack frame with its exact size passed as the option length.
@@ -29,7 +30,136 @@ fn set_int_opt(
     } else {
         Err(io::Error::last_os_error())
     };
-    PROFILE.settle(label, result)
+    policy.settle(label, result)
+}
+
+#[cfg(unix)]
+fn set_int_opt(
+    socket: &Socket,
+    level: libc::c_int,
+    opt: libc::c_int,
+    val: libc::c_int,
+    label: &'static str,
+) -> io::Result<()> {
+    set_int_opt_with(socket, level, opt, val, label, PROFILE)
+}
+
+#[cfg(target_os = "linux")]
+const CPU_WORD_BYTES: usize = std::mem::size_of::<usize>();
+#[cfg(target_os = "linux")]
+const CPU_WORD_BITS: usize = usize::BITS as usize;
+#[cfg(target_os = "linux")]
+const MIN_CPU_SET_WORDS: usize = 128 / CPU_WORD_BYTES;
+
+#[cfg(target_os = "linux")]
+pub(super) fn allowed_cpus() -> Vec<usize> {
+    let mut words = vec![0usize; MIN_CPU_SET_WORDS];
+    loop {
+        let byte_len = words.len() * CPU_WORD_BYTES;
+        // SAFETY: `pid = 0` queries the calling thread's affinity into `words`, whose exact byte length is `byte_len`.
+        let rc = unsafe {
+            libc::sched_getaffinity(0, byte_len, words.as_mut_ptr().cast::<libc::cpu_set_t>())
+        };
+        if rc == 0 {
+            break;
+        }
+        if io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) && byte_len < 8192 {
+            words.resize(words.len() * 2, 0);
+            continue;
+        }
+        return Vec::new();
+    }
+    let mut cpus = Vec::new();
+    for (idx, &word) in words.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let tz = bits.trailing_zeros() as usize;
+            cpus.push(idx * CPU_WORD_BITS + tz);
+            bits &= bits - 1;
+        }
+    }
+    cpus
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn pin_to_cpu(cpu: usize) {
+    let word_idx = cpu / CPU_WORD_BITS;
+    let mut words = vec![0usize; MIN_CPU_SET_WORDS.max(word_idx + 1)];
+    words[word_idx] = 1usize << (cpu % CPU_WORD_BITS);
+    let byte_len = words.len() * CPU_WORD_BYTES;
+    // SAFETY: `words` is a valid aligned bitset of `byte_len` bytes with only `cpu` set.
+    let rc =
+        unsafe { libc::sched_setaffinity(0, byte_len, words.as_ptr().cast::<libc::cpu_set_t>()) };
+    if rc != 0 {
+        tracing::debug!(
+            target: "leyline::cores",
+            cpu,
+            error = %io::Error::last_os_error(),
+            "failed to pin worker thread"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn rearm_quickack(fd: std::os::fd::RawFd) {
+    let val: libc::c_int = 1;
+    // SAFETY: `fd` belongs to the live socket owned by the caller's stream for this call, and `val` is a stack-local `c_int` with its exact size passed.
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_QUICKACK,
+            &val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn apply_low_latency(socket: &Socket, options: &super::SocketOptions) -> io::Result<()> {
+    let policy = super::Policy::unsupported(options.strict);
+    if let Some(on) = options.tcp_quickack {
+        set_int_opt_with(
+            socket,
+            libc::IPPROTO_TCP,
+            libc::TCP_QUICKACK,
+            libc::c_int::from(on),
+            "TCP_QUICKACK",
+            policy,
+        )?;
+    }
+    if let Some(dur) = options.tcp_busy_poll {
+        let micros = super::SocketOptions::busy_poll_micros(dur).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                super::SocketOptions::BUSY_POLL_RANGE_ERR,
+            )
+        })?;
+        set_int_opt_with(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_BUSY_POLL,
+            micros,
+            "SO_BUSY_POLL",
+            policy,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn apply_low_latency(
+    _socket: &Socket,
+    options: &super::SocketOptions,
+) -> io::Result<()> {
+    let policy = super::Policy::unsupported(options.strict);
+    if options.tcp_quickack.is_some() {
+        super::settle_unsupported_option(policy, "tcp_quickack")?;
+    }
+    if options.tcp_busy_poll.is_some() {
+        super::settle_unsupported_option(policy, "tcp_busy_poll")?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

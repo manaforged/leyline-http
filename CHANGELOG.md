@@ -9,20 +9,58 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## Unreleased
+## 0.3.1 - 2026-11-26
 
 ### Added
 
+- An Opera 141 brand profile, `Browser::Opera141`, mapped onto Chromium 158.
 - A Firefox 161 profile, `Browser::Firefox161`, from captures of Firefox 161.0
   on macOS, Linux, and Windows.
+- `SessionBuilder::tcp_quickack` (`TCP_QUICKACK`, re-armed once per drained
+  read batch on persistent Linux TCP/TLS streams) and
+  `SessionBuilder::tcp_busy_poll` (`SO_BUSY_POLL`) low-latency socket options
+  on Linux, honoring `strict_socket_options` on unsupported platforms.
+- `SessionBuilder::run_per_core_with(workers, work)` to cap the per-core worker
+  count explicitly in containerized deployments.
+- `SessionBuilder::outlier_ejection(failures, base, max)` to tune Happy Eyeballs
+  per-IP outlier ejection thresholds and backoff caps.
+- `Retry::hedge(delay)` for speculative backup requests on idempotent
+  buffered requests, honoring `any_method` and `Retry::budget`.
+- Prebuilt BoringSSL static archives (`leyline-bssl-x86_64-unknown-linux-gnu`
+  and `leyline-bssl-aarch64-apple-darwin`, with `.sha256` checksums) attached
+  to GitHub Releases for zero-C++-compile builds via `LEYLINE_BSSL_PATH`.
 
 ### Changed
 
-- `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead of invoking `git init` and `git apply`, so published builds need only a C and C++ compiler.
+- `SessionBuilder::run_per_core` now pins each worker thread to a distinct CPU
+  (`sched_setaffinity`, supporting >1024 CPUs) on Linux when the worker count
+  matches the process's allowed CPU set, and skips pinning whenever a tighter
+  cgroup CPU quota caps `available_parallelism()` below the allowed CPU set.
+- `Session::preconnect` now warms HTTP/1.1 connections (both `http://` and
+  `Protocol::Http1` / HTTP/1.1-only HTTPS origins), resolves relative paths
+  against `base_url`, returns `Kind::Config` for `https_only` violations,
+  unsupported schemes, or `Protocol::Http2` with `http://` (and `Kind::Http2`
+  when a strict `Protocol::Http2` origin negotiates HTTP/1.1), and is a no-op
+  for `Protocol::Http3`, `Proxy::list`, or an already-busy HTTP/1.1 pool.
+- Warm signed `POST` requests through `before_send` now stay within a 19
+  allocations/request budget (inline 30-byte small-string header values,
+  bounded thread-local `HeaderMap` recycling, and zero-copy header merging and
+  HTTP/1.1 framing).
+- `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead
+  of invoking `git init` and `git apply`, so published builds need only a C and
+  C++ compiler.
+- **Bundled `Session::profile_id()` values changed for all bundled browsers**
+  because `brands.toml` is now hashed per brand instead of globally (so future
+  brand additions do not churn unrelated `profile_id` values). `Session::load`
+  continues to accept `0.3.0` saved sessions without `ProfileChanged`; code
+  comparing `profile_id()` directly should refresh stored IDs (see
+  [UPGRADE.md](UPGRADE.md#upgrading-from-030-to-031)).
 
 ### Security
 
-- Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`, `CVE-2026-84785`, and `CVE-2026-84786` against the bundled BoringSSL revision (`5b83e5d1abf0`); none apply.
+- Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`,
+  `CVE-2026-84785`, and `CVE-2026-84786` against the bundled BoringSSL revision
+  (`5b83e5d1abf0`); none apply.
 
 ## 0.3.0 - 2026-11-24
 

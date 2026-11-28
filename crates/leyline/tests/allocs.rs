@@ -9,6 +9,7 @@ struct Counting;
 
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // SAFETY: every call forwards to the system allocator with the caller's layout and pointer.
 unsafe impl GlobalAlloc for Counting {
@@ -44,6 +45,8 @@ const WARM: u64 = 64;
 const MEASURED: u64 = 256;
 const ALLOCS_PER_REQUEST: u64 = 8;
 const BYTES_PER_REQUEST: u64 = 8_200;
+const SIGNED_POST_ALLOCS_PER_REQUEST: u64 = 19;
+const SIGNED_POST_BYTES_PER_REQUEST: u64 = 9_400;
 
 async fn origin() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -70,6 +73,7 @@ async fn origin() -> String {
 
 #[tokio::test]
 async fn a_warm_http1_request_stays_within_its_allocation_budget() {
+    let _guard = SERIAL.lock().await;
     let url = origin().await;
     let session = Session::new();
     let fetch = || async {
@@ -95,5 +99,53 @@ async fn a_warm_http1_request_stays_within_its_allocation_budget() {
         total_bytes <= BYTES_PER_REQUEST * MEASURED,
         "{total_bytes} bytes allocated across {MEASURED} requests ({:.1} B/req > {BYTES_PER_REQUEST})",
         total_bytes as f64 / MEASURED as f64
+    );
+}
+
+#[tokio::test]
+async fn a_warm_signed_post_with_before_send_stays_within_budget() {
+    let _guard = SERIAL.lock().await;
+    let url = origin().await;
+    let session = Session::builder()
+        .before_send(|req| {
+            req.headers_mut()
+                .insert("x-sig", http::HeaderValue::from_static("deadbeef01234567"));
+            Ok(())
+        })
+        .build()
+        .expect("session");
+    session.preconnect(url.as_str()).await.expect("preconnect");
+    assert_eq!(session.stats().installs(), 1);
+    let body = br#"{"symbol":"BTCUSDT","side":"BUY","qty":"0.1"}"#;
+    let fetch = || async {
+        let response = session
+            .post(url.as_str())
+            .header("content-type", "application/json")
+            .body(body.as_slice())
+            .await
+            .expect("send");
+        assert_eq!(&response.bytes().await.expect("body")[..], b"ok-10byte!");
+    };
+    for _ in 0..WARM {
+        fetch().await;
+    }
+    let before = ALLOCS.load(Ordering::Relaxed);
+    let bytes_before = BYTES.load(Ordering::Relaxed);
+    for _ in 0..MEASURED {
+        fetch().await;
+    }
+    assert_eq!(session.stats().installs(), 1);
+    assert!(session.stats().hits(http::Version::HTTP_11) >= WARM + MEASURED);
+    let total_allocs = ALLOCS.load(Ordering::Relaxed) - before;
+    let total_bytes = BYTES.load(Ordering::Relaxed) - bytes_before;
+    let allocs_per_req = total_allocs as f64 / MEASURED as f64;
+    let bytes_per_req = total_bytes as f64 / MEASURED as f64;
+    assert!(
+        total_allocs <= SIGNED_POST_ALLOCS_PER_REQUEST * MEASURED,
+        "{total_allocs} allocations across {MEASURED} signed POSTs ({allocs_per_req:.2}/req > {SIGNED_POST_ALLOCS_PER_REQUEST})"
+    );
+    assert!(
+        total_bytes <= SIGNED_POST_BYTES_PER_REQUEST * MEASURED,
+        "{total_bytes} bytes allocated across {MEASURED} signed POSTs ({bytes_per_req:.1} B/req > {SIGNED_POST_BYTES_PER_REQUEST})"
     );
 }

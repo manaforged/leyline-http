@@ -65,6 +65,41 @@ impl HeaderList {
         Self::default()
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.inner.reserve(additional);
+    }
+
+    pub(crate) fn has_anchors(&self) -> bool {
+        self.inner.iter().any(|entry| entry.anchor.is_some())
+    }
+
+    pub(crate) fn drain_entries(&mut self) -> impl Iterator<Item = HeaderEntry> + '_ {
+        self.inner.drain(..)
+    }
+
+    pub(crate) fn push_raw(
+        &mut self,
+        name: HeaderName,
+        value: HeaderValue,
+        anchor: Option<HeaderPosition>,
+    ) {
+        self.inner.push(HeaderEntry {
+            name,
+            value,
+            anchor,
+        });
+    }
+
+    pub(crate) fn move_first_to_front(&mut self, name: &HeaderName) {
+        if let Some(idx) = self.inner.iter().position(|e| e.name == name) {
+            self.inner[..=idx].rotate_right(1);
+        }
+    }
+
     pub(crate) fn from_pairs<N, V>(headers: Vec<(N, V)>) -> Result<Self>
     where
         N: TryInto<HeaderName>,
@@ -87,11 +122,10 @@ impl HeaderList {
         v: impl TryInto<HeaderValue>,
         anchor: Option<HeaderPosition>,
     ) -> Result<()> {
-        self.inner.push(HeaderEntry {
-            name: name(n)?,
-            value: value(v)?,
-            anchor,
-        });
+        if self.inner.is_empty() {
+            self.inner.reserve(2);
+        }
+        self.push_raw(name(n)?, value(v)?, anchor);
         Ok(())
     }
 
@@ -111,11 +145,7 @@ impl HeaderList {
         let name = name(n)?;
         let value = value(v)?;
         self.remove_all(name.as_str());
-        self.inner.push(HeaderEntry {
-            name,
-            value,
-            anchor: None,
-        });
+        self.push_raw(name, value, None);
         Ok(())
     }
 

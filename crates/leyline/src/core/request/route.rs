@@ -32,7 +32,7 @@ impl<'a> Route<'a> {
         self.last_method.as_ref()
     }
 
-    pub(super) async fn send(&mut self, mut this: Box<Draft>) -> Result<Response> {
+    pub(super) fn hook(&mut self, this: &mut Draft) -> Result<()> {
         if self.session.is_shut_down() {
             return Err(crate::error::Error::shut_down());
         }
@@ -40,6 +40,15 @@ impl<'a> Route<'a> {
             this.hooked(self.session, hook)?;
         }
         self.last_method = Some(this.method.clone());
+        Ok(())
+    }
+
+    pub(super) async fn send(&mut self, mut this: Box<Draft>) -> Result<Response> {
+        self.hook(&mut this)?;
+        self.send_hooked(this).await
+    }
+
+    pub(super) async fn send_hooked(&mut self, mut this: Box<Draft>) -> Result<Response> {
         let leased = self.acquire(&mut this)?;
         let used = self.used_proxy(&mut this)?;
         crate::trace::note_proxy(used.as_deref());

@@ -221,19 +221,21 @@ impl Session {
         }
     }
 
-    pub(crate) fn download_key(
+    pub(crate) fn download_keys(
         &self,
         url: &Url,
         headers: &crate::core::headers::HeaderList,
-    ) -> Result<[u8; 32]> {
-        use sha2::{Digest, Sha256};
+    ) -> Result<([u8; 32], Option<[u8; 32]>)> {
         let headers: Vec<_> = headers
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_bytes()))
             .collect();
-        let bytes = serde_json::to_vec(&(url.as_str(), headers, self.profile_id()))
-            .map_err(Error::from_json)?;
-        Ok(Sha256::digest(bytes).into())
+        let current = hash_download_key(url.as_str(), &headers, self.profile_id())?;
+        let legacy = self
+            .legacy_profile_id()
+            .map(|id| hash_download_key(url.as_str(), &headers, Some(id)))
+            .transpose()?;
+        Ok((current, legacy))
     }
 
     fn session_referer(&self) -> Option<&str> {
@@ -244,6 +246,16 @@ impl Session {
             .map(|(_, v)| v.as_str())
             .filter(|v| !v.is_empty())
     }
+}
+
+fn hash_download_key(
+    url: &str,
+    headers: &[(&str, &[u8])],
+    profile_id: Option<String>,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(url, headers, profile_id)).map_err(Error::from_json)?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 pub(super) struct RequestContext<'a> {

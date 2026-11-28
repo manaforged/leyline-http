@@ -235,11 +235,46 @@ async fn run_attempts(
         let attempt_body = std::mem::take(&mut attempt.body);
         let mut this = attempt.again(attempt_body, base_headers.clone());
         this.carry.retrying = n > 0;
-        let result = route.send(this).await;
+        let (result, method_override, deposit) = if n == 0
+            && let Some(delay) = retry_policy.hedge_delay()
+            && retry_policy.allows(&attempt.method)
+            && let Some(replay_body) = replay.as_ref()
+            && delay < deadline.remaining()
+        {
+            let ctx = HedgeContext {
+                session,
+                attempt: &attempt,
+                replay: replay_body,
+                base_headers: &base_headers,
+                retry_policy,
+                deadline,
+                delay,
+            };
+            match Box::pin(run_hedged(&ctx, &mut route, this)).await {
+                HedgeOutcome::Primary { result, deposited } => (result, None, !deposited),
+                HedgeOutcome::Settled(result) => return (counted(result, 2), 2),
+                HedgeOutcome::Continue { result, method } => {
+                    n = 1;
+                    (result, method, false)
+                }
+            }
+        } else {
+            (route.send(this).await, None, n == 0)
+        };
 
-        let retryable_method = retry_policy.allows(route.last_method().unwrap_or(&attempt.method));
+        let last_method = method_override
+            .as_ref()
+            .or_else(|| route.last_method())
+            .unwrap_or(&attempt.method);
+        let retryable_method = retry_policy.allows(last_method);
         let body_retryable = || replay.is_some() || rewind.as_mut().is_some_and(Rewind::reclaim);
-        let sleep = match retry_policy.plan_resend(&result, n, retryable_method, body_retryable) {
+        let sleep = match retry_policy.plan_resend_with_deposit(
+            &result,
+            n,
+            retryable_method,
+            body_retryable,
+            deposit,
+        ) {
             RetryPlan::Backoff(sleep) if sleep < deadline.remaining() => sleep,
             plan => {
                 *exhausted = matches!(
@@ -260,6 +295,128 @@ async fn run_attempts(
             .and_then(Body::try_clone)
             .or_else(|| rewind.as_mut().and_then(Rewind::again))
             .unwrap_or_default();
+    }
+}
+
+enum HedgeOutcome {
+    Primary {
+        result: Result<Response>,
+        deposited: bool,
+    },
+    Settled(Result<Response>),
+    Continue {
+        result: Result<Response>,
+        method: Option<http::Method>,
+    },
+}
+
+struct HedgeContext<'a> {
+    session: &'a Session,
+    attempt: &'a Draft,
+    replay: &'a Body,
+    base_headers: &'a super::HeaderList,
+    retry_policy: &'a Retry,
+    deadline: &'a Deadline,
+    delay: std::time::Duration,
+}
+
+async fn run_hedged(
+    ctx: &HedgeContext<'_>,
+    route: &mut Route<'_>,
+    mut this: Box<Draft>,
+) -> HedgeOutcome {
+    if let Err(err) = route.hook(&mut this) {
+        return HedgeOutcome::Primary {
+            result: Err(err),
+            deposited: false,
+        };
+    }
+    if !ctx
+        .retry_policy
+        .allows(route.last_method().unwrap_or(&ctx.attempt.method))
+    {
+        return HedgeOutcome::Primary {
+            result: route.send_hooked(this).await,
+            deposited: false,
+        };
+    }
+    let mut primary = std::pin::pin!(route.send_hooked(this));
+    let mut timer = std::pin::pin!(sleep_backoff(ctx.session, ctx.deadline, ctx.delay));
+    tokio::select! {
+        result = &mut primary => return HedgeOutcome::Primary { result, deposited: false },
+        wait = &mut timer => {
+            if let Err(err) = wait {
+                return HedgeOutcome::Primary {
+                    result: Err(err),
+                    deposited: false,
+                };
+            }
+        }
+    }
+
+    if ctx.deadline.check().is_err() {
+        return HedgeOutcome::Primary {
+            result: primary.await,
+            deposited: false,
+        };
+    }
+    ctx.retry_policy.count_initial_request();
+    if !ctx.retry_policy.spend_hedge() {
+        return HedgeOutcome::Primary {
+            result: primary.await,
+            deposited: true,
+        };
+    }
+
+    let backup_body = ctx.replay.try_clone().unwrap_or_default();
+    let mut backup_draft = ctx.attempt.again(backup_body, ctx.base_headers.clone());
+    backup_draft.carry.retrying = true;
+    let mut backup_route = Route::new(ctx.session, ctx.attempt, ctx.retry_policy);
+
+    enum Race {
+        Settled(Result<Response>),
+        ContinueBackup(Result<Response>),
+        ContinuePrimary(Result<Response>),
+    }
+    let race = {
+        let mut backup = std::pin::pin!(backup_route.send(backup_draft));
+        tokio::select! {
+            res1 = &mut primary => {
+                if !ctx.retry_policy.wants_retry(&res1) {
+                    Race::Settled(res1)
+                } else {
+                    let res2 = backup.await;
+                    if !ctx.retry_policy.wants_retry(&res2) {
+                        Race::Settled(res2)
+                    } else {
+                        Race::ContinueBackup(res2)
+                    }
+                }
+            }
+            res2 = &mut backup => {
+                if !ctx.retry_policy.wants_retry(&res2) {
+                    Race::Settled(res2)
+                } else {
+                    let res1 = primary.await;
+                    if !ctx.retry_policy.wants_retry(&res1) {
+                        Race::Settled(res1)
+                    } else {
+                        Race::ContinuePrimary(res1)
+                    }
+                }
+            }
+        }
+    };
+    match race {
+        Race::Settled(res) => HedgeOutcome::Settled(res),
+        Race::ContinueBackup(result) => HedgeOutcome::Continue {
+            result,
+            method: backup_route.last_method().cloned(),
+        },
+        Race::ContinuePrimary(result) => HedgeOutcome::Continue {
+            result,
+            method: None,
+        },
     }
 }
 

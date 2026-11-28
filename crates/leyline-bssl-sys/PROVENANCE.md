@@ -95,11 +95,11 @@ The bundled revision includes upstream commit
 `638fa9ac6`, which removes the unused distribution-point name field. The
 former backport `0006-leyline-crl-relative-name.patch` is no longer needed.
 
-BoringSSL provides `SSL_CTX_set_grease_sigalgs_enabled` since commit
-`29e593e29165df578ab778269a1f04da2055c32f`. It puts one GREASE value
-(RFC 8701) first in the ClientHello `signature_algorithms` list, which
-Chrome 152 and later send. BoringSSL runs its symbol-prefix audit only in its
-test targets, so a prefixed build does not need Go.
+BoringSSL provides `SSL_CTX_set_grease_sigalgs_enabled` at the pinned revision.
+It puts one GREASE value (RFC 8701) first in the ClientHello
+`signature_algorithms` list, which Chrome 152 and later send. BoringSSL runs
+its symbol-prefix audit only in its test targets, so a prefixed build does not
+need Go.
 
 ## Symbol prefix
 
@@ -111,11 +111,12 @@ compiler support symbols (weak or COMDAT), which do not clash.
 
 ## Build
 
-The build compiles BoringSSL from source with CMake and uses the bindings
-committed under `bindings/` for the target. It needs CMake 3.22 or later, a
-C and C++ compiler, and Git. On Windows it also needs the MSVC build tools
-and NASM. The `bindgen` feature generates the bindings at build time
-instead and needs libclang.
+The build compiles BoringSSL directly from source via the `cc` crate using
+`gen/sources.json` (no CMake or Git required) and uses the bindings committed
+under `bindings/` for the target. It needs a C and C++ compiler; on Windows it
+uses the MSVC build tools (NASM is optional because prebuilt assembly is
+bundled under `prebuilt/`). The `bindgen` feature generates the bindings at
+build time instead and needs libclang.
 
 - Build paths: `-ffile-prefix-map` (MSVC: `/d1trimfile`) maps `OUT_DIR` to
   `/build`, and the source tree to `/build/boringssl`.

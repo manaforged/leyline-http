@@ -105,3 +105,36 @@ async fn coarse_timeout_fires_after_sibling_cores_finish() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_per_core_with_uses_explicit_worker_count() {
+    let server = Server::http(|_| Response::new(200).body("two"))
+        .await
+        .expect("server starts");
+    let url = format!("http://{}/", server.addr());
+    let bodies = tokio::task::spawn_blocking(move || {
+        Session::builder().run_per_core_with(2, |session| {
+            let url = Rc::new(url.clone());
+            async move { session.get(url.as_str()).send().await?.text().await }
+        })
+    })
+    .await
+    .expect("runner thread")
+    .expect("both workers succeed");
+    assert_eq!(bodies.len(), 2);
+    for body in bodies {
+        assert_eq!(body.expect("request succeeds"), "two");
+    }
+}
+
+#[test]
+fn run_per_core_with_zero_returns_config_error() {
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let err = Session::builder()
+        .run_per_core_with(0, |_| async {
+            ran.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+        .unwrap_err();
+    assert_eq!(err.kind(), leyline::Kind::Config, "{err:?}");
+    assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+}

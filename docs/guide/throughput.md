@@ -15,9 +15,15 @@ your state. Use `run_per_core` only for standalone worker processes.
 
 ## One runtime per core
 
-`SessionBuilder::run_per_core` starts one single-threaded runtime per CPU core,
+`SessionBuilder::run_per_core` starts one single-threaded runtime per allowed
+CPU core (sizing via `std::thread::available_parallelism()`, and on Linux
+pinning each worker thread to a distinct CPU via `sched_setaffinity` when the
+worker count matches the allowed CPU set),
 runs your closure with a core-local `Session`, and returns each core's result.
-It blocks the calling thread until every core finishes, so call it from `main`
+Use `SessionBuilder::run_per_core_with(workers, work)` to cap the worker count
+explicitly (for example, in a containerized pod); passing `0` returns
+`Kind::Config`.
+It blocks the calling thread until every worker finishes, so call it from `main`
 or a plain thread rather than async code.
 
 | State under `run_per_core` | Scope |
@@ -101,3 +107,12 @@ for example with `tikv-jemallocator`:
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 ```
+
+## Low-latency tuning
+
+For latency-sensitive workloads (trading gateways, real-time APIs, or low-p99 workers), combine these built-in options:
+
+- **Pin DNS off the hot path:** pass `SessionBuilder::resolve(host, addrs)` so requests never stall on a resolver lookup.
+- **Pre-warm connections:** call `session.preconnect(url).await?` at startup so the TCP and TLS handshakes finish before the first request fires.
+- **Tune sockets:** enable `tcp_nodelay(true)`, `tcp_user_timeout(Duration::from_secs(5))`, and on Linux `tcp_quickack(true)` (re-armed per drained read batch) and `tcp_busy_poll(Duration::from_micros(50))` (see [Network and proxies](network.md#socket-options) for kernel privilege details).
+- **Keep connections warm on Linux:** set `net.ipv4.tcp_slow_start_after_idle = 0` via `sysctl` so quiet periods do not collapse the TCP congestion window on multi-packet bursts (>14 KB).

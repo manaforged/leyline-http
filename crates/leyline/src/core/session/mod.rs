@@ -74,10 +74,6 @@ impl Protocol {
         }
     }
 
-    fn dials_h2(self) -> bool {
-        self.tcp_route().is_some_and(|route| route != Route::Http1)
-    }
-
     fn tcp_offers_h2(self) -> bool {
         self.tcp_route().unwrap_or(Route::Auto) != Route::Http1
     }

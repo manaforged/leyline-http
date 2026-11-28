@@ -274,6 +274,23 @@ impl Session {
         self.inner.profile_hash().map(|hash| format!("{hash:016x}"))
     }
 
+    pub(crate) fn legacy_profile_id(&self) -> Option<String> {
+        self.inner
+            .legacy_profile_hash()
+            .map(|hash| format!("{hash:016x}"))
+    }
+
+    pub(crate) fn matches_profile_id(&self, expected: &str) -> bool {
+        if expected.len() != 16 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(wanted) = u64::from_str_radix(expected, 16) else {
+            return false;
+        };
+        self.inner.profile_hash() == Some(wanted)
+            || self.inner.legacy_profile_hash() == Some(wanted)
+    }
+
     /// Returns the TOML source of the session's base profile, before any brand overlay, when it has one.
     #[must_use]
     pub fn profile(&self) -> Option<&str> {
@@ -310,32 +327,72 @@ impl SessionInner {
     }
 
     pub(super) fn profile_hash(&self) -> Option<u64> {
+        self.profile_hash_with(Browser::profile_digest, false)
+    }
+
+    pub(super) fn legacy_profile_hash(&self) -> Option<u64> {
+        self.profile_hash_with(Browser::legacy_profile_digest, true)
+    }
+
+    fn profile_hash_with(&self, digest_of: fn(Browser) -> u64, legacy: bool) -> Option<u64> {
         match (self.saved_identity(), self.profile_source()) {
-            (Some(id), _) => Some(profile_hash(
+            (Some(id), _) => Some(profile_hash_with(
                 id.http()?.base(),
                 id.tls()?,
                 id.platform,
                 self.inputs.brand,
+                digest_of,
+                legacy,
             )),
-            (None, Some(source)) => Some(source_profile_hash(
+            (None, Some(source)) => Some(source_profile_hash_with(
                 source,
                 self.platform,
                 self.inputs.brand,
+                digest_of,
+                legacy,
             )),
             (None, None) => None,
         }
     }
 }
 
-fn profile_hash(http: Browser, tls: Browser, platform: Platform, brand: ChromiumBrand) -> u64 {
-    let http = http.profile_digest().to_le_bytes();
-    let tls = tls.profile_digest().to_le_bytes();
-    digest(&[&http, &tls, platform.id().as_bytes(), brand.id().as_bytes()])
+fn profile_hash_with(
+    http: Browser,
+    tls: Browser,
+    platform: Platform,
+    brand: ChromiumBrand,
+    digest_of: fn(Browser) -> u64,
+    legacy: bool,
+) -> u64 {
+    let http_bytes = digest_of(http).to_le_bytes();
+    let tls_bytes = digest_of(tls).to_le_bytes();
+    if legacy {
+        digest(&[
+            &http_bytes,
+            &tls_bytes,
+            platform.id().as_bytes(),
+            brand.id().as_bytes(),
+        ])
+    } else {
+        let brand_bytes = brand.profile_digest(http.version()).to_le_bytes();
+        digest(&[
+            &http_bytes,
+            &tls_bytes,
+            platform.id().as_bytes(),
+            &brand_bytes,
+        ])
+    }
 }
 
-fn source_profile_hash(source: &str, platform: Platform, brand: ChromiumBrand) -> u64 {
+fn source_profile_hash_with(
+    source: &str,
+    platform: Platform,
+    brand: ChromiumBrand,
+    digest_of: fn(Browser) -> u64,
+    legacy: bool,
+) -> u64 {
     match Browser::matching_source(source) {
-        Some(browser) => profile_hash(browser, browser, platform, brand),
+        Some(browser) => profile_hash_with(browser, browser, platform, brand, digest_of, legacy),
         None => digest(&[
             source.as_bytes(),
             platform.id().as_bytes(),

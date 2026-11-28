@@ -14,6 +14,7 @@ pub(crate) use dial::Dialer;
 pub(crate) use dns::{DnsConfig, normalize_host};
 pub use error::{NetError, ProxyReply};
 pub(crate) use happy_eyeballs::HappyEyeballs;
+pub(crate) use outlier::OutlierConfig;
 pub use proxy::ProxyUrl;
 pub use resolver::Resolver;
 #[cfg(all(test, feature = "http3"))]
@@ -24,3 +25,5 @@ pub(crate) use socket::SocketOptions;
 pub(crate) use socket::try_send_udp_batch;
 #[cfg(feature = "http3")]
 pub(crate) use socket::{MAX_UDP_BATCH, bind_udp};
+#[cfg(target_os = "linux")]
+pub(crate) use socket::{QuickAckStream, allowed_cpus, pin_to_cpu};

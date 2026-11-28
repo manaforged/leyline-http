@@ -25,6 +25,91 @@ pub(crate) fn try_send_udp_batch(
     platform::try_send_udp_batch(socket, buf, slot_len, lens)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn allowed_cpus() -> Vec<usize> {
+    platform::allowed_cpus()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pin_to_cpu(cpu: usize) {
+    platform::pin_to_cpu(cpu);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct QuickAckStream<S> {
+    inner: S,
+    fd: std::os::fd::RawFd,
+    dirty: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl<S> QuickAckStream<S> {
+    pub(crate) fn new(inner: S, fd: std::os::fd::RawFd) -> Self {
+        Self {
+            inner,
+            fd,
+            dirty: false,
+        }
+    }
+
+    fn flush_quickack(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            platform::rearm_quickack(self.fd);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for QuickAckStream<S> {
+    #[inline]
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        match poll {
+            std::task::Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                self.dirty = true;
+            }
+            std::task::Poll::Pending => self.flush_quickack(),
+            _ => {}
+        }
+        poll
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for QuickAckStream<S> {
+    #[inline]
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        self.flush_quickack();
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) struct SocketOptions {
@@ -34,6 +119,8 @@ pub(crate) struct SocketOptions {
     #[cfg(unix)]
     pub(crate) unix_socket: Option<PathBuf>,
     pub(crate) tcp_nodelay: Option<bool>,
+    pub(crate) tcp_quickack: Option<bool>,
+    pub(crate) tcp_busy_poll: Option<Duration>,
     pub(crate) tcp_keepalive: Option<Duration>,
     pub(crate) tcp_keepalive_interval: Option<Duration>,
     pub(crate) tcp_keepalive_retries: Option<u32>,
@@ -42,6 +129,7 @@ pub(crate) struct SocketOptions {
     pub(crate) recv_buffer_size: Option<usize>,
     pub(crate) strict: bool,
     pub(crate) happy_eyeballs: Option<HappyEyeballs>,
+    pub(crate) outliers: Option<super::OutlierConfig>,
 }
 
 impl SocketOptions {
@@ -59,8 +147,21 @@ impl SocketOptions {
         Ok(())
     }
 
+    pub(crate) const BUSY_POLL_RANGE_ERR: &'static str =
+        "tcp_busy_poll exceeds maximum supported microseconds";
+
+    pub(crate) fn busy_poll_micros(dur: Duration) -> Option<i32> {
+        i32::try_from(dur.as_micros()).ok()
+    }
+
+    pub(crate) fn strict_option_error(err: io::Error) -> io::Error {
+        io::Error::new(err.kind(), StrictOptionError(err))
+    }
+
     pub(crate) fn is_interface_config_error(&self, err: &io::Error) -> bool {
-        (self.strict && err.kind() == io::ErrorKind::Unsupported)
+        (self.strict
+            && (err.kind() == io::ErrorKind::Unsupported
+                || err.get_ref().is_some_and(|e| e.is::<StrictOptionError>())))
             || (self.interface.is_some()
                 && matches!(
                     err.kind(),
@@ -93,6 +194,8 @@ impl Default for SocketOptions {
             #[cfg(unix)]
             unix_socket: None,
             tcp_nodelay: None,
+            tcp_quickack: None,
+            tcp_busy_poll: None,
             tcp_keepalive: Some(Duration::from_secs(60)),
             tcp_keepalive_interval: Some(Duration::from_secs(30)),
             tcp_keepalive_retries: Some(3),
@@ -101,7 +204,23 @@ impl Default for SocketOptions {
             recv_buffer_size: None,
             strict: false,
             happy_eyeballs: None,
+            outliers: None,
         }
+    }
+}
+
+#[derive(Debug)]
+struct StrictOptionError(io::Error);
+
+impl std::fmt::Display for StrictOptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for StrictOptionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
     }
 }
 
@@ -110,15 +229,19 @@ impl Default for SocketOptions {
 enum Policy {
     Warn,
     Fail,
+    StrictConfig,
 }
 
 const PROFILE: Policy = Policy::Warn;
 const OPTIONS: Policy = Policy::Fail;
 
 impl Policy {
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn unsupported(strict: bool) -> Self {
-        if strict { Self::Fail } else { Self::Warn }
+        if strict {
+            Self::StrictConfig
+        } else {
+            Self::Warn
+        }
     }
 
     fn settle(self, option: &'static str, result: io::Result<()>) -> io::Result<()> {
@@ -127,6 +250,7 @@ impl Policy {
                 warn_once(option, &e);
                 Ok(())
             }
+            (Self::StrictConfig, Err(e)) => Err(SocketOptions::strict_option_error(e)),
             (_, result) => result,
         }
     }
@@ -184,7 +308,8 @@ pub(super) fn configure(
     if let Some(keepalive) = keepalive(options) {
         OPTIONS.settle("SO_KEEPALIVE", socket.set_tcp_keepalive(&keepalive))?;
     }
-    user_timeout(socket, options)
+    user_timeout(socket, options)?;
+    platform::apply_low_latency(socket, options)
 }
 
 fn local_ip_for(peer: SocketAddr, options: &SocketOptions) -> Option<IpAddr> {
@@ -276,17 +401,21 @@ fn user_timeout(socket: &Socket, options: &SocketOptions) -> io::Result<()> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn settle_unsupported_option(policy: Policy, name: &'static str) -> io::Result<()> {
+    let unsupported = io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{name} is not supported on this platform/build"),
+    );
+    policy.settle(name, Err(unsupported))
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn user_timeout(_socket: &Socket, options: &SocketOptions) -> io::Result<()> {
-    const NAME: &str = "tcp_user_timeout";
     if options.tcp_user_timeout.is_none() {
         return Ok(());
     }
-    let unsupported = io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("{NAME} is not supported on this platform/build"),
-    );
-    Policy::unsupported(options.strict).settle(NAME, Err(unsupported))
+    settle_unsupported_option(Policy::unsupported(options.strict), "tcp_user_timeout")
 }
 
 #[cfg(test)]

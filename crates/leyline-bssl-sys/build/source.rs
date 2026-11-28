@@ -14,7 +14,6 @@ use crate::process::{git, run_command};
 const PATCHES_DIR: &str = "patches";
 const PATCH_EXTENSION: &str = "patch";
 const GIT_DIR: &str = ".git";
-const PATCH_TARGET_MARKERS: [&str; 2] = ["--- a/", "+++ b/"];
 
 pub(crate) fn get_boringssl_source_path(config: &Config) -> &Path {
     static SOURCE_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -74,18 +73,27 @@ pub(crate) fn ensure_patches_applied(config: &Config) -> io::Result<()> {
     lock_file.lock()?;
 
     println!("cargo:rerun-if-changed={PATCHES_DIR}");
-    let strip = if config.is_bazel { 2 } else { 1 };
+    let strip = patch_strip(config);
     let patches = patch_names(config)?;
+    let mut patch_paths = Vec::with_capacity(patches.len());
     for patch_name in patches {
         println!(
             "cargo:rerun-if-changed={PATCHES_DIR}/{}",
             patch_name.to_string_lossy()
         );
-        let patch_path = config.manifest_dir.join(PATCHES_DIR).join(&patch_name);
-        patch::apply_file(src_path, &patch_path, strip)?;
+        patch_paths.push(config.manifest_dir.join(PATCHES_DIR).join(&patch_name));
     }
+    patch::apply_files(src_path, &patch_paths, strip)?;
 
     Ok(())
+}
+
+fn patch_strip(config: &Config) -> usize {
+    if config.is_bazel {
+        2
+    } else {
+        1
+    }
 }
 
 fn patch_names(config: &Config) -> io::Result<Vec<OsString>> {
@@ -103,14 +111,10 @@ fn patch_names(config: &Config) -> io::Result<Vec<OsString>> {
 
 fn patched_paths(config: &Config) -> io::Result<HashSet<PathBuf>> {
     let mut paths = HashSet::new();
-    for patch in patch_names(config)? {
-        let text = fs::read_to_string(config.manifest_dir.join(PATCHES_DIR).join(patch))?;
-        paths.extend(text.lines().filter_map(|line| {
-            PATCH_TARGET_MARKERS
-                .iter()
-                .find_map(|marker| line.strip_prefix(marker))
-                .map(|path| PathBuf::from(path.trim_end()))
-        }));
+    let dir = config.manifest_dir.join(PATCHES_DIR);
+    let strip = patch_strip(config);
+    for patch_name in patch_names(config)? {
+        paths.extend(patch::patched_files(&dir.join(patch_name), strip)?);
     }
     Ok(paths)
 }

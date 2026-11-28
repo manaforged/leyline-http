@@ -190,21 +190,43 @@ impl Session {
         self.inner.inputs.compression
     }
 
-    /// Opens a pooled connection to an HTTPS `url` ahead of the first request.
+    /// Opens a pooled TCP/HTTP connection to `url` ahead of the first request; a no-op for HTTP/3-only or proxy-pool sessions.
     pub async fn preconnect(&self, url: impl IntoUrl) -> Result<()> {
-        let url = url.into_url()?;
-        self.unless_shut_down(self.warm(url)).await
+        let url = url.into_url_with_base(self.base_url())?;
+        let url = self.hsts_upgrade(&std::sync::Arc::new(url));
+        self.check_https_only(&url)?;
+        self.unless_shut_down(self.warm((*url).clone())).await
     }
 
     async fn warm(&self, url: url::Url) -> Result<()> {
-        if crate::wire::Scheme::of(&url) != Some(crate::wire::Scheme::Https)
-            || !self.inner.inputs.protocol_policy.dials_h2()
-        {
+        if self.proxy_pool().is_some() {
             return Ok(());
+        }
+        let Some(route) = self.inner.inputs.protocol_policy.tcp_route() else {
+            return Ok(());
+        };
+        let scheme = crate::wire::Scheme::of(&url)
+            .ok_or_else(|| crate::error::Error::config("unsupported URL scheme"))?;
+        if route == crate::pool::Route::Http2 && scheme != crate::wire::Scheme::Https {
+            return Err(crate::error::Error::config(
+                "HTTP/2 requires an https:// URL",
+            ));
         }
         let (host, port) = crate::wire::host_port(&url)?;
         let proxy = self.proxy_for(&url, None)?;
-        crate::pool::checkout_handle(
+        if route == crate::pool::Route::Http1 || scheme != crate::wire::Scheme::Https {
+            return crate::pool::h1::warm_h1(
+                &self.inner.pool,
+                &self.inner.connector,
+                scheme,
+                host,
+                port,
+                proxy.as_deref(),
+                None,
+            )
+            .await;
+        }
+        match crate::pool::checkout_handle(
             &self.inner.pool,
             &self.inner.connector,
             &self.inner.h2_config,
@@ -213,7 +235,31 @@ impl Session {
             proxy.as_deref(),
         )
         .await
-        .map(drop)
+        {
+            Ok(Some(_)) => Ok(()),
+            Err(err)
+                if route == crate::pool::Route::Http2
+                    || err.cause() != crate::error::Kind::Http2 =>
+            {
+                Err(err)
+            }
+            Ok(None) if route == crate::pool::Route::Http2 => {
+                Err(crate::error::Error::new(crate::error::Kind::Http2)
+                    .with_message("origin does not support HTTP/2"))
+            }
+            Ok(None) | Err(_) => {
+                crate::pool::h1::warm_h1(
+                    &self.inner.pool,
+                    &self.inner.connector,
+                    scheme,
+                    host,
+                    port,
+                    proxy.as_deref(),
+                    Some(&self.inner.h2_config),
+                )
+                .await
+            }
+        }
     }
 
     /// Returns a request builder for `method` and `url`.

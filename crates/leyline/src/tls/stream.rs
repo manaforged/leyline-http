@@ -26,6 +26,18 @@ impl TlsIo {
             other => Ok(other),
         }
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        match self {
+            TlsIo::Boring(s) => Some(s.get_ref().as_raw_fd()),
+            TlsIo::Records(s) => Some(s.get_ref().as_raw_fd()),
+            TlsIo::Blocking(s) => Some(s.get_ref().raw_fd()),
+            TlsIo::Nested(s) => s.get_ref().raw_fd(),
+            TlsIo::Unix(_) => None,
+        }
+    }
 }
 
 impl AsyncRead for TlsIo {

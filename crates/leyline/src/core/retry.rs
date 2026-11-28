@@ -46,6 +46,7 @@ pub struct Retry {
     wait_headers: Vec<WaitHeader>,
     any_method: bool,
     budget: Option<Arc<Budget>>,
+    hedge: Option<Duration>,
 }
 
 const BUDGET_TOKEN: i64 = 1000;
@@ -90,6 +91,7 @@ impl fmt::Debug for Retry {
             .field("wait_headers", &self.wait_headers)
             .field("any_method", &self.any_method)
             .field("budget", &self.budget)
+            .field("hedge", &self.hedge)
             .finish()
     }
 }
@@ -160,6 +162,7 @@ impl Retry {
             wait_headers: Vec::new(),
             any_method: false,
             budget: None,
+            hedge: None,
         }
     }
 
@@ -219,6 +222,28 @@ impl Retry {
         self
     }
 
+    /// Sends one backup request after `delay` if the first attempt has not answered, taking whichever finishes cleanly first; `None` or zero turns hedging off.
+    pub fn hedge(mut self, delay: impl Into<Option<Duration>>) -> Self {
+        self.hedge = delay.into().filter(|d| !d.is_zero());
+        self
+    }
+
+    pub(crate) fn hedge_delay(&self) -> Option<Duration> {
+        self.hedge
+    }
+
+    pub(crate) fn count_initial_request(&self) {
+        self.count_request(0);
+    }
+
+    pub(crate) fn spend_hedge(&self) -> bool {
+        self.spend_budget()
+    }
+
+    pub(crate) fn wants_retry(&self, result: &Result<Response>) -> bool {
+        self.wants(&Attempt::sent(result))
+    }
+
     fn count_request(&self, attempt: u32) {
         if attempt == 0
             && let Some(budget) = &self.budget
@@ -241,6 +266,7 @@ impl Retry {
     pub(crate) fn once(&self) -> Retry {
         Retry {
             count: 0,
+            hedge: None,
             ..self.clone()
         }
     }
@@ -285,10 +311,29 @@ impl Retry {
         method_allowed: bool,
         body_retryable: impl FnOnce() -> bool,
     ) -> RetryPlan {
+        self.plan_resend_with_deposit(
+            result,
+            attempt,
+            method_allowed,
+            body_retryable,
+            attempt == 0,
+        )
+    }
+
+    pub(crate) fn plan_resend_with_deposit(
+        &self,
+        result: &Result<Response>,
+        attempt: u32,
+        method_allowed: bool,
+        body_retryable: impl FnOnce() -> bool,
+        deposit: bool,
+    ) -> RetryPlan {
         if self.is_none() {
             return RetryPlan::Stop;
         }
-        self.count_request(attempt);
+        if deposit {
+            self.count_request(0);
+        }
         let view = Attempt::sent(result);
         if attempt >= self.count {
             return match result {

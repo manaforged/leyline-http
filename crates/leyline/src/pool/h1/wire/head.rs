@@ -54,7 +54,8 @@ pub(super) type Length = Option<(&'static str, Cow<'static, str>)>;
 pub(super) fn frame(method: &Method, headers: &[HeaderPair], body: Body) -> (Framing, Length) {
     let has_cl = contains_header(headers, "content-length");
     let has_te = contains_header(headers, "transfer-encoding");
-    let length = |n: String| (!has_cl && !has_te).then_some(("Content-Length", Cow::Owned(n)));
+    let length =
+        |n: u64| (!has_cl && !has_te).then(|| ("Content-Length", Cow::Owned(n.to_string())));
     match body.0 {
         BodyKind::Empty => {
             let zero = crate::wire::has_body_by_default(method) && !has_cl && !has_te;
@@ -64,13 +65,13 @@ pub(super) fn frame(method: &Method, headers: &[HeaderPair], body: Body) -> (Fra
             )
         }
         BodyKind::Bytes(b) => {
-            let length = length(b.len().to_string());
+            let length = length(b.len() as u64);
             (Framing::Buffered(b), length)
         }
         BodyKind::Stream {
             stream,
             length_hint: Some(n),
-        } => (Framing::Fixed { stream }, length(n.get().to_string())),
+        } => (Framing::Fixed { stream }, length(n.get())),
         BodyKind::Stream {
             stream,
             length_hint: None,

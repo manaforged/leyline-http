@@ -78,6 +78,35 @@ let retry = Retry::new(5)
 # let _ = retry;
 ```
 
+## Hedged requests
+
+`Retry::hedge(delay)` sends one backup request if the first attempt has not
+answered within `delay`, taking whichever finishes without needing a retry and
+cancelling the slower leg. Passing `None` or `Duration::ZERO` turns hedging off.
+
+Hedging follows the same safety rules as retries:
+
+- Only runs when `Retry::new(count)` has `count >= 1`.
+- Only hedges idempotent methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`,
+  `TRACE`) unless `any_method(true)` is set. Combining `any_method(true)` with
+  `hedge(...)` fires a second concurrent `POST` even when the first succeeds,
+  which duplicates side effects unless the endpoint is idempotent.
+- Only hedges empty or buffered request bodies (streaming bodies are never
+  hedged).
+- Debits `Retry::budget` before sending the backup leg, so hedging pauses
+  automatically during an outage.
+
+```rust
+use std::time::Duration;
+
+use leyline::Retry;
+
+let hedged = Retry::new(2)
+    .hedge(Duration::from_millis(50))
+    .budget(0.1);
+# let _ = hedged;
+```
+
 ## Retry-After wins
 
 When a retried response carries `Retry-After`, its value replaces the

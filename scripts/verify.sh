@@ -377,7 +377,7 @@ g_release() {
     mkdir -p "$target_dir"
     local repo_url prev_tag anchor
     repo_url="$(awk -F'"' '/^\[/{section=$0} section=="[workspace.package]" && /^repository *= *"/{print $2; exit}' Cargo.toml)"
-    prev_tag="$(git tag --list 'v*' --sort=-v:refname | awk -v cur="$tag" '$0 != cur {print; exit}')"
+    prev_tag="$(git tag --merged "$tag" --list 'v*' --sort=-v:refname | awk -v cur="$tag" '$0 != cur {print; exit}')"
     anchor="$(awk -v head="## $version " 'index($0, head) == 1 {sub(/^## /, ""); gsub(/[^A-Za-z0-9 -]/, ""); gsub(/ /, "-"); print tolower($0); exit}' CHANGELOG.md)"
     python3 - "$version" "$tag" "$repo_url" "$prev_tag" "$anchor" "$target_dir/release-notes.md" <<'PY'
 import pathlib, re, sys

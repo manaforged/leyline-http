@@ -50,6 +50,62 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  bssl-prebuilt:
+    name: bssl-prebuilt (${{ matrix.target }})
+    if: github.repository == 'manaforged/leyline-http' && startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: build BoringSSL static archives
+        run: cargo build --release -p leyline-bssl-sys --locked
+
+      - name: pack and verify prebuilt archives
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-bssl
+          bssl_dir=$(find target/release/build -path '*/leyline-bssl-sys-*/out/bssl-build' -type d | head -n 1)
+          test -f "$bssl_dir/libcrypto.a"
+          test -f "$bssl_dir/libssl.a"
+          archive="dist-bssl/leyline-bssl-${TARGET}.tar.gz"
+          tar -czf "$archive" -C "$bssl_dir" libcrypto.a libssl.a
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist-bssl && sha256sum "leyline-bssl-${TARGET}.tar.gz" > "leyline-bssl-${TARGET}.tar.gz.sha256")
+          else
+            (cd dist-bssl && shasum -a 256 "leyline-bssl-${TARGET}.tar.gz" > "leyline-bssl-${TARGET}.tar.gz.sha256")
+          fi
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf "$verify_dir" target-bssl-verify' EXIT
+          tar -xzf "$archive" -C "$verify_dir"
+          LEYLINE_BSSL_PATH="$verify_dir" CARGO_TARGET_DIR="target-bssl-verify" \
+            cargo test -p leyline-http --lib --locked -- tls::builder::tests::
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bssl-prebuilt-${{ matrix.target }}
+          path: dist-bssl/leyline-bssl-${{ matrix.target }}.tar.gz*
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
     name: publish
     needs: [package, book]
@@ -99,6 +155,34 @@ jobs:
           --notes-file dist/release-notes.md
           ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
           dist/package/*.crate
+
+  attach-bssl:
+    name: attach prebuilt BoringSSL archives
+    needs: [publish, bssl-prebuilt]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bssl-prebuilt-*
+          merge-multiple: true
+          path: dist/bssl
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/bssl/leyline-bssl-*.tar.gz
+
+      - name: upload prebuilt archives to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release upload "$GITHUB_REF_NAME"
+          dist/bssl/leyline-bssl-*.tar.gz*
+          --clobber
 
   pages:
     name: pages

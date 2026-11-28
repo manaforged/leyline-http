@@ -183,6 +183,14 @@ impl Pool {
         self.park_h1(key, slot, tls)
     }
 
+    pub(crate) fn install_h1(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
+        let parked = self.park_h1(key, slot, tls);
+        if parked {
+            self.note(Counter::Installs);
+        }
+        parked
+    }
+
     pub(crate) fn park_h1(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
         if self.past_lifetime(slot.opened_at, Instant::now()) {
             return false;
@@ -261,22 +269,29 @@ impl Pool {
         evicted
     }
 
+    fn h1_slots(&self, key: &PoolKey) -> H1Slots {
+        let max_per_host = self.config.max_h1_conns_per_host;
+        let host = key.host_key();
+        let mut permits = crate::util::lock(&self.conns.shards.of(&*host).h1_permits);
+        match permits.get(&*host).cloned() {
+            Some(slots) => slots,
+            None => permits
+                .entry(host.clone().into_owned())
+                .or_insert_with(|| H1Slots::new(max_per_host))
+                .clone(),
+        }
+    }
+
+    pub(crate) fn try_acquire_h1_permit(&self, key: &PoolKey) -> Option<OwnedSemaphorePermit> {
+        let slots = self.h1_slots(key);
+        Arc::clone(&slots.permits).try_acquire_owned().ok()
+    }
+
     pub(crate) async fn acquire_h1_permit(
         &self,
         key: &PoolKey,
     ) -> Result<OwnedSemaphorePermit, Error> {
-        let max_per_host = self.config.max_h1_conns_per_host;
-        let host = key.host_key();
-        let slots = {
-            let mut permits = crate::util::lock(&self.conns.shards.of(&*host).h1_permits);
-            match permits.get(&*host).cloned() {
-                Some(slots) => slots,
-                None => permits
-                    .entry(host.clone().into_owned())
-                    .or_insert_with(|| H1Slots::new(max_per_host))
-                    .clone(),
-            }
-        };
+        let slots = self.h1_slots(key);
         if let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned() {
             return Ok(permit);
         }
