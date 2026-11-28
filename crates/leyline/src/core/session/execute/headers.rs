@@ -192,10 +192,14 @@ impl Session {
             }
             orig => Cow::Owned(format!("{orig}/")),
         });
-        let referer = referrer.as_deref().map_or(Cow::Borrowed(""), |r| {
-            referer_for(Some(r), url, &origin)
-        });
-        let fetch_site = FetchSite::CrossSite;
+        let referer = referrer
+            .as_deref()
+            .map_or(Cow::Borrowed(""), |r| referer_for(Some(r), url, &origin));
+        let fetch_site = if plan.reads_site() {
+            FetchSite::of(url, url)
+        } else {
+            FetchSite::CrossSite
+        };
         let key = HeaderKey {
             session: self.inner.header_id.get(),
             preset,
@@ -215,7 +219,7 @@ impl Session {
                     initiated: false,
                     site: SiteContext {
                         fetch_site,
-                        initiator: None,
+                        initiator: Some(url),
                         chain: &[],
                     },
                 },

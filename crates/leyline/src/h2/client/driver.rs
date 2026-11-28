@@ -54,21 +54,23 @@ struct PendingSend {
     remaining: Bytes,
 }
 
+use super::slot::ResponseTx;
+
 pub(crate) struct StreamingSink {
-    pub(super) headers_tx: Option<oneshot::Sender<Result<TransportResponse, H2Error>>>,
+    pub(super) headers_tx: Option<ResponseTx>,
     pub(super) body_tx: mpsc::Sender<io::Result<Bytes>>,
     pub(super) terminal: mpsc::OwnedPermit<io::Result<Bytes>>,
 }
 
 pub(crate) struct AdaptiveSink {
-    pub(super) tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
+    pub(super) tx: ResponseTx,
     pub(super) body_tx: mpsc::Sender<io::Result<Bytes>>,
     pub(super) terminal: mpsc::OwnedPermit<io::Result<Bytes>>,
     pub(super) mode: ResponseMode,
 }
 
 pub(crate) enum ResponseSink {
-    Buffered(oneshot::Sender<Result<TransportResponse, H2Error>>),
+    Buffered(ResponseTx),
     StreamingEx(Box<StreamingSink>),
     Adaptive(Box<AdaptiveSink>),
 }
@@ -79,23 +81,19 @@ impl ResponseSink {
             Self::Buffered(tx) => tx.is_closed(),
             Self::Adaptive(sink) => sink.tx.is_closed(),
             Self::StreamingEx(sink) => {
-                sink.headers_tx
-                    .as_ref()
-                    .is_none_or(oneshot::Sender::is_closed)
+                sink.headers_tx.as_ref().is_none_or(ResponseTx::is_closed)
                     && sink.body_tx.is_closed()
             }
         }
     }
 
-    pub(super) fn streaming(
-        headers_tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
-    ) -> (Self, mpsc::Receiver<io::Result<Bytes>>) {
+    pub(super) fn streaming(headers_tx: ResponseTx) -> (Self, mpsc::Receiver<io::Result<Bytes>>) {
         let (sink, body_rx) = Self::adaptive(headers_tx, ResponseMode::Streamed);
         (sink.settle(http::StatusCode::OK), body_rx)
     }
 
     pub(super) fn adaptive(
-        tx: oneshot::Sender<Result<TransportResponse, H2Error>>,
+        tx: ResponseTx,
         mode: ResponseMode,
     ) -> (Self, mpsc::Receiver<io::Result<Bytes>>) {
         let (body_tx, terminal, body_rx) = crate::wire::body_channel();
@@ -112,10 +110,16 @@ impl ResponseSink {
 
     pub(super) fn fail(self, err: H2Error) {
         match self {
-            Self::Buffered(tx) => drop(tx.send(Err(err))),
-            Self::Adaptive(sink) => drop(sink.tx.send(Err(err))),
+            Self::Buffered(tx) => {
+                tx.send(Err(err));
+            }
+            Self::Adaptive(sink) => {
+                sink.tx.send(Err(err));
+            }
             Self::StreamingEx(sink) => match sink.headers_tx {
-                Some(tx) => drop(tx.send(Err(err))),
+                Some(tx) => {
+                    tx.send(Err(err));
+                }
                 None => drop(
                     sink.terminal
                         .send(Err(io::Error::other(format!("h2 stream failed: {err}")))),
@@ -139,13 +143,24 @@ impl ResponseSink {
     }
 }
 
+#[derive(Default)]
 enum SendBodyInput {
+    #[default]
     None,
     Streaming {
         pending_buf: VecDeque<Bytes>,
         closed: bool,
         error: Option<io::Error>,
     },
+}
+
+#[derive(Default)]
+struct StreamExtras {
+    trailers: http::HeaderMap,
+    pending_send: Option<PendingSend>,
+    send_body_input: SendBodyInput,
+    upload: Option<Upload>,
+    stalled: VecDeque<Bytes>,
 }
 
 #[derive(Default)]
@@ -214,17 +229,13 @@ struct StreamActor {
     response: ResponseState,
     resp_headers: crate::wire::Fields,
     body: BufferedBody,
-    trailers: http::HeaderMap,
     head_request: bool,
     has_body: bool,
     body_limit: BodyLimit,
-    pending_send: Option<PendingSend>,
-    send_body_input: SendBodyInput,
-    upload: Option<Upload>,
-    stalled: std::collections::VecDeque<Bytes>,
     remote_done: bool,
     declared_len: Option<u64>,
     recv_len: u64,
+    extras: Option<Box<StreamExtras>>,
 }
 
 impl StreamActor {
@@ -244,18 +255,38 @@ impl StreamActor {
             response: ResponseState::default(),
             resp_headers: crate::wire::Fields::default(),
             body: BufferedBody::Empty,
-            trailers: http::HeaderMap::new(),
             head_request,
             has_body: !head_request,
             body_limit,
-            pending_send: None,
-            send_body_input: SendBodyInput::None,
-            upload: None,
-            stalled: std::collections::VecDeque::new(),
             remote_done: false,
             declared_len: None,
             recv_len: 0,
+            extras: None,
         }
+    }
+
+    fn extras_mut(&mut self) -> &mut StreamExtras {
+        self.extras.get_or_insert_with(Box::default)
+    }
+
+    fn stalled_len(&self) -> usize {
+        self.extras.as_ref().map_or(0, |e| e.stalled.len())
+    }
+
+    fn has_stalled(&self) -> bool {
+        self.stalled_len() > 0
+    }
+
+    fn has_pending_send(&self) -> bool {
+        self.extras
+            .as_ref()
+            .is_some_and(|e| e.pending_send.is_some())
+    }
+
+    fn is_streaming_upload(&self) -> bool {
+        self.extras
+            .as_ref()
+            .is_some_and(|e| matches!(e.send_body_input, SendBodyInput::Streaming { .. }))
     }
 
     fn length_mismatch(&self) -> bool {
@@ -263,11 +294,15 @@ impl StreamActor {
     }
 
     fn response(&mut self, body: Bytes) -> TransportResponse {
+        let trailers = self
+            .extras
+            .as_mut()
+            .map_or_else(http::HeaderMap::new, |e| std::mem::take(&mut e.trailers));
         TransportResponse::new(
             http::Version::HTTP_2,
             self.status,
             std::mem::take(&mut self.resp_headers),
-            std::mem::take(&mut self.trailers),
+            trailers,
             TransportBody::Buffered(body),
         )
     }
@@ -276,7 +311,7 @@ impl StreamActor {
         if let Some(ResponseSink::StreamingEx(sink)) = self.response_tx.as_mut()
             && let Some(tx) = sink.headers_tx.take()
         {
-            drop(tx.send(Ok(self.response(Bytes::new()))));
+            tx.send(Ok(self.response(Bytes::new())));
         }
     }
 
@@ -284,13 +319,14 @@ impl StreamActor {
         match self.response_tx.take() {
             Some(ResponseSink::Buffered(tx)) => {
                 let body = self.body.take();
-                drop(tx.send(Ok(self.response(body))));
+                tx.send(Ok(self.response(body)));
             }
             Some(ResponseSink::StreamingEx(sink))
-                if !self.stalled.is_empty() && !sink.body_tx.is_closed() =>
+                if self.has_stalled() && !sink.body_tx.is_closed() =>
             {
-                let mut tail = BytesMut::with_capacity(self.stalled.iter().map(Bytes::len).sum());
-                for chunk in self.stalled.drain(..) {
+                let stalled = &mut self.extras_mut().stalled;
+                let mut tail = BytesMut::with_capacity(stalled.iter().map(Bytes::len).sum());
+                for chunk in stalled.drain(..) {
                     tail.extend_from_slice(&chunk);
                 }
                 drop(sink.terminal.send(Ok(tail.freeze())));
@@ -308,9 +344,11 @@ impl StreamActor {
 
 impl StreamActor {
     fn cancel_upload(&mut self) {
-        self.upload = None;
-        self.pending_send = None;
-        self.send_body_input = SendBodyInput::None;
+        if let Some(extras) = self.extras.as_deref_mut() {
+            extras.upload = None;
+            extras.pending_send = None;
+            extras.send_body_input = SendBodyInput::None;
+        }
     }
 }
 

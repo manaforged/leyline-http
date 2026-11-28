@@ -8,7 +8,7 @@ use crate::wire::Body;
 #[tokio::test]
 async fn command_channel_stores_a_box() {
     let (tx, mut rx) = command_channel(1);
-    let (sink_tx, sink_rx) = tokio::sync::oneshot::channel();
+    let (sink_tx, sink_rx) = crate::h2::client::slot::response_slot();
     tx.send(DriverCommand::SendRequest {
         head: Arc::new(Head::new(PseudoHeaders::default(), Vec::new())),
         body: Body::default(),
@@ -20,10 +20,10 @@ async fn command_channel_stores_a_box() {
     let ResponseSink::Buffered(sink_tx) = rx.try_recv().unwrap().into_sink().unwrap() else {
         panic!("channel returned a different command");
     };
-    if sink_tx.send(Err(H2Error::NotSent)).is_err() {
+    if !sink_tx.send(Err(H2Error::NotSent)) {
         panic!("the response receiver closed");
     }
-    assert!(matches!(sink_rx.await, Ok(Err(H2Error::NotSent))));
+    assert!(matches!(sink_rx.await, Err(H2Error::NotSent)));
 }
 
 fn ping() -> DriverCommand {

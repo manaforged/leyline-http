@@ -182,6 +182,7 @@ jobs:
         run: >-
           gh release upload "$GITHUB_REF_NAME"
           dist/bssl/leyline-bssl-*.tar.gz*
+          --repo "$GITHUB_REPOSITORY"
           --clobber
 
   pages:

@@ -139,7 +139,7 @@ impl Conns {
             entries.h1.retain(|_, entry| {
                 let non_empty = entry.idle.retain(|slot, returned_at| {
                     match slots::h1_stale_for(
-                        slot.opened_at,
+                        slot.opened_at(),
                         returned_at,
                         idle_timeout,
                         max_lifetime,

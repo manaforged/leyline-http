@@ -277,7 +277,7 @@ impl Retry {
     }
 
     pub(crate) fn is_none(&self) -> bool {
-        self.count() == 0
+        self.count() == 0 && self.hedge.is_none()
     }
 
     pub(crate) fn allows(&self, method: &http::Method) -> bool {

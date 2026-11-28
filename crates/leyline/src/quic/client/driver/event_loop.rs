@@ -35,6 +35,8 @@ pub(super) struct H3Loop {
     body_slab: bytes::BytesMut,
     #[cfg(target_os = "linux")]
     recv_batch: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    recv_slot: usize,
     pending: VecDeque<H3Command>,
     admit_cap: Option<usize>,
     commands_closed: bool,
@@ -81,7 +83,9 @@ impl H3Loop {
             buf: vec![0u8; crate::quic::connection::UDP_RECV_BUFFER],
             body_slab: bytes::BytesMut::new(),
             #[cfg(target_os = "linux")]
-            recv_batch: vec![0u8; crate::net::MAX_UDP_BATCH * RECV_BATCH_SLOT],
+            recv_batch: vec![0u8; crate::net::MAX_UDP_BATCH * max_udp_payload.max(RECV_BATCH_SLOT)],
+            #[cfg(target_os = "linux")]
+            recv_slot: max_udp_payload.max(RECV_BATCH_SLOT),
             pending: VecDeque::new(),
             admit_cap: None,
             commands_closed: false,
@@ -367,7 +371,7 @@ impl H3Loop {
             let received =
                 match self
                     .socket
-                    .try_recv_batch(&mut self.recv_batch, RECV_BATCH_SLOT, &mut lens)
+                    .try_recv_batch(&mut self.recv_batch, self.recv_slot, &mut lens)
                 {
                     Ok(0) => break,
                     Ok(n) => n,
@@ -379,7 +383,10 @@ impl H3Loop {
                 if self.conn.is_closed() {
                     break;
                 }
-                let start = i * RECV_BATCH_SLOT;
+                if pkt_len > self.recv_slot {
+                    continue;
+                }
+                let start = i * self.recv_slot;
                 Self::ingest_packet(
                     &mut self.conn,
                     self.peer_addr,

@@ -288,7 +288,9 @@ impl RequestBuilder {
     /// Converts this request into an `http::Request` with its absolute URL, the headers set on it and its options in the extensions, or returns the error a setter recorded; `Session::request_from` converts it back.
     pub fn build(mut self) -> crate::error::Result<http::Request<Body>> {
         self.prepare_in_place()?;
-        self.draft.into_inner().into_http(self.session.default_retry())
+        self.draft
+            .into_inner()
+            .into_http(self.session.default_retry())
     }
 
     fn infer_from_content_type(&mut self) {

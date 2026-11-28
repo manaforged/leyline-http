@@ -22,11 +22,7 @@ pub(super) async fn run_h1_stream_pump(mut pump: H1StreamPump) {
         && !excess
         && pump.pool.return_h1(
             &pump.key,
-            H1Slot {
-                io: pump.io,
-                buf: bytes::BytesMut::new(),
-                opened_at: pump.opened_at,
-            },
+            H1Slot::from_parts(pump.io, bytes::BytesMut::new(), pump.opened_at),
             pump.tls,
         )
         && pump.count_install
@@ -267,15 +263,9 @@ impl Exchange<'_> {
         let req = self.req;
         let connect_ms = opened.connect_ms;
         let Opened {
-            conn:
-                H1Slot {
-                    mut io,
-                    buf,
-                    opened_at,
-                },
-            tls,
-            ..
+            conn: slot, tls, ..
         } = opened;
+        let (mut io, buf, opened_at) = slot.into_parts();
         let (head, reusable) = exchange_head_on_stream(
             io.as_mut(),
             req.method,
@@ -352,7 +342,7 @@ impl Delivered {
         Ok(Self { response, pump })
     }
 
-    pub(super) fn respond(self, permit: OwnedSemaphorePermit) -> TransportResponse {
+    pub(super) fn respond(self, permit: crate::pool::types::H1LegPermit) -> TransportResponse {
         let Self { mut response, pump } = self;
         let Some(mut pump) = pump else {
             return response;
@@ -430,7 +420,7 @@ async fn deliver_head(
         } = body;
         if complete && reusable && !excess {
             let buf = std::mem::take(&mut head.initial_body);
-            if pool.return_h1_direct(h1_entry, key, H1Slot { io, buf, opened_at }, tls)
+            if pool.return_h1_direct(h1_entry, key, H1Slot::from_parts(io, buf, opened_at), tls)
                 && count_install
             {
                 pool.note(Counter::Installs);

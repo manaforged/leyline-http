@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "bench-internals"))]
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
@@ -9,14 +10,14 @@ use crate::h2::H2Error;
 use crate::h2::frame::{DEFAULT_MAX_FRAME_SIZE, FRAME_HEADER_LEN, Frame, FrameHeader};
 
 const SLACK: usize = 2 * 1024;
-pub(super) const BULK_AT: usize = 2 * 1024;
+const MIN_SPARE: usize = 512;
 pub(super) const BULK_SLACK: usize = 16 * 1024;
 
 pub struct FrameReader {
     max_frame_size: u32,
     buf: BytesMut,
+    spare: BytesMut,
     header: Option<FrameHeader>,
-    burst: bool,
 }
 
 impl Default for FrameReader {
@@ -30,8 +31,8 @@ impl FrameReader {
         Self {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             buf: BytesMut::with_capacity(SLACK),
+            spare: BytesMut::new(),
             header: None,
-            burst: false,
         }
     }
 
@@ -44,20 +45,6 @@ impl FrameReader {
         self.buf.capacity()
     }
 
-    pub(crate) fn buffered(&self) -> bool {
-        if let Some(header) = &self.header {
-            return self.buf.len() >= header.length as usize;
-        }
-        if self.buf.len() < FRAME_HEADER_LEN {
-            return false;
-        }
-        let mut raw = [0; FRAME_HEADER_LEN];
-        raw.copy_from_slice(&self.buf[..FRAME_HEADER_LEN]);
-        let header = FrameHeader::parse(&raw);
-        header.length > self.max_frame_size
-            || self.buf.len() >= FRAME_HEADER_LEN + header.length as usize
-    }
-
     fn poll_fill<R: AsyncRead + Unpin + ?Sized>(
         &mut self,
         mut io: &mut R,
@@ -65,12 +52,23 @@ impl FrameReader {
         want: usize,
     ) -> Poll<Result<bool, H2Error>> {
         while self.buf.len() < want {
-            let slack = if self.burst || want > BULK_AT {
-                BULK_SLACK
-            } else {
-                SLACK
-            };
-            self.buf.reserve(want - self.buf.len() + slack);
+            let need = (want - self.buf.len()).max(MIN_SPARE);
+            if self.buf.capacity() - self.buf.len() < need {
+                if self.buf.is_empty() && self.spare.try_reclaim(need) {
+                    std::mem::swap(&mut self.buf, &mut self.spare);
+                } else {
+                    let target = (want - self.buf.len())
+                        .saturating_add(BULK_SLACK)
+                        .max(BULK_SLACK);
+                    if self.buf.is_empty() {
+                        let mut next = BytesMut::with_capacity(target);
+                        std::mem::swap(&mut self.buf, &mut next);
+                        self.spare = next;
+                    } else {
+                        self.buf.reserve(target);
+                    }
+                }
+            }
             let n = ready!(tokio_util::io::poll_read_buf(
                 Pin::new(&mut io),
                 cx,
@@ -80,11 +78,41 @@ impl FrameReader {
             if n == 0 {
                 return Poll::Ready(Ok(false));
             }
-            if n >= SLACK {
-                self.burst = true;
-            }
         }
         Poll::Ready(Ok(true))
+    }
+
+    fn parse_buffered_header(&mut self) -> Result<FrameHeader, H2Error> {
+        let mut raw = [0u8; FRAME_HEADER_LEN];
+        raw.copy_from_slice(&self.buf[..FRAME_HEADER_LEN]);
+        let header = FrameHeader::parse(&raw);
+        self.buf.advance(FRAME_HEADER_LEN);
+        if header.length > self.max_frame_size {
+            return Err(H2Error::FrameTooLarge {
+                size: header.length,
+                max: self.max_frame_size,
+            });
+        }
+        Ok(header)
+    }
+
+    pub(crate) fn try_next_buffered(&mut self) -> Option<Result<Frame, H2Error>> {
+        if self.header.is_none() {
+            if self.buf.len() < FRAME_HEADER_LEN {
+                return None;
+            }
+            match self.parse_buffered_header() {
+                Ok(header) => self.header = Some(header),
+                Err(err) => return Some(Err(err)),
+            }
+        }
+        let len = self.header.as_ref().map_or(0, |h| h.length) as usize;
+        if self.buf.len() < len {
+            return None;
+        }
+        let header = self.header.take()?;
+        let payload = self.buf.split_to(len).freeze();
+        Some(Frame::parse(header, payload))
     }
 
     pub fn poll_next<R: AsyncRead + Unpin + ?Sized>(
@@ -92,6 +120,9 @@ impl FrameReader {
         io: &mut R,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Frame>, H2Error>> {
+        if let Some(frame) = self.try_next_buffered() {
+            return Poll::Ready(frame.map(Some));
+        }
         if self.header.is_none() {
             if !ready!(self.poll_fill(io, cx, FRAME_HEADER_LEN))? {
                 if self.buf.is_empty() {
@@ -102,17 +133,7 @@ impl FrameReader {
                     "peer closed mid-frame-header",
                 ))));
             }
-            let mut raw = [0u8; FRAME_HEADER_LEN];
-            raw.copy_from_slice(&self.buf[..FRAME_HEADER_LEN]);
-            let header = FrameHeader::parse(&raw);
-            self.buf.advance(FRAME_HEADER_LEN);
-            if header.length > self.max_frame_size {
-                return Poll::Ready(Err(H2Error::FrameTooLarge {
-                    size: header.length,
-                    max: self.max_frame_size,
-                }));
-            }
-            self.header = Some(header);
+            self.header = Some(self.parse_buffered_header()?);
         }
 
         let len = self.header.as_ref().map_or(0, |h| h.length) as usize;
@@ -128,6 +149,7 @@ impl FrameReader {
         Poll::Ready(Frame::parse(header, payload).map(Some))
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn next<R: AsyncRead + Unpin + ?Sized>(
         &mut self,
         io: &mut R,

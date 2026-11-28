@@ -10,7 +10,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::Method;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 
 use super::Prepared;
 use crate::deadline::within;
@@ -120,7 +120,9 @@ fn checkout_live_h1(
     skip_fresh_probe: bool,
 ) -> Option<(H1Slot, TlsInfo, Arc<crate::pool::types::H1Entry>)> {
     while let Some((mut slot, tls, idle, entry)) = pool.checkout_h1_aged(key, now) {
-        if (skip_fresh_probe && idle < FRESH_PROBE_SKIP) || conn_is_live(slot.io.as_mut(), strict) {
+        if (skip_fresh_probe && idle < FRESH_PROBE_SKIP)
+            || conn_is_live(slot.inner.io.as_mut(), strict)
+        {
             return Some((slot, tls, entry));
         }
         pool.note(Counter::StaleProbed);
@@ -294,12 +296,15 @@ pub(super) async fn send_h1<W: Copy + Send>(
     let now = Instant::now();
     pool.evict_idle(now);
     let (permit, started, first, h1_entry) = if opened.is_none()
-        && let Some((permit, mut slot, tls, idle, entry)) = pool.checkout_h1_with_permit(&key, now)
+        && let Some((permit, mut slot, tls, idle)) = pool.checkout_h1_with_permit(&key, now)
     {
-        if (resendable && idle < FRESH_PROBE_SKIP) || conn_is_live(slot.io.as_mut(), !resendable) {
+        if (resendable && idle < FRESH_PROBE_SKIP)
+            || conn_is_live(slot.inner.io.as_mut(), !resendable)
+        {
             pool.note_checkout(crate::pool::types::Proto::H1, true);
+            let entry = Arc::clone(permit.entry());
             (
-                permit,
+                crate::pool::types::H1LegPermit::Fast(permit),
                 now,
                 Some(Opened {
                     started: now,
@@ -310,7 +315,12 @@ pub(super) async fn send_h1<W: Copy + Send>(
         } else {
             pool.note(Counter::StaleProbed);
             let (started, first, h1_entry) = first_leg(pool, &key, None, !resendable, now);
-            (permit, started, first, h1_entry)
+            (
+                crate::pool::types::H1LegPermit::Fast(permit),
+                started,
+                first,
+                h1_entry,
+            )
         }
     } else {
         let permit = match pool.try_acquire_h1_permit_fast(&key) {
@@ -320,7 +330,12 @@ pub(super) async fn send_h1<W: Copy + Send>(
         let now = Instant::now();
         pool.evict_idle(now);
         let (started, first, h1_entry) = first_leg(pool, &key, opened, !resendable, now);
-        (permit, started, first, h1_entry)
+        (
+            crate::pool::types::H1LegPermit::Owned(permit),
+            started,
+            first,
+            h1_entry,
+        )
     };
     let exchange = &Exchange {
         pool,
@@ -463,7 +478,7 @@ pub(crate) struct H1Head {
 struct H1StreamPump {
     opened_at: Instant,
     io: Box<dyn H1Io>,
-    permit: Option<OwnedSemaphorePermit>,
+    permit: Option<crate::pool::types::H1LegPermit>,
     pool: Arc<Pool>,
     key: PoolKey,
     tls: TlsInfo,
@@ -495,9 +510,9 @@ use read::*;
 use streaming::*;
 use wire::*;
 
-pub(crate) use wire::{compute_reusable, encode_bare_h1_request};
 #[cfg(feature = "websocket")]
 pub(crate) use wire::upgrade_on_stream;
+pub(crate) use wire::{compute_reusable, encode_bare_h1_request};
 
 #[cfg(test)]
 mod tests;

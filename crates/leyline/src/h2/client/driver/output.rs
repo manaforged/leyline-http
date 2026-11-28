@@ -18,6 +18,7 @@ pub(super) struct OutputState {
     stall_ticks: u32,
     stalled: bool,
     deferred: u32,
+    woken_streams: u32,
 }
 
 impl OutputState {
@@ -29,7 +30,25 @@ impl OutputState {
         written?;
         self.progressed = true;
         self.deferred = 0;
+        self.woken_streams = 0;
         Ok(())
+    }
+
+    pub(super) fn note_completed(&mut self) {
+        self.woken_streams = self.woken_streams.saturating_add(1);
+    }
+
+    pub(super) fn should_coalesce(&mut self, has_output: bool) -> bool {
+        if has_output && self.woken_streams > 1 {
+            self.woken_streams = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn clear_coalesce(&mut self) {
+        self.woken_streams = 0;
     }
 
     pub(super) fn defer(&mut self) {

@@ -131,4 +131,6 @@ pub(crate) struct SessionInner {
     inputs: SessionBuilder,
     header_id: crate::core::request_headers::HeaderId,
     bare_headers: crate::core::request_headers::BareHeaderCache,
+    fast_h2_head: execute::FastH2HeadCache,
+    fast_h1_head: execute::FastH1HeadCache,
 }

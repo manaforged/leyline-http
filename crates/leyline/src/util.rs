@@ -2,6 +2,33 @@
 
 pub(crate) mod slab;
 pub(crate) use slab::{SlabBox, SlabItem, SlabPool};
+
+pub(crate) fn thread_ticket() -> usize {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static TICKET: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+    TICKET.with(|cell| {
+        let id = cell.get();
+        if id != usize::MAX {
+            return id;
+        }
+        let assigned = NEXT.fetch_add(1, Ordering::Relaxed);
+        cell.set(assigned);
+        assigned
+    })
+}
+
+pub(crate) fn set_waker(slot: &mut Option<std::task::Waker>, waker: &std::task::Waker) {
+    match slot {
+        Some(existing) if existing.will_wake(waker) => {}
+        Some(existing) => existing.clone_from(waker),
+        None => *slot = Some(waker.clone()),
+    }
+}
 /// Returns the URL with its credentials and query masked as `***` and its fragment removed.
 pub fn redact(raw: &str) -> String {
     let Ok(parsed) = url::Url::parse(raw) else {

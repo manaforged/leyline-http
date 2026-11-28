@@ -35,7 +35,7 @@ impl Hasher for StreamIdHasher {
     }
 
     fn finish(&self) -> u64 {
-        self.0 >> 33
+        self.0.rotate_right(33)
     }
 }
 
@@ -75,7 +75,7 @@ impl StreamMap {
 
     pub(super) fn park(&mut self, stream_id: u32, pending: PendingSend) {
         if let Some(actor) = self.inner.get_mut(&stream_id) {
-            actor.pending_send = Some(pending);
+            actor.extras_mut().pending_send = Some(pending);
             if !self.parked.contains(&stream_id) {
                 self.parked.push_back(stream_id);
             }
@@ -108,24 +108,26 @@ impl StreamMap {
                 continue;
             };
             let mut closed = false;
-            while let Some(chunk) = actor.stalled.pop_front() {
-                self.stalled -= 1;
-                match sink.body_tx.try_send(Ok(chunk)) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(Ok(chunk))) => {
-                        actor.stalled.push_front(chunk);
-                        self.stalled += 1;
-                        break;
-                    }
-                    Err(_) => {
-                        self.stalled -= actor.stalled.len();
-                        actor.stalled.clear();
-                        closed = true;
-                        break;
+            if let Some(extras) = actor.extras.as_deref_mut() {
+                while let Some(chunk) = extras.stalled.pop_front() {
+                    self.stalled -= 1;
+                    match sink.body_tx.try_send(Ok(chunk)) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(Ok(chunk))) => {
+                            extras.stalled.push_front(chunk);
+                            self.stalled += 1;
+                            break;
+                        }
+                        Err(_) => {
+                            self.stalled -= extras.stalled.len();
+                            extras.stalled.clear();
+                            closed = true;
+                            break;
+                        }
                     }
                 }
             }
-            if !actor.stalled.is_empty() {
+            if actor.has_stalled() {
                 self.stalled_ids.push_back(sid);
             } else if !closed {
                 drained.push((sid, actor.remote_done));
@@ -150,8 +152,9 @@ impl StreamMap {
     pub(super) fn remove(&mut self, stream_id: u32) -> Option<StreamActor> {
         let actor = self.inner.remove(&stream_id);
         if let Some(actor) = &actor {
-            self.stalled = self.stalled.saturating_sub(actor.stalled.len());
-            if !actor.stalled.is_empty() {
+            let stalled = actor.stalled_len();
+            if stalled > 0 {
+                self.stalled = self.stalled.saturating_sub(stalled);
                 self.stalled_ids.retain(|&id| id != stream_id);
             }
         }

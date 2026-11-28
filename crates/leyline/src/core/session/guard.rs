@@ -2,7 +2,7 @@ use super::Session;
 use crate::core::BodyRules;
 use crate::core::request::DraftBox;
 use crate::core::response::Response;
-use crate::core::shutdown::{Shutdown, Wake};
+use crate::core::shutdown::Shutdown;
 use crate::deadline::{Deadline, Timeout, Timer};
 use crate::error::{Error, Kind, Result};
 use crate::trace;
@@ -26,12 +26,16 @@ impl Session {
         attempt: DraftBox,
     ) -> impl std::future::Future<Output = Result<Response>> + '_ {
         let timer = attempt.deadline().timer();
-        let span = tracing::debug_span!(
-            "session.execute",
-            http.method = attempt.method().as_str(),
-            http.url = redact(attempt.url().map_or("", url::Url::as_str)),
-            pool.hit = tracing::field::Empty,
-        );
+        let span = if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::debug_span!(
+                "session.execute",
+                http.method = attempt.method().as_str(),
+                http.url = redact(attempt.url().map_or("", url::Url::as_str)),
+                pool.hit = tracing::field::Empty,
+            )
+        } else {
+            tracing::Span::none()
+        };
         let effective_protocol = attempt
             .carry
             .protocol
@@ -253,25 +257,23 @@ impl std::future::Future for Guarded<'_> {
         } {
             out
         } else {
-            loop {
-                match this.timer.as_mut() {
-                    Some(Timer::Exact(sleep)) => {
-                        if sleep.as_mut().poll(cx).is_ready() {
-                            break Err(Error::new(Kind::Timeout));
-                        }
-                    }
-                    Some(Timer::Coarse(at)) => {
-                        if tokio::time::Instant::now() >= *at {
-                            break Err(Error::new(Kind::Timeout));
-                        }
-                        this.shutdown.note_coarse();
-                    }
-                    None => {}
-                }
+            let timed_out = match this.timer.as_mut() {
+                Some(Timer::Exact(sleep)) => sleep.as_mut().poll(cx).is_ready(),
+                Some(Timer::Coarse(at)) => tokio::time::Instant::now() >= *at,
+                None => false,
+            };
+            if timed_out {
+                Err(Error::new(Kind::Timeout))
+            } else {
                 match this.stop.as_mut().poll_wake(cx) {
-                    std::task::Poll::Ready(Wake::Stopped) => break Err(Error::shut_down()),
-                    std::task::Poll::Ready(Wake::Tick) => continue,
-                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                    std::task::Poll::Ready(()) => Err(Error::shut_down()),
+                    std::task::Poll::Pending => {
+                        if matches!(this.timer.as_ref(), Some(Timer::Coarse(_))) {
+                            this.shutdown
+                                .note_coarse(this.stop.shard(), this.stop.deadline_ms());
+                        }
+                        return std::task::Poll::Pending;
+                    }
                 }
             }
         };

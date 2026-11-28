@@ -59,6 +59,7 @@ async fn send_auto(
         if let Some(opened) =
             super::connect::try_checkout_warm_h2(pool, &mut key, std::time::Instant::now())
         {
+            pool.note_checkout(super::types::Proto::H2, true);
             return send_h2_or_fall_back(pool, connector, h2_config, req, opened).await;
         }
     }

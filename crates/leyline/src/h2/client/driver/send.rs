@@ -20,8 +20,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub(super) fn on_body_chunk(&mut self, chunk: BodyChunkIn) -> Result<(), H2Error> {
         match chunk {
             BodyChunkIn::Chunk { stream_id, data } => {
-                let should_try_write = if let Some(actor) = self.streams.get_mut(stream_id) {
-                    if let SendBodyInput::Streaming { pending_buf, .. } = &mut actor.send_body_input
+                let should_try_write = if let Some(actor) = self.streams.get_mut(stream_id)
+                    && let Some(extras) = actor.extras.as_deref_mut()
+                {
+                    if let SendBodyInput::Streaming { pending_buf, .. } =
+                        &mut extras.send_body_input
                     {
                         pending_buf.push_back(data);
                         true
@@ -36,10 +39,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 }
             }
             BodyChunkIn::Eof { stream_id, error } => {
-                let should_try_write = if let Some(actor) = self.streams.get_mut(stream_id) {
+                let should_try_write = if let Some(actor) = self.streams.get_mut(stream_id)
+                    && let Some(extras) = actor.extras.as_deref_mut()
+                {
                     if let SendBodyInput::Streaming {
                         closed, error: e, ..
-                    } = &mut actor.send_body_input
+                    } = &mut extras.send_body_input
                     {
                         *closed = true;
                         if let Some(err) = error {
@@ -65,7 +70,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let Some(actor) = self.streams.get_mut(stream_id) else {
                 return Ok(());
             };
-            if actor.pending_send.is_some()
+            if actor.has_pending_send()
                 || !matches!(
                     actor.state,
                     StreamState::Open | StreamState::HalfClosedRemote
@@ -73,18 +78,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             {
                 return Ok(());
             }
-            let (next_chunk, closed, body_error, has_error) = match &mut actor.send_body_input {
-                SendBodyInput::Streaming {
-                    pending_buf,
-                    closed,
-                    error,
-                } => {
-                    let chunk = pending_buf.pop_front();
-                    let err = if chunk.is_none() { error.take() } else { None };
-                    (chunk, *closed, err, error.is_some())
-                }
-                SendBodyInput::None => (None, false, None, false),
-            };
+            let (next_chunk, closed, body_error, has_error) =
+                match actor.extras.as_deref_mut().map(|e| &mut e.send_body_input) {
+                    Some(SendBodyInput::Streaming {
+                        pending_buf,
+                        closed,
+                        error,
+                    }) => {
+                        let chunk = pending_buf.pop_front();
+                        let err = if chunk.is_none() { error.take() } else { None };
+                        (chunk, *closed, err, error.is_some())
+                    }
+                    _ => (None, false, None, false),
+                };
 
             if let Some(cause) = body_error {
                 self.reset_stream(
@@ -174,19 +180,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     }
 
     fn upload_drained(&self, stream_id: u32) -> bool {
-        self.streams
-            .get(stream_id)
-            .is_none_or(|a| match &a.send_body_input {
-                SendBodyInput::Streaming { pending_buf, .. } => pending_buf.is_empty(),
-                SendBodyInput::None => true,
-            })
+        self.streams.get(stream_id).is_none_or(|a| {
+            a.extras
+                .as_deref()
+                .is_none_or(|e| match &e.send_body_input {
+                    SendBodyInput::Streaming { pending_buf, .. } => pending_buf.is_empty(),
+                    SendBodyInput::None => true,
+                })
+        })
     }
 
     fn note_upload_sent(&mut self, stream_id: u32, sent: usize) {
         self.conn_send_window -= sent as i64;
         if let Some(actor) = self.streams.get_mut(stream_id) {
             actor.send_window -= sent as i64;
-            if let Some(upload) = &actor.upload {
+            if let Some(upload) = actor.extras.as_deref().and_then(|e| e.upload.as_ref()) {
                 upload.sent(sent);
             }
         }
@@ -202,7 +210,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let pending = match self
                 .streams
                 .get_mut(sid)
-                .and_then(|a| a.pending_send.take())
+                .and_then(|a| a.extras.as_deref_mut())
+                .and_then(|e| e.pending_send.take())
             {
                 Some(p) => p,
                 None => continue,
@@ -211,11 +220,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let is_streaming = self
                 .streams
                 .get(sid)
-                .map(|a| matches!(a.send_body_input, SendBodyInput::Streaming { .. }))
-                .unwrap_or(false);
+                .is_some_and(StreamActor::is_streaming_upload);
             if is_streaming {
                 if let Some(actor) = self.streams.get_mut(sid)
-                    && let SendBodyInput::Streaming { pending_buf, .. } = &mut actor.send_body_input
+                    && let Some(extras) = actor.extras.as_deref_mut()
+                    && let SendBodyInput::Streaming { pending_buf, .. } =
+                        &mut extras.send_body_input
                     && !pending.remaining.is_empty()
                 {
                     pending_buf.push_front(pending.remaining);

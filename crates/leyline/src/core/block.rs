@@ -198,6 +198,9 @@ impl BlockRule {
         let Some(header) = &self.header else {
             return true;
         };
+        if header.as_str() == "cf-mitigated" && !headers.seen().cf_mitigated {
+            return false;
+        }
         let Some(expected) = &self.value else {
             return headers.any_value(header, |_| true);
         };

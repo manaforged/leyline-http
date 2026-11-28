@@ -192,19 +192,40 @@ impl PoolKey {
     }
 }
 
-pub struct H1Slot {
+pub(crate) struct H1SlotInner {
     pub(crate) io: Box<dyn H1Io>,
     pub(crate) buf: bytes::BytesMut,
     pub(crate) opened_at: Instant,
 }
 
+pub struct H1Slot {
+    pub(crate) inner: Box<H1SlotInner>,
+}
+
+const _: () = assert!(
+    size_of::<H1Slot>() == size_of::<usize>(),
+    "H1Slot stays one pointer so FastH1 and AttemptInner remain compact"
+);
+
 impl H1Slot {
     pub(crate) fn new(io: Box<dyn H1Io>) -> Self {
+        Self::from_parts(io, bytes::BytesMut::new(), Instant::now())
+    }
+
+    pub(crate) fn from_parts(io: Box<dyn H1Io>, buf: bytes::BytesMut, opened_at: Instant) -> Self {
         Self {
-            io,
-            buf: bytes::BytesMut::new(),
-            opened_at: Instant::now(),
+            inner: Box::new(H1SlotInner { io, buf, opened_at }),
         }
+    }
+
+    pub(crate) fn into_parts(self) -> (Box<dyn H1Io>, bytes::BytesMut, Instant) {
+        let inner = *self.inner;
+        (inner.io, inner.buf, inner.opened_at)
+    }
+
+    #[inline]
+    pub(crate) fn opened_at(&self) -> Instant {
+        self.inner.opened_at
     }
 }
 
@@ -322,7 +343,10 @@ const H1_IDLE_BUCKETS: usize = 8;
 
 #[repr(align(128))]
 #[derive(Default)]
-struct H1IdleBucket(std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>);
+struct H1IdleBucket {
+    len: std::sync::atomic::AtomicUsize,
+    queue: std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>,
+}
 
 #[derive(Default)]
 pub(crate) struct H1Idle {
@@ -330,19 +354,27 @@ pub(crate) struct H1Idle {
 }
 
 fn h1_idle_home() -> usize {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    thread_local! {
-        static HOME: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
-    }
-    HOME.with(|cell| {
-        let id = cell.get();
-        if id != usize::MAX {
-            return id;
+    crate::util::thread_ticket() & (H1_IDLE_BUCKETS - 1)
+}
+
+impl H1IdleBucket {
+    fn pop_matching<F>(
+        &self,
+        queue: &mut VecDeque<(H1Slot, TlsInfo, Instant)>,
+        accept: &mut F,
+    ) -> Option<(H1Slot, TlsInfo, Instant)>
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        while let Some((slot, tls, returned_at)) = queue.pop_back() {
+            if accept(&slot, returned_at) {
+                self.len.store(queue.len(), Ordering::Release);
+                return Some((slot, tls, returned_at));
+            }
         }
-        let assigned = NEXT.fetch_add(1, Ordering::Relaxed) & (H1_IDLE_BUCKETS - 1);
-        cell.set(assigned);
-        assigned
-    })
+        self.len.store(0, Ordering::Release);
+        None
+    }
 }
 
 impl H1Idle {
@@ -350,12 +382,17 @@ impl H1Idle {
         let home = h1_idle_home();
         for offset in 0..H1_IDLE_BUCKETS {
             let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
-            if let Ok(mut queue) = self.buckets[idx].0.try_lock() {
+            let bucket = &self.buckets[idx];
+            if let Ok(mut queue) = bucket.queue.try_lock() {
                 queue.push_back(item);
+                bucket.len.store(queue.len(), Ordering::Release);
                 return;
             }
         }
-        crate::util::lock(&self.buckets[home].0).push_back(item);
+        let bucket = &self.buckets[home];
+        let mut queue = crate::util::lock(&bucket.queue);
+        queue.push_back(item);
+        bucket.len.store(queue.len(), Ordering::Release);
     }
 
     pub(crate) fn pop_with<F>(&self, mut accept: F) -> Option<(H1Slot, TlsInfo, Instant)>
@@ -366,21 +403,21 @@ impl H1Idle {
         let mut contended = false;
         for offset in 0..H1_IDLE_BUCKETS {
             let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
-            match self.buckets[idx].0.try_lock() {
+            let bucket = &self.buckets[idx];
+            if bucket.len.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            match bucket.queue.try_lock() {
                 Ok(mut queue) => {
-                    while let Some((slot, tls, returned_at)) = queue.pop_back() {
-                        if accept(&slot, returned_at) {
-                            return Some((slot, tls, returned_at));
-                        }
+                    if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                        return Some(hit);
                     }
                 }
                 Err(std::sync::TryLockError::WouldBlock) => contended = true,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                     let mut queue = poisoned.into_inner();
-                    while let Some((slot, tls, returned_at)) = queue.pop_back() {
-                        if accept(&slot, returned_at) {
-                            return Some((slot, tls, returned_at));
-                        }
+                    if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                        return Some(hit);
                     }
                 }
             }
@@ -390,11 +427,13 @@ impl H1Idle {
         }
         for offset in 0..H1_IDLE_BUCKETS {
             let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
-            let mut queue = crate::util::lock(&self.buckets[idx].0);
-            while let Some((slot, tls, returned_at)) = queue.pop_back() {
-                if accept(&slot, returned_at) {
-                    return Some((slot, tls, returned_at));
-                }
+            let bucket = &self.buckets[idx];
+            if bucket.len.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            let mut queue = crate::util::lock(&bucket.queue);
+            if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                return Some(hit);
             }
         }
         None
@@ -406,9 +445,11 @@ impl H1Idle {
     {
         let mut non_empty = false;
         for bucket in &self.buckets {
-            let mut queue = crate::util::lock(&bucket.0);
+            let mut queue = crate::util::lock(&bucket.queue);
             queue.retain(|(slot, _, returned_at)| keep(slot, *returned_at));
-            non_empty |= !queue.is_empty();
+            let len = queue.len();
+            bucket.len.store(len, Ordering::Release);
+            non_empty |= len > 0;
         }
         non_empty
     }
@@ -416,7 +457,7 @@ impl H1Idle {
     pub(crate) fn len(&self) -> usize {
         self.buckets
             .iter()
-            .map(|bucket| crate::util::lock(&bucket.0).len())
+            .map(|bucket| bucket.len.load(Ordering::Relaxed))
             .sum()
     }
 }
@@ -469,15 +510,41 @@ impl MuxEntry {
 pub(crate) struct H1Entry {
     pub(crate) idle: H1Idle,
     pub(crate) last_use: Stamp,
-    pub(crate) permits: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) permits: std::sync::Arc<crate::pool::permits::H1Permits>,
     detached: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct H1Permit {
+    entry: std::sync::Arc<H1Entry>,
+}
+
+impl H1Permit {
+    pub(crate) fn try_acquire(entry: std::sync::Arc<H1Entry>) -> Option<Self> {
+        entry.permits.try_acquire().then_some(Self { entry })
+    }
+
+    pub(crate) fn entry(&self) -> &std::sync::Arc<H1Entry> {
+        &self.entry
+    }
+}
+
+impl Drop for H1Permit {
+    fn drop(&mut self) {
+        self.entry.permits.release();
+    }
+}
+
+#[expect(dead_code, reason = "RAII guard held until the H1 leg finishes")]
+pub(crate) enum H1LegPermit {
+    Fast(H1Permit),
+    Owned(crate::pool::permits::H1OwnedPermit),
 }
 
 impl H1Entry {
     pub(crate) fn new(
         idle: H1Idle,
         last_use: Stamp,
-        permits: std::sync::Arc<tokio::sync::Semaphore>,
+        permits: std::sync::Arc<crate::pool::permits::H1Permits>,
     ) -> Self {
         Self {
             idle,
@@ -619,11 +686,7 @@ impl Default for PoolCounters {
 }
 
 fn counter_shard_index() -> usize {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    thread_local! {
-        static SLOT: usize = NEXT.fetch_add(1, Ordering::Relaxed) & (COUNTER_SHARDS - 1);
-    }
-    SLOT.with(|&slot| slot)
+    crate::util::thread_ticket() & (COUNTER_SHARDS - 1)
 }
 
 impl PoolCounters {

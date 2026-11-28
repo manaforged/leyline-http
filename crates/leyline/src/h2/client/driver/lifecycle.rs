@@ -60,6 +60,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 return Ok(());
             }
             self.run_ready_work()?;
+            if self.output.should_coalesce(self.writer.has_output()) {
+                tokio::task::yield_now().await;
+                continue;
+            }
             let Some(tick_fired) = self.wait_event(&mut sweep_tick, &mut flush_tick).await? else {
                 return Ok(());
             };
@@ -79,6 +83,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         self.take_queued_commands();
         self.try_drain_pending();
         if tick_fired {
+            self.output.clear_coalesce();
             self.check_ping_deadlines()?;
             self.sweep_cancelled_streams()?;
             self.check_write_stall()?;
@@ -95,25 +100,32 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 
     async fn read_buffered_frames(&mut self) -> Result<ControlFlow<()>, H2Error> {
         for _ in 0..128 {
-            if !self.reader.buffered() || self.writer.saturated() {
+            if self.writer.saturated() {
                 break;
             }
-            let frame = self.reader.next(&mut self.io).await;
-            if self.on_read(frame).await?.is_break() {
-                return Ok(ControlFlow::Break(()));
+            let Some(frame) = self.reader.try_next_buffered() else {
+                break;
+            };
+            match self.on_read_sync(frame.map(Some))? {
+                ControlFlow::Break(()) => return Ok(ControlFlow::Break(())),
+                ControlFlow::Continue(None) => {}
+                ControlFlow::Continue(Some(slow)) => {
+                    Box::pin(self.on_inbound_frame_slow(slow)).await?;
+                    self.drain_pending();
+                }
             }
         }
         Ok(ControlFlow::Continue(()))
     }
 
-    pub(super) async fn on_read(
+    pub(super) fn on_read_sync(
         &mut self,
         frame: Result<Option<Frame>, H2Error>,
-    ) -> Result<ControlFlow<()>, H2Error> {
+    ) -> Result<ControlFlow<(), Option<Frame>>, H2Error> {
         let frame = match frame {
             Err(err @ H2Error::Stream { stream_id, code }) => {
                 self.reset_stream(stream_id, err, code)?;
-                return Ok(ControlFlow::Continue(()));
+                return Ok(ControlFlow::Continue(None));
             }
             other => other?,
         };
@@ -126,9 +138,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 reason: "peer closed connection".into(),
             });
         };
-        self.on_inbound_frame(frame).await?;
-        self.drain_pending();
-        Ok(ControlFlow::Continue(()))
+        let slow = self.on_inbound_frame_sync(frame)?;
+        if slow.is_none() {
+            self.drain_pending();
+        }
+        Ok(ControlFlow::Continue(slow))
     }
 
     fn take_queued_body_chunks(&mut self) -> Result<(), H2Error> {
@@ -295,7 +309,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.streams.unpark(stream_id);
         }
         if let Some(actor) = self.streams.get_mut(stream_id)
-            && !actor.stalled.is_empty()
+            && actor.has_stalled()
         {
             actor.remote_done = true;
             return Ok(());
@@ -317,6 +331,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub(super) fn complete_stream(&mut self, stream_id: u32) {
         if let Some(mut actor) = self.streams.remove(stream_id) {
             actor.deliver_ok();
+            self.output.note_completed();
         }
     }
 

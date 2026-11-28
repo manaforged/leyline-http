@@ -5,7 +5,6 @@ use std::task::{Context, Poll};
 use std::time::Instant;
 
 use http::Method;
-use tokio::sync::oneshot;
 use url::Url;
 
 use super::journey::Journey;
@@ -16,8 +15,7 @@ use crate::core::response::Response;
 use crate::core::session::Session;
 use crate::error::{BodyLimit, Result};
 use crate::h2::H2Error;
-use crate::h2::client::{H2Client, Head};
-use crate::h2::error::ErrorCode;
+use crate::h2::client::{H2Client, Head, ResponseRx};
 use crate::pool::types::LegKind;
 use crate::pool::{Attempt, answered, h2_failure, method_header, try_checkout_warm_h2};
 use crate::profile::Carrier;
@@ -34,7 +32,7 @@ pub(in crate::core::session) enum FastPoll<'a> {
 pub(in crate::core::session) struct FastH2<'a> {
     session: &'a Session,
     attempt: Option<DraftBox>,
-    rx: oneshot::Receiver<std::result::Result<TransportResponse, H2Error>>,
+    rx: ResponseRx,
     conn: H2Client,
     tls: Option<TlsInfo>,
     started: Instant,
@@ -61,25 +59,13 @@ impl<'a> FastH2<'a> {
             .take()
             .expect("invariant: FastH2 polled after completion");
         match res {
-            Ok(Ok(resp)) => self.finish_ok(attempt, tls, resp),
-            Ok(Err(err)) => self.finish_err(attempt, err),
-            Err(_) => self.finish_err(
-                attempt,
-                H2Error::Connection {
-                    code: ErrorCode::NoError,
-                    reason: "driver dropped response sender".into(),
-                },
-            ),
+            Ok(resp) => self.finish_ok(attempt, tls, resp),
+            Err(err) => self.finish_err(attempt, err),
         }
     }
 
     #[inline]
-    fn finish_ok(
-        &self,
-        attempt: DraftBox,
-        tls: TlsInfo,
-        resp: TransportResponse,
-    ) -> FastPoll<'a> {
+    fn finish_ok(&self, attempt: DraftBox, tls: TlsInfo, resp: TransportResponse) -> FastPoll<'a> {
         if tracing::enabled!(tracing::Level::DEBUG) {
             tracing::Span::current().record("pool.hit", true);
         }
@@ -132,64 +118,90 @@ impl<'a> FastH2<'a> {
 }
 
 struct CachedHead {
+    header_id: u64,
     url: Arc<Url>,
-    block: Arc<crate::wire::HeaderBlock>,
     is_head: bool,
+    preset: Option<crate::profile::RequestKind>,
     max_body_size: usize,
     head: Arc<Head>,
 }
 
-fn cached_head(
-    method: &Method,
+#[derive(Default)]
+pub(in crate::core::session) struct FastH2HeadCache(std::sync::OnceLock<CachedHead>);
+
+impl Clone for FastH2HeadCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl CachedHead {
+    fn matches(
+        &self,
+        header_id: u64,
+        is_head: bool,
+        preset: Option<crate::profile::RequestKind>,
+        url: &Arc<Url>,
+        max_body_size: usize,
+    ) -> bool {
+        self.header_id == header_id
+            && self.is_head == is_head
+            && self.preset == preset
+            && self.max_body_size == max_body_size
+            && (Arc::ptr_eq(&self.url, url) || self.url.as_str() == url.as_str())
+    }
+}
+
+fn cached_head_lookup(
+    primary: &FastH2HeadCache,
+    header_id: u64,
+    is_head: bool,
+    preset: Option<crate::profile::RequestKind>,
     url: &Arc<Url>,
-    headers: crate::wire::RequestHeaders,
     max_body_size: usize,
-) -> Arc<Head> {
-    let is_head = *method == Method::HEAD;
-    if let Some(block) = headers.shared_block() {
-        thread_local! {
-            static LAST_HEAD: std::cell::RefCell<[Option<CachedHead>; 8]> =
-                const { std::cell::RefCell::new([const { None }; 8]) };
-        }
-        if let Some(hit) = LAST_HEAD.with_borrow(|slots| {
-            for c in slots.iter().flatten() {
-                if c.is_head == is_head
-                    && c.max_body_size == max_body_size
-                    && Arc::ptr_eq(&c.url, url)
-                    && Arc::ptr_eq(&c.block, block)
-                {
-                    return Some(Arc::clone(&c.head));
-                }
+) -> Option<Arc<Head>> {
+    let c = primary.0.get()?;
+    if c.matches(header_id, is_head, preset, url, max_body_size) {
+        return Some(Arc::clone(&c.head));
+    }
+    LAST_HEAD.with_borrow(|slots| {
+        for c in slots.iter().flatten() {
+            if c.matches(header_id, is_head, preset, url, max_body_size) {
+                return Some(Arc::clone(&c.head));
             }
-            None
-        }) {
-            return hit;
         }
-        let block = Arc::clone(block);
-        let head = Arc::new(Head::from_url(
-            method_header(method),
-            Arc::clone(url),
-            headers,
-            BodyLimit::session(max_body_size),
-        ));
+        None
+    })
+}
+
+fn cached_head_store(
+    primary: &FastH2HeadCache,
+    header_id: u64,
+    is_head: bool,
+    preset: Option<crate::profile::RequestKind>,
+    url: &Arc<Url>,
+    max_body_size: usize,
+    head: &Arc<Head>,
+) {
+    let entry = CachedHead {
+        header_id,
+        url: Arc::clone(url),
+        is_head,
+        preset,
+        max_body_size,
+        head: Arc::clone(head),
+    };
+    if let Err(entry) = primary.0.set(entry) {
         LAST_HEAD.with_borrow_mut(|slots| {
             slots.rotate_right(1);
-            slots[0] = Some(CachedHead {
-                url: Arc::clone(url),
-                block,
-                is_head,
-                max_body_size,
-                head: Arc::clone(&head),
-            });
+            slots[0] = Some(entry);
         });
-        return head;
     }
-    Arc::new(Head::from_url(
-        method_header(method),
-        Arc::clone(url),
-        headers,
-        BodyLimit::session(max_body_size),
-    ))
+}
+
+thread_local! {
+    static LAST_HEAD: std::cell::RefCell<[Option<CachedHead>; 8]> =
+        const { std::cell::RefCell::new([const { None }; 8]) };
 }
 
 impl Session {
@@ -221,7 +233,8 @@ impl Session {
         attempt: DraftBox,
         protocol: Protocol,
     ) -> std::result::Result<FastH2<'_>, DraftBox> {
-        if !matches!(protocol, Protocol::Http2 | Protocol::Auto) || !self.can_use_fast_path(&attempt)
+        if !matches!(protocol, Protocol::Http2 | Protocol::Auto)
+            || !self.can_use_fast_path(&attempt)
         {
             return Err(attempt);
         }
@@ -243,16 +256,44 @@ impl Session {
         let Some(opened) = try_checkout_warm_h2(&self.inner.pool, &mut key, now) else {
             return Err(attempt);
         };
-        let headers = self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
-        if !headers.is_h2_ready() {
-            return Err(attempt);
-        }
-        let head = cached_head(
-            &attempt.method,
+        let header_id = self.inner.header_id.get();
+        let is_head = attempt.method == Method::HEAD;
+        let max_body_size = attempt.carry.body_rules.max_body_size;
+        let head = if let Some(hit) = cached_head_lookup(
+            &self.inner.fast_h2_head,
+            header_id,
+            is_head,
+            attempt.carry.preset,
             url,
-            headers,
-            attempt.carry.body_rules.max_body_size,
-        );
+            max_body_size,
+        ) {
+            hit
+        } else {
+            let headers =
+                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+            if !headers.is_h2_ready() {
+                return Err(attempt);
+            }
+            let can_cache = headers.shared_block().is_some();
+            let head = Arc::new(Head::from_url(
+                method_header(&attempt.method),
+                Arc::clone(url),
+                headers,
+                BodyLimit::session(max_body_size),
+            ));
+            if can_cache {
+                cached_head_store(
+                    &self.inner.fast_h2_head,
+                    header_id,
+                    is_head,
+                    attempt.carry.preset,
+                    url,
+                    max_body_size,
+                    &head,
+                );
+            }
+            head
+        };
         let Ok(rx) = opened
             .conn
             .try_send_buffered(head, Body::default(), opened.slot)
@@ -304,9 +345,9 @@ impl Session {
             && let Some(hop) = redirect_policy.approved_hop(code, url, &location, &[])
         {
             let location = location.into_owned();
-            return FastPoll::Fallback(Box::pin(self.finish_fast_redirect(
-                attempt, leg, hop, location, protocol,
-            )));
+            return FastPoll::Fallback(Box::pin(
+                self.finish_fast_redirect(attempt, leg, hop, location, protocol),
+            ));
         }
         let url = attempt
             .url
@@ -334,7 +375,14 @@ impl Session {
             .clone()
             .expect("invariant: send stores the prepared URL before the attempt");
         let code = leg.status.as_u16();
-        let mut journey = Journey::begin(url, attempt.method.clone(), Body::default(), None, None, None);
+        let mut journey = Journey::begin(
+            url,
+            attempt.method.clone(),
+            Body::default(),
+            None,
+            None,
+            None,
+        );
         journey.timing.add_leg(&leg.timing);
         drop(leg.body);
         journey.follow(hop, code, &location, Some(Body::default()), |u| {

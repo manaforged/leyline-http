@@ -45,7 +45,7 @@ impl StreamActor {
         if data.is_empty() {
             return Ok(0);
         }
-        let sent = if self.stalled.is_empty() {
+        let sent = if !self.has_stalled() {
             sink.body_tx.try_send(Ok(data))
         } else {
             Err(mpsc::error::TrySendError::Full(Ok(data)))
@@ -53,7 +53,7 @@ impl StreamActor {
         match sent {
             Ok(()) => Ok(0),
             Err(mpsc::error::TrySendError::Full(Ok(data))) => {
-                self.stalled.push_back(data);
+                self.extras_mut().stalled.push_back(data);
                 Ok(1)
             }
             Err(mpsc::error::TrySendError::Full(Err(_))) => unreachable!("sent Ok(data)"),
@@ -138,7 +138,7 @@ impl StreamActor {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
-    pub(super) async fn on_inbound_frame(&mut self, frame: Frame) -> Result<(), H2Error> {
+    pub(super) fn on_inbound_frame_sync(&mut self, frame: Frame) -> Result<Option<Frame>, H2Error> {
         if !self.peer_greeted && !matches!(&frame, Frame::Settings(s) if !s.ack) {
             return Err(H2Error::Connection {
                 code: ErrorCode::ProtocolError,
@@ -161,23 +161,53 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         match frame {
             Frame::Headers(h) => {
                 enforce_odd(h.stream_id)?;
-                self.on_headers(h).await
+                if h.end_headers {
+                    self.on_headers_sync(h)?;
+                    Ok(None)
+                } else {
+                    Ok(Some(Frame::Headers(h)))
+                }
             }
             Frame::Data(d) => {
                 enforce_odd(d.stream_id)?;
-                self.on_data(d)
+                self.on_data(d)?;
+                Ok(None)
             }
-            Frame::Settings(s) => self.on_settings(s),
-            Frame::WindowUpdate(w) => self.on_window(w),
-            Frame::Ping(p) => self.on_ping(p),
-            Frame::GoAway(g) => self.on_goaway(g),
-            Frame::RstStream(r) => self.on_rst(r),
-            Frame::PushPromise(pp) => self.on_push(pp).await,
+            Frame::Settings(s) => {
+                self.on_settings(s)?;
+                Ok(None)
+            }
+            Frame::WindowUpdate(w) => {
+                self.on_window(w)?;
+                Ok(None)
+            }
+            Frame::Ping(p) => {
+                self.on_ping(p)?;
+                Ok(None)
+            }
+            Frame::GoAway(g) => {
+                self.on_goaway(g)?;
+                Ok(None)
+            }
+            Frame::RstStream(r) => {
+                self.on_rst(r)?;
+                Ok(None)
+            }
+            Frame::PushPromise(pp) => Ok(Some(Frame::PushPromise(pp))),
             Frame::Continuation { .. } => Err(H2Error::Connection {
                 code: ErrorCode::ProtocolError,
                 reason: "unexpected CONTINUATION".into(),
             }),
-            Frame::Priority | Frame::Unknown => Ok(()),
+            Frame::Priority | Frame::Unknown => Ok(None),
+        }
+    }
+
+    #[cold]
+    pub(super) async fn on_inbound_frame_slow(&mut self, frame: Frame) -> Result<(), H2Error> {
+        match frame {
+            Frame::Headers(h) => self.on_headers_continued(h).await,
+            Frame::PushPromise(pp) => self.on_push(pp).await,
+            _ => unreachable!("only continued HEADERS and PUSH_PROMISE take the slow path"),
         }
     }
 
@@ -265,7 +295,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let increment = self
             .streams
             .get(stream_id)
-            .filter(|a| a.stalled.is_empty())
+            .filter(|a| !a.has_stalled())
             .and_then(|a| refill(initial, a.recv_window));
         if let Some(increment) = increment {
             WindowUpdateFrame {

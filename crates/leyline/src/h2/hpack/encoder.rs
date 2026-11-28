@@ -12,8 +12,7 @@ use crate::wire::{HeaderBlock, RequestHeaders};
 
 struct CachedTail {
     block: Arc<HeaderBlock>,
-    inserted: u64,
-    max_size: usize,
+    mutations: u64,
     bytes: Vec<u8>,
 }
 
@@ -21,8 +20,7 @@ struct CachedRequest {
     method: HeaderStr,
     url: Arc<url::Url>,
     block: Arc<HeaderBlock>,
-    inserted: u64,
-    max_size: usize,
+    mutations: u64,
     header_list_size: usize,
     bytes: Vec<u8>,
 }
@@ -87,8 +85,7 @@ impl Encoder {
         }
         let shared = headers.shared_block()?;
         let cached = self.cached_request.as_ref()?;
-        if cached.inserted == self.dynamic.inserted()
-            && cached.max_size == self.dynamic.max_size()
+        if cached.mutations == self.dynamic.mutations()
             && cached.header_list_size <= max_list_size
             && Arc::ptr_eq(&cached.block, shared)
             && cached.method.as_str() == method.as_str()
@@ -99,8 +96,8 @@ impl Encoder {
         None
     }
 
-    pub(crate) fn dynamic_inserted(&self) -> u64 {
-        self.dynamic.inserted()
+    pub(crate) fn dynamic_mutations(&self) -> u64 {
+        self.dynamic.mutations()
     }
 
     pub(crate) fn cache_last_request(
@@ -115,8 +112,7 @@ impl Encoder {
                 method: method.clone(),
                 url: Arc::clone(url),
                 block: Arc::clone(shared),
-                inserted: self.dynamic.inserted(),
-                max_size: self.dynamic.max_size(),
+                mutations: self.dynamic.mutations(),
                 header_list_size,
                 bytes: self.block.clone(),
             });
@@ -141,8 +137,7 @@ impl Encoder {
         if let Some(shared) = headers.shared_block()
             && let Some(tail) = &self.cached_tail
             && Arc::ptr_eq(&tail.block, shared)
-            && tail.inserted == self.dynamic.inserted()
-            && tail.max_size == self.dynamic.max_size()
+            && tail.mutations == self.dynamic.mutations()
         {
             dst.extend_from_slice(&tail.bytes);
             self.block = dst;
@@ -150,18 +145,17 @@ impl Encoder {
         }
 
         let tail_start = dst.len();
-        let before_inserted = self.dynamic.inserted();
+        let before_mutations = self.dynamic.mutations();
         let base = pseudo.len();
         for (i, (name, value)) in headers.iter().enumerate() {
             self.encode_slot(base + i, name.as_ref(), value.as_ref(), &mut dst);
         }
         if let Some(shared) = headers.shared_block()
-            && self.dynamic.inserted() == before_inserted
+            && self.dynamic.mutations() == before_mutations
         {
             self.cached_tail = Some(CachedTail {
                 block: Arc::clone(shared),
-                inserted: before_inserted,
-                max_size: self.dynamic.max_size(),
+                mutations: before_mutations,
                 bytes: dst[tail_start..].to_vec(),
             });
         }

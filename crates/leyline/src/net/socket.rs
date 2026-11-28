@@ -184,7 +184,12 @@ impl SocketOptions {
         "tcp_busy_poll exceeds maximum supported microseconds";
 
     pub(crate) fn busy_poll_micros(dur: Duration) -> Option<i32> {
-        i32::try_from(dur.as_micros()).ok()
+        let micros = if !dur.is_zero() && dur.as_micros() == 0 {
+            1
+        } else {
+            dur.as_micros()
+        };
+        i32::try_from(micros).ok()
     }
 
     pub(crate) fn strict_option_error(err: io::Error) -> io::Error {

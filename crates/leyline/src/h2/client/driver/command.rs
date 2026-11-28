@@ -101,7 +101,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let (tx, _) = self
             .body_chunks
             .get_or_insert_with(|| tokio::sync::mpsc::channel(STREAM_REQ_BODY_CAPACITY * 4));
-        actor.upload = Some(crate::wire::Upload::start(stream_id, body, tx.clone()));
+        actor.extras_mut().upload = Some(crate::wire::Upload::start(stream_id, body, tx.clone()));
     }
 
     fn open_stream(&mut self, head: &Head, upload: Upload, sink: ResponseSink) {
@@ -141,7 +141,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let mut actor =
             StreamActor::new(initial_send, initial_recv, sink, is_head, head.body_limit);
         if matches!(upload, Upload::Stream(_)) {
-            actor.send_body_input = SendBodyInput::Streaming {
+            actor.extras_mut().send_body_input = SendBodyInput::Streaming {
                 pending_buf: VecDeque::new(),
                 closed: false,
                 error: None,
@@ -163,22 +163,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         } else {
             0
         };
-        let encode_headers =
-            |writer: &mut FrameWriter, fragment: &[u8]| -> Option<Vec<u8>> {
-                if fragment.len() + prio_overhead <= max_frame {
-                    HeadersFrame {
-                        stream_id,
-                        end_stream,
-                        end_headers: true,
-                        priority,
-                        fragment,
-                    }
-                    .encode(writer.out());
-                    None
-                } else {
-                    Some(fragment.to_vec())
+        let encode_headers = |writer: &mut FrameWriter, fragment: &[u8]| -> Option<Vec<u8>> {
+            if fragment.len() + prio_overhead <= max_frame {
+                HeadersFrame {
+                    stream_id,
+                    end_stream,
+                    end_headers: true,
+                    priority,
+                    fragment,
                 }
-            };
+                .encode(writer.out());
+                None
+            } else {
+                Some(fragment.to_vec())
+            }
+        };
         if cached_hit {
             let (method, url) = head.url_target().expect("checked cached_hit above");
             let fragment = self
@@ -189,7 +188,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 self.write_encoded_headers(stream_id, end_stream, &owned);
             }
         } else {
-            let before = self.encoder.dynamic_inserted();
+            let before = self.encoder.dynamic_mutations();
             let pseudo = &pseudo_list[..pseudo_len];
             let fragment = crate::h2::connection::encode_request_pseudos(
                 &mut self.encoder,
@@ -199,7 +198,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if let Some(owned) = encode_headers(&mut self.writer, fragment) {
                 self.write_encoded_headers(stream_id, end_stream, &owned);
             }
-            if self.encoder.dynamic_inserted() == before
+            if self.encoder.dynamic_mutations() == before
                 && let Some((method, url)) = head.url_target()
             {
                 self.encoder

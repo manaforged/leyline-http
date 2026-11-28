@@ -335,19 +335,7 @@ pub(crate) fn try_checkout_warm_h2(
     pool.evict_idle(now);
     let lanes = pool.h2_lanes();
     let start = if lanes > 1 {
-        static NEXT_HOME_LANE: std::sync::atomic::AtomicU8 =
-            std::sync::atomic::AtomicU8::new(0);
-        thread_local! {
-            static WARM_HOME_LANE: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) };
-        }
-        WARM_HOME_LANE.with(|c| {
-            let mut home = c.get();
-            if home == u8::MAX {
-                home = NEXT_HOME_LANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                c.set(home);
-            }
-            home % lanes
-        })
+        (crate::util::thread_ticket() % usize::from(lanes)) as u8
     } else {
         0
     };
@@ -371,6 +359,7 @@ pub(crate) fn try_checkout_warm_h2(
         .config()
         .h2_ping_after_idle
         .unwrap_or(std::time::Duration::from_secs(1))
+        .min(pool.config().idle_timeout)
         .min(std::time::Duration::from_secs(1));
     if pool.config().max_lifetime.is_none()
         && let Some((conn, tls)) = LAST_H2.with_borrow(|slots| {
@@ -381,7 +370,7 @@ pub(crate) fn try_checkout_warm_h2(
                 && now.saturating_duration_since(c.last_touch) < touch_window
             {
                 let conn = c.conn.upgrade()?;
-                if !conn.is_closed() && !conn.take_unanswered_timeout() {
+                if !conn.is_closed() && !conn.has_unanswered_timeout() {
                     return Some((conn, c.tls.clone()));
                 }
             }

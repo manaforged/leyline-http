@@ -241,16 +241,22 @@ impl Records {
         if !ready {
             return None;
         }
+        struct SecretBuf([u8; MAX_SECRET]);
+        impl Drop for SecretBuf {
+            fn drop(&mut self) {
+                cleanse(&mut self.0);
+            }
+        }
         let suite = Suite::of(ssl)?;
-        let mut read = [0; MAX_SECRET];
-        let mut write = [0; MAX_SECRET];
+        let mut read = SecretBuf([0; MAX_SECRET]);
+        let mut write = SecretBuf([0; MAX_SECRET]);
         let mut len = 0;
         // SAFETY: both buffers hold `MAX_SECRET` bytes.
         let copied = unsafe {
             ffi::SSL_copy_traffic_secrets(
                 raw,
-                read.as_mut_ptr(),
-                write.as_mut_ptr(),
+                read.0.as_mut_ptr(),
+                write.0.as_mut_ptr(),
                 MAX_SECRET,
                 &mut len,
             )
@@ -265,8 +271,8 @@ impl Records {
                 ffi::SSL_get_write_sequence(raw),
             )
         };
-        let read = Direction::new(&suite, read[..len].to_vec(), read_seq).ok()?;
-        let write = Direction::new(&suite, write[..len].to_vec(), write_seq).ok()?;
+        let read = Direction::new(&suite, read.0[..len].to_vec(), read_seq).ok()?;
+        let write = Direction::new(&suite, write.0[..len].to_vec(), write_seq).ok()?;
         Some((suite, read, write))
     }
 

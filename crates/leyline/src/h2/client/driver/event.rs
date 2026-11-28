@@ -141,7 +141,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         match event {
             Event::Written(written) => self.output.wrote(written)?,
             Event::Read(frame) => {
-                return Ok(self.on_read(frame).await?.is_continue().then_some(false));
+                return match self.on_read_sync(frame)? {
+                    std::ops::ControlFlow::Break(()) => Ok(None),
+                    std::ops::ControlFlow::Continue(None) => Ok(Some(false)),
+                    std::ops::ControlFlow::Continue(Some(slow)) => {
+                        Box::pin(self.on_inbound_frame_slow(slow)).await?;
+                        self.drain_pending();
+                        Ok(Some(false))
+                    }
+                };
             }
             Event::Command(cmd) => self.on_command_received(cmd),
             Event::BodyChunk(chunk) => self.on_body_chunk(chunk)?,

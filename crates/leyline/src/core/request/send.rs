@@ -452,6 +452,16 @@ async fn run_hedged(
     let mut backup_draft = ctx.attempt.again(backup_body, ctx.base_headers.clone());
     backup_draft.carry.retrying = true;
     let mut backup_route = Route::new(ctx.session, ctx.attempt, ctx.retry_policy);
+    if backup_route.hook(&mut backup_draft).is_err()
+        || !ctx
+            .retry_policy
+            .allows(backup_route.last_method().unwrap_or(&ctx.attempt.method))
+    {
+        return HedgeOutcome::Primary {
+            result: primary.await,
+            deposited: true,
+        };
+    }
 
     enum Race {
         Settled(Result<Response>),
@@ -459,7 +469,7 @@ async fn run_hedged(
         ContinuePrimary(Result<Response>),
     }
     let race = {
-        let mut backup = std::pin::pin!(backup_route.send(backup_draft));
+        let mut backup = std::pin::pin!(backup_route.send_hooked(backup_draft));
         tokio::select! {
             res1 = &mut primary => {
                 if !ctx.retry_policy.wants_retry(&res1) {

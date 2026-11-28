@@ -487,7 +487,11 @@ pub(super) fn try_recv_udp_batch(
         Ok(usize::try_from(ret).unwrap_or(0))
     })?;
     for i in 0..received {
-        lens[i] = msgs[i].msg_len as usize;
+        lens[i] = if (msgs[i].msg_hdr.msg_flags & libc::MSG_TRUNC) != 0 {
+            usize::MAX
+        } else {
+            msgs[i].msg_len as usize
+        };
     }
     Ok(received)
 }

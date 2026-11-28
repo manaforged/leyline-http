@@ -23,23 +23,31 @@ impl StreamActor {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
-    pub(super) async fn on_headers(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
-        let full_fragment = if h.end_headers {
-            let max_header_block = self.decoder.max_header_list_size();
-            if h.fragment.len() > max_header_block {
-                return Err(H2Error::Connection {
-                    code: ErrorCode::CompressionError,
-                    reason: format!(
-                        "header block exceeds the header list limit ({max_header_block})"
-                    ),
-                });
-            }
-            std::mem::take(&mut h.fragment)
-        } else {
-            self.reassemble_fragment(h.stream_id, false, &h.fragment)
-                .await?
-        };
+    pub(super) fn on_headers_sync(&mut self, mut h: HeadersFrame) -> Result<(), H2Error> {
+        let max_header_block = self.decoder.max_header_list_size();
+        if h.fragment.len() > max_header_block {
+            return Err(H2Error::Connection {
+                code: ErrorCode::CompressionError,
+                reason: format!("header block exceeds the header list limit ({max_header_block})"),
+            });
+        }
+        let full_fragment = std::mem::take(&mut h.fragment);
+        self.on_headers_fragment(&h, full_fragment)
+    }
 
+    #[cold]
+    pub(super) async fn on_headers_continued(&mut self, h: HeadersFrame) -> Result<(), H2Error> {
+        let full_fragment = self
+            .reassemble_fragment(h.stream_id, false, &h.fragment)
+            .await?;
+        self.on_headers_fragment(&h, full_fragment)
+    }
+
+    fn on_headers_fragment(
+        &mut self,
+        h: &HeadersFrame,
+        full_fragment: Bytes,
+    ) -> Result<(), H2Error> {
         let Some(response) = self
             .streams
             .get(h.stream_id)
@@ -62,7 +70,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if let Some(actor) = self.streams.get_mut(h.stream_id) {
                 actor.response = crate::wire::ResponseState::Final;
             }
-            return self.respond(&h, Some((status, fields, length)));
+            return self.respond(h, Some((status, fields, length)));
         }
         let before_mutations = self.decoder.dynamic_mutations();
         let mut block = BlockReader::new(response);
@@ -74,7 +82,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let cacheable = response == crate::wire::ResponseState::Initial(0)
             && full_fragment.len() <= 512
             && self.decoder.dynamic_mutations() == before_mutations;
-        self.on_block(&h, block, cacheable.then_some(full_fragment))
+        self.on_block(h, block, cacheable.then_some(full_fragment))
     }
 
     fn on_block(
@@ -260,8 +268,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if !self.transition_or_reset(stream_id, StreamEvent::RecvTrailers)? {
             return Ok(());
         }
-        if let Some(actor) = self.streams.get_mut(stream_id) {
-            actor.trailers = trailers;
+        if !trailers.is_empty()
+            && let Some(actor) = self.streams.get_mut(stream_id)
+        {
+            actor.extras_mut().trailers = trailers;
         }
         self.finish_remote(stream_id)
     }

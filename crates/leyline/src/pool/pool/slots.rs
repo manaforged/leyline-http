@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-
 use super::Pool;
 use crate::error::Error;
 use crate::pool::H1Slot;
+use crate::pool::permits::{H1OwnedPermit, H1Permits};
 use crate::pool::types::{
-    Counter, Entries, Evicted, H1Entry, H1Idle, MuxClient, MuxEntry, PoolKey, Proto, Stamp,
+    Counter, Entries, Evicted, H1Entry, H1Idle, H1Permit, MuxClient, MuxEntry, PoolKey, Proto,
+    Stamp,
 };
 use crate::util::{read, write};
 use crate::wire::TlsInfo;
@@ -75,6 +75,29 @@ impl Pool {
             self.config.max_lifetime,
             now,
         )
+    }
+
+    pub(crate) fn checkout_mux_warm(
+        &self,
+        key: &PoolKey,
+        now: Instant,
+        ping_after_idle: Option<Duration>,
+    ) -> Option<(crate::h2::client::H2Client, TlsInfo)> {
+        let shard = self.conns.shards.of(key);
+        let entries = read(&shard.entries);
+        let entry = entries.mux.get(key)?;
+        if self.mux_stale(entry, now).is_some() {
+            return None;
+        }
+        let conn = crate::h2::client::H2Client::in_handle(&entry.handle)?;
+        if let Some(after_idle) = ping_after_idle {
+            let idle = now.saturating_duration_since(entry.last_use.get());
+            if idle >= after_idle || conn.has_unanswered_timeout() {
+                return None;
+            }
+        }
+        entry.last_use.touch(now);
+        Some((conn.clone(), entry.tls.clone()))
     }
 
     pub(crate) fn checkout_mux_idle<C: MuxClient>(
@@ -168,13 +191,7 @@ impl Pool {
         &self,
         key: &PoolKey,
         now: Instant,
-    ) -> Option<(
-        OwnedSemaphorePermit,
-        H1Slot,
-        TlsInfo,
-        Duration,
-        Arc<H1Entry>,
-    )> {
+    ) -> Option<(H1Permit, H1Slot, TlsInfo, Duration)> {
         struct CachedH1 {
             pool_id: u64,
             epoch: u64,
@@ -210,10 +227,10 @@ impl Pool {
             });
             entry
         };
-        let permit = Arc::clone(&entry.permits).try_acquire_owned().ok()?;
-        let hit = entry.idle.pop_with(|slot, returned_at| {
+        let permit = H1Permit::try_acquire(entry)?;
+        let hit = permit.entry().idle.pop_with(|slot, returned_at| {
             if let Some(counter) = h1_stale_for(
-                slot.opened_at,
+                slot.opened_at(),
                 returned_at,
                 self.config.idle_timeout,
                 self.config.max_lifetime,
@@ -229,13 +246,12 @@ impl Pool {
             drop(permit);
             return None;
         };
-        entry.last_use.touch(now);
+        permit.entry().last_use.touch(now);
         Some((
             permit,
             slot,
             tls,
             now.saturating_duration_since(returned_at),
-            entry,
         ))
     }
 
@@ -248,7 +264,7 @@ impl Pool {
         let hit = entries.h1.get(key).and_then(|entry| {
             let (slot, tls, returned_at) = entry.idle.pop_with(|slot, returned_at| {
                 if let Some(counter) = h1_stale_for(
-                    slot.opened_at,
+                    slot.opened_at(),
                     returned_at,
                     self.config.idle_timeout,
                     self.config.max_lifetime,
@@ -286,7 +302,7 @@ impl Pool {
         tls: TlsInfo,
         now: Instant,
     ) -> bool {
-        if !self.config.keepalive || self.past_lifetime(slot.opened_at, now) {
+        if !self.config.keepalive || self.past_lifetime(slot.opened_at(), now) {
             return false;
         }
         entry.idle.push((slot, tls, now));
@@ -310,7 +326,7 @@ impl Pool {
             return false;
         }
         let now = Instant::now();
-        if self.past_lifetime(slot.opened_at, now) {
+        if self.past_lifetime(slot.opened_at(), now) {
             return false;
         }
         if let Some(entry) = entry
@@ -333,7 +349,7 @@ impl Pool {
 
     pub(crate) fn park_h1(&self, key: &PoolKey, slot: H1Slot, tls: TlsInfo) -> bool {
         let now = Instant::now();
-        if self.past_lifetime(slot.opened_at, now) {
+        if self.past_lifetime(slot.opened_at(), now) {
             return false;
         }
         let parked = self.park_h1_locked(key, slot, tls, now);
@@ -437,48 +453,44 @@ impl Pool {
         }
     }
 
-    pub(crate) fn try_acquire_h1_permit(&self, key: &PoolKey) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn try_acquire_h1_permit(&self, key: &PoolKey) -> Option<H1OwnedPermit> {
         let slots = self.h1_slots(key);
-        Arc::clone(&slots.permits).try_acquire_owned().ok()
+        slots.permits.try_acquire_owned()
     }
 
-    pub(crate) fn try_acquire_h1_permit_fast(&self, key: &PoolKey) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn try_acquire_h1_permit_fast(&self, key: &PoolKey) -> Option<H1OwnedPermit> {
         let host = key.host_key();
         let shard = self.conns.shards.of(&*host);
         let slots = read(&shard.h1_permits);
         slots
             .get(&*host)
-            .and_then(|slots| Arc::clone(&slots.permits).try_acquire_owned().ok())
+            .and_then(|slots| slots.permits.try_acquire_owned())
     }
 
     #[cold]
     pub(crate) async fn acquire_h1_permit_slow(
         &self,
         key: &PoolKey,
-    ) -> Result<OwnedSemaphorePermit, Error> {
+    ) -> Result<H1OwnedPermit, Error> {
         let slots = self.h1_slots(key);
-        if let Ok(permit) = Arc::clone(&slots.permits).try_acquire_owned() {
+        if let Some(permit) = slots.permits.try_acquire_owned() {
             return Ok(permit);
         }
         let _pending = Pending::enter(&slots.pending, self.config.max_h1_pending_per_host)?;
-        Ok(slots
-            .permits
-            .acquire_owned()
-            .await
-            .expect("h1 per-host semaphore is never closed"))
+        Ok(slots.permits.acquire_owned().await)
     }
 }
 
 #[derive(Clone)]
 pub(super) struct H1Slots {
-    pub(super) permits: Arc<Semaphore>,
+    pub(super) permits: Arc<H1Permits>,
     pending: Arc<AtomicUsize>,
 }
 
 impl H1Slots {
     fn new(max_per_host: usize) -> Self {
         Self {
-            permits: Arc::new(Semaphore::new(max_per_host)),
+            permits: Arc::new(H1Permits::new(max_per_host)),
             pending: Arc::default(),
         }
     }

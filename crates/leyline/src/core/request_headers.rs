@@ -16,7 +16,8 @@ pub(crate) struct BareHeaderCache {
 impl BareHeaderCache {
     pub(crate) fn get_or_init(&self, build: impl FnOnce() -> Vec<HeaderPair>) -> RequestHeaders {
         RequestHeaders::Shared(Arc::clone(
-            self.bare.get_or_init(|| Arc::new(HeaderBlock::new(build()))),
+            self.bare
+                .get_or_init(|| Arc::new(HeaderBlock::new(build()))),
         ))
     }
 

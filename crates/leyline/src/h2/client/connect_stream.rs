@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_util::sync::PollSender;
 
 use crate::h2::H2Error;
@@ -13,7 +13,6 @@ use crate::wire::HeaderPair;
 
 use super::driver::{DriverCommand, Head, ResponseSink, STREAM_REQ_BODY_CAPACITY};
 use super::handle::{H2Client, Slot};
-use crate::wire::TransportResponse;
 
 pub struct H2ConnectStream {
     pub(super) status: u16,
@@ -213,7 +212,7 @@ impl H2Client {
         }
 
         let (write_tx, write_rx) = mpsc::channel::<io::Result<Bytes>>(STREAM_REQ_BODY_CAPACITY);
-        let (headers_tx, headers_rx) = oneshot::channel::<Result<TransportResponse, H2Error>>();
+        let (headers_tx, headers_rx) = super::slot::response_slot();
         let (sink, body_rx) = ResponseSink::streaming(headers_tx);
 
         let cmd = DriverCommand::OpenConnect(Box::new(super::driver::OpenConnect {
@@ -227,16 +226,7 @@ impl H2Client {
             H2Error::NotSent
         })?;
 
-        let resp = match headers_rx.await {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => {
-                return Err(H2Error::Connection {
-                    code: ErrorCode::NoError,
-                    reason: "driver dropped response sender".into(),
-                });
-            }
-        };
+        let resp = headers_rx.await?;
 
         Ok(H2ConnectStream {
             shutdown_state: ShutdownState::Open,

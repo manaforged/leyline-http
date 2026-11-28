@@ -23,8 +23,8 @@ mod headers;
 mod journey;
 mod response;
 
-pub(super) use fast_h1::FastH1;
-pub(super) use fast_h2::{FastH2, FastPoll};
+pub(super) use fast_h1::{FastH1, FastH1HeadCache};
+pub(super) use fast_h2::{FastH2, FastH2HeadCache, FastPoll};
 
 pub(super) trait SendMode: Send + 'static {
     fn send<'a>(

@@ -21,13 +21,7 @@ pub(crate) fn checkout_warm_h2(
     key: &PoolKey,
     now: std::time::Instant,
 ) -> Option<(H2Client, TlsInfo)> {
-    let (handle, tls, idle) = pool.checkout_mux_idle::<H2Client>(key, now)?;
-    if let Some(after_idle) = pool.config().h2_ping_after_idle
-        && (idle >= after_idle || handle.take_unanswered_timeout())
-    {
-        return None;
-    }
-    Some((handle, tls))
+    pool.checkout_mux_warm(key, now, pool.config().h2_ping_after_idle)
 }
 
 pub(crate) async fn checkout_live_h2(

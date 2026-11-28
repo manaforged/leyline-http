@@ -4,6 +4,7 @@ mod config;
 mod connect;
 pub(crate) mod h1;
 mod liveness;
+pub(crate) mod permits;
 #[expect(
     clippy::module_inception,
     reason = "pool::pool is the pool engine; the parent module is the public facade"

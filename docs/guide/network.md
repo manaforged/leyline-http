@@ -93,7 +93,7 @@ connects.
 | --- | --- | --- |
 | `tcp_nodelay` | on, from the platform TCP profile (off on Android) | `TCP_NODELAY`; pass `false` to allow Nagle batching |
 | `tcp_quickack` | unset | `TCP_QUICKACK` on Linux (re-armed on socket drain or before the next write); warns once on permission/unsupported errors unless `strict_socket_options(true)` is set |
-| `tcp_busy_poll` | unset | `SO_BUSY_POLL` in microseconds on Linux (below Linux 6.4 requires `net.core.busy_read` or `CAP_NET_ADMIN`; Linux 6.4+ needs no extra privilege); warns once on permission/unsupported errors unless `strict_socket_options(true)` is set |
+| `tcp_busy_poll` | unset | `SO_BUSY_POLL` in microseconds on Linux (enforced under `strict_socket_options(true)`; below Linux 6.4 requires `net.core.busy_read` or `CAP_NET_ADMIN`; sub-microsecond non-zero durations round up to 1 µs); also applies `SO_PREFER_BUSY_POLL` and `SO_BUSY_POLL_BUDGET` best-effort when `CAP_NET_ADMIN` is present |
 | `tcp_keepalive` | 60 s | Idle time before the first keepalive probe |
 | `tcp_keepalive_interval` | 30 s | Time between probes |
 | `tcp_keepalive_retries` | 3 | Failed probes before the socket closes |
