@@ -104,10 +104,19 @@ impl H2Client {
             sink,
             slot,
         };
-        self.shared.tx.send(cmd).await.map_err(|e| {
-            tracing::debug!(error = %e, "h2 driver command channel closed");
-            H2Error::NotSent
-        })?;
+        match self.shared.tx.try_send(cmd) {
+            Ok(()) => {}
+            Err(super::driver::CommandSendError::Closed(_)) => {
+                tracing::debug!("h2 driver command channel closed");
+                return Err(H2Error::NotSent);
+            }
+            Err(super::driver::CommandSendError::Full(cmd)) => {
+                Box::pin(self.shared.tx.send_slow(cmd)).await.map_err(|e| {
+                    tracing::debug!(error = %e, "h2 driver command channel closed");
+                    H2Error::NotSent
+                })?;
+            }
+        }
 
         match response_rx.await {
             Ok(Ok(resp)) => Ok(resp.streamed(mode, stream_body_rx)),

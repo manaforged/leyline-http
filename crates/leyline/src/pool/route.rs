@@ -48,7 +48,21 @@ async fn send_auto(
         return send_http1(pool, connector, req).await;
     }
     let (host, port) = crate::wire::host_port(req.url)?;
-    match negotiate(pool, connector, h2_config, host, port, req.proxy).await? {
+    if !pool.recalls(super::OriginFlag::H1Only, host, port, req.proxy) {
+        let mut key = pool.key(
+            Scheme::Https,
+            host,
+            port,
+            req.proxy,
+            crate::profile::Carrier::Tcp,
+        );
+        if let Some(opened) =
+            super::connect::try_checkout_warm_h2(pool, &mut key, std::time::Instant::now())
+        {
+            return send_h2_or_fall_back(pool, connector, h2_config, req, opened).await;
+        }
+    }
+    match Box::pin(negotiate(pool, connector, h2_config, host, port, req.proxy)).await? {
         Negotiated::H2(opened) => {
             send_h2_or_fall_back(pool, connector, h2_config, req, opened).await
         }

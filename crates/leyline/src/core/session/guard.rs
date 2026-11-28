@@ -32,9 +32,20 @@ impl Session {
             http.url = redact(attempt.url().map_or("", url::Url::as_str)),
             pool.hit = tracing::field::Empty,
         );
+        let effective_protocol = attempt
+            .carry
+            .protocol
+            .unwrap_or(self.inner.inputs.protocol_policy);
+        let direct = self.inner.cache.is_none() && self.proxy_pool().is_none();
         let fut: std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Response>> + Send + '_>,
-        > = Box::pin(self.execute_inner(attempt));
+        > = if direct && effective_protocol == super::Protocol::Http2 {
+            Box::pin(self.execute_inner::<super::execute::H2DirectMode>(attempt))
+        } else if direct && effective_protocol == super::Protocol::Http1 {
+            Box::pin(self.execute_inner::<super::execute::H1DirectMode>(attempt))
+        } else {
+            Box::pin(self.execute_inner::<super::execute::FullMode>(attempt))
+        };
         let stop = match &timer {
             Some(Timer::Coarse(at)) => self.inner.shutdown.wait_coarse(*at),
             _ => self.inner.shutdown.wait(),

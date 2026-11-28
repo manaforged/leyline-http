@@ -100,7 +100,7 @@ fn backoff_doubles_from_min_and_stops_at_max() {
 fn when_replaces_the_default_rule() {
     let conflict = Ok(grid_response(409, None));
     let mut blocked = grid_response(429, None);
-    blocked.parts.block = Some(crate::core::Block::Denied("status".into()));
+    blocked.parts.block = Some(Box::new(crate::core::Block::Denied("status".into())));
     let limited = Ok(blocked);
     let on_conflict = Retry::new(3).when(|attempt| attempt.status() == Some(StatusCode::CONFLICT));
     let skip_blocks = Retry::new(3).when(|attempt| attempt.is_transient() && !attempt.is_block());

@@ -148,6 +148,10 @@ impl DynamicTable {
         self.inserted
     }
 
+    pub fn max_size(&self) -> usize {
+        self.max_size
+    }
+
     pub fn position(&self, insertion: u64) -> Option<usize> {
         let age = usize::try_from(self.inserted.checked_sub(insertion)?.checked_sub(1)?).ok()?;
         (age < self.entries.len()).then_some(age)

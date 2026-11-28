@@ -18,7 +18,7 @@ use crate::wire::ResponseMode;
 use crate::wire::ResponseTiming;
 use crate::wire::TransportResponse;
 use crate::wire::{
-    Failure, RequestHeaders, Scheme, h2_ready, is_idempotent, strip_connection_specific_headers,
+    Failure, RequestHeaders, Scheme, is_idempotent, strip_connection_specific_headers,
 };
 
 use super::connect::{H2Leg, NotH2, checkout_h2, open_h2};
@@ -79,7 +79,7 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
     if !url.has_host() {
         return Err(Error::config("no host in URL"));
     }
-    let headers = if h2_ready(&headers) {
+    let headers = if headers.is_h2_ready() {
         headers
     } else {
         let mut headers = headers.into_vec();
@@ -230,9 +230,12 @@ pub(crate) async fn send_request(
             pool.evict_idle(now);
             opened
         }
-        None => match checkout_h2(pool, connector, h2_config, &mut key, now).await? {
-            H2Leg::Mux(opened) => opened,
-            H2Leg::Http1 { not_h2, .. } => return Ok(H2Outcome::Http1(not_h2)),
+        None => match super::connect::try_checkout_warm_h2(pool, &mut key, now) {
+            Some(opened) => opened,
+            None => match Box::pin(checkout_h2(pool, connector, h2_config, &mut key, now)).await? {
+                H2Leg::Mux(opened) => opened,
+                H2Leg::Http1 { not_h2, .. } => return Ok(H2Outcome::Http1(not_h2)),
+            },
         },
     };
     key.lane = opened.lane;

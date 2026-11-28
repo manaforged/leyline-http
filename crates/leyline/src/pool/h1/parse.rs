@@ -128,7 +128,7 @@ where
         }
         BodyFraming::Fixed(len) => {
             let len = usize::try_from(len).map_err(|e| oversized(&e, limit))?;
-            Bytes::from(read_fixed_body(stream, buf.to_vec(), len, limit).await?)
+            Bytes::from(read_fixed_body(stream, &buf, len, limit).await?)
         }
         BodyFraming::ToClose => Bytes::from(read_to_close(stream, buf.to_vec(), limit).await?),
     };
@@ -221,9 +221,11 @@ where
         }
     }
 }
+const FIXED_READ_CHUNK: usize = 256 * 1024;
+
 pub(super) async fn read_fixed_body<S>(
     stream: &mut S,
-    mut body: Vec<u8>,
+    initial: &[u8],
     len: usize,
     limit: BodyLimit,
 ) -> Result<Vec<u8>, H1Error>
@@ -231,12 +233,11 @@ where
     S: AsyncRead + Unpin + ?Sized,
 {
     limit.admit(0, len).map_err(BodyLimit::error)?;
-    body.reserve(
-        len.saturating_sub(body.len())
-            .min(crate::wire::BODY_RESERVE_CAP),
-    );
+    let take = initial.len().min(len);
+    let cap = len.min(crate::wire::BODY_RESERVE_CAP).max(take);
+    let mut body = Vec::with_capacity(cap);
+    body.extend_from_slice(&initial[..take]);
     read_fixed_into(stream, &mut body, len).await?;
-    body.truncate(len);
     Ok(body)
 }
 
@@ -250,7 +251,7 @@ where
 {
     while body.len() < len {
         let remaining = len - body.len();
-        if read::read_into(stream, body, remaining.min(READ_CHUNK)).await? == 0 {
+        if read::read_into(stream, body, remaining.min(FIXED_READ_CHUNK)).await? == 0 {
             return Err(cut_short());
         }
     }

@@ -290,11 +290,37 @@ pub(super) async fn send_h1<W: Copy + Send>(
         req.proxy,
         offer.is_none(),
     );
-    let permit = pool.acquire_h1_permit(&key).await?;
+    let resendable = !body.is_stream() && is_idempotent(req.method);
     let now = Instant::now();
     pool.evict_idle(now);
-    let resendable = !body.is_stream() && is_idempotent(req.method);
-    let (started, first, h1_entry) = first_leg(pool, &key, opened, !resendable, now);
+    let (permit, started, first, h1_entry) = if opened.is_none()
+        && let Some((permit, mut slot, tls, idle, entry)) = pool.checkout_h1_with_permit(&key, now)
+    {
+        if (resendable && idle < FRESH_PROBE_SKIP) || conn_is_live(slot.io.as_mut(), !resendable) {
+            (
+                permit,
+                now,
+                Some(Opened {
+                    started: now,
+                    ..Opened::pooled((slot, tls))
+                }),
+                Some(entry),
+            )
+        } else {
+            pool.note(Counter::StaleProbed);
+            let (started, first, h1_entry) = first_leg(pool, &key, None, !resendable, now);
+            (permit, started, first, h1_entry)
+        }
+    } else {
+        let permit = match pool.try_acquire_h1_permit_fast(&key) {
+            Some(permit) => permit,
+            None => Box::pin(pool.acquire_h1_permit_slow(&key)).await?,
+        };
+        let now = Instant::now();
+        pool.evict_idle(now);
+        let (started, first, h1_entry) = first_leg(pool, &key, opened, !resendable, now);
+        (permit, started, first, h1_entry)
+    };
     let exchange = &Exchange {
         pool,
         key: &key,
@@ -366,7 +392,7 @@ pub(crate) async fn warm_h1(
 }
 
 /// Sends one request over HTTP/1.1 on a dial that never offers h2.
-pub(super) async fn send_http1(
+pub(crate) async fn send_http1(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
     req: Prepared<'_>,

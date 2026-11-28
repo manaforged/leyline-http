@@ -1,10 +1,28 @@
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::core::FetchSite;
 use crate::profile::RequestKind;
 use crate::wire::{HeaderBlock, HeaderPair, RequestHeaders};
+
+/// Per-session cache for bare GET/HEAD headers; resets when the session is cloned.
+#[derive(Default)]
+pub(crate) struct BareHeaderCache(OnceLock<Arc<HeaderBlock>>);
+
+impl BareHeaderCache {
+    pub(crate) fn get_or_init(&self, build: impl FnOnce() -> Vec<HeaderPair>) -> RequestHeaders {
+        RequestHeaders::Shared(Arc::clone(
+            self.0.get_or_init(|| Arc::new(HeaderBlock::new(build()))),
+        ))
+    }
+}
+
+impl Clone for BareHeaderCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
 
 /// A session state id that changes whenever the session state is copied.
 pub(crate) struct HeaderId(u64);
@@ -99,6 +117,15 @@ pub(crate) fn cached(
 }
 
 fn lookup(key: &HeaderKey<'_>) -> Option<Arc<HeaderBlock>> {
+    let first = CACHE.with_borrow(|cache| {
+        cache
+            .first()
+            .filter(|(cached, _)| cached.matches(key))
+            .map(|(_, block)| Arc::clone(block))
+    });
+    if first.is_some() {
+        return first;
+    }
     CACHE.with_borrow_mut(|cache| {
         let index = cache.iter().position(|(cached, _)| cached.matches(key))?;
         if index > 0 {

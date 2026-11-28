@@ -101,19 +101,52 @@ impl Session {
         preset: Option<RequestKind>,
         header_order: Option<&[String]>,
     ) -> RequestHeaders {
+        let has_cookies = self.stores_cookies() && !self.inner.inputs.jar().is_empty();
+        let extra = journey.authorized.as_ref().or(journey.extra.as_ref());
+        let plain = extra.is_none() && header_order.is_none();
+        let strip_sensitive = journey.strips_credentials();
+        if plain
+            && preset.is_none()
+            && !self.impersonates()
+            && !strip_sensitive
+            && self.caches_headers(journey, has_cookies)
+            && matches!(journey.method, Method::GET | Method::HEAD)
+        {
+            return self.inner.bare_headers.get_or_init(|| {
+                let plan = self.inner.header_plan.plan(None);
+                self.attempt_headers(
+                    plan,
+                    RequestContext {
+                        origin: "",
+                        origin_downgrade: false,
+                        referer: "",
+                        initiated: false,
+                        site: SiteContext {
+                            fetch_site: FetchSite::CrossSite,
+                            initiator: None,
+                            chain: &[],
+                        },
+                    },
+                    &journey.url,
+                    &journey.method,
+                    &journey.body,
+                    None,
+                    false,
+                    None,
+                )
+            });
+        }
         let plan = self.inner.header_plan.plan(preset);
         let origin = journey.origin_of(&journey.url);
         let referrer = (journey.initiated || plan.reads_referer()).then(|| journey.referrer());
         let referer = referrer.as_deref().map_or(Cow::Borrowed(""), |referrer| {
             referer_for(Some(referrer), &journey.url, &origin)
         });
-        let has_cookies = self.stores_cookies() && !self.inner.inputs.jar().is_empty();
         let fetch_site = if plan.reads_site() || has_cookies {
             fetch_site_for(journey.initiator.as_deref(), &journey.chain, &journey.url)
         } else {
             FetchSite::CrossSite
         };
-        let strip_sensitive = journey.strips_credentials();
         let initiator = journey
             .initiator
             .as_deref()
@@ -126,7 +159,6 @@ impl Session {
             (Some(origin), false) => origin.as_ref(),
             (None, false) => original_origin.as_ref(),
         };
-        let extra = journey.authorized.as_ref().or(journey.extra.as_ref());
         let build = || {
             self.attempt_headers(
                 plan,
@@ -149,7 +181,6 @@ impl Session {
                 header_order,
             )
         };
-        let plain = extra.is_none() && header_order.is_none();
         if !plain || strip_sensitive || !self.caches_headers(journey, has_cookies) {
             return build().into();
         }

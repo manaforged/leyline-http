@@ -31,6 +31,7 @@ mod send;
 mod stream_map;
 
 pub use self::bootstrap::start;
+pub(super) use protocol::CommandSendError;
 pub use protocol::Head;
 #[cfg(feature = "websocket")]
 pub(crate) use protocol::OpenConnect;

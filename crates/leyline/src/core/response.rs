@@ -46,11 +46,11 @@ pub(crate) struct Parts {
     pub(crate) request_method: Option<http::Method>,
     pub(crate) timing: ResponseTiming,
     pub(crate) audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
-    pub(crate) audit_cache: OnceLock<crate::audit::Fingerprint>,
+    pub(crate) audit_cache: OnceLock<Box<crate::audit::Fingerprint>>,
     pub(crate) compression: crate::core::BodyRules,
     pub(crate) attempts: u32,
-    pub(crate) proxy: Option<Url>,
-    pub(crate) block: Option<crate::core::block::Block>,
+    pub(crate) proxy: Option<Box<Url>>,
+    pub(crate) block: Option<Box<crate::core::block::Block>>,
 }
 
 impl Response {
@@ -125,16 +125,18 @@ impl Response {
 
     /// Returns the redacted proxy URL the response came through.
     pub fn proxy(&self) -> Option<&Url> {
-        self.parts.proxy.as_ref()
+        self.parts.proxy.as_deref()
     }
 
     pub(crate) fn set_proxy(&mut self, proxy: Option<&str>) {
-        self.parts.proxy = proxy.and_then(crate::util::parse_redacted_url);
+        self.parts.proxy = proxy
+            .and_then(crate::util::parse_redacted_url)
+            .map(Box::new);
     }
 
     /// Returns the block detected in the response, if any.
     pub fn block(&self) -> Option<&crate::core::block::Block> {
-        self.parts.block.as_ref()
+        self.parts.block.as_deref()
     }
 
     /// Returns the final URL after redirects.
@@ -231,7 +233,7 @@ impl Response {
                 .with_status(self.parts.status)
                 .with_url(Url::clone(&self.parts.url))
                 .with_headers(self.parts.headers.map().clone())
-                .with_trail(self.parts.attempts, self.parts.proxy.clone()),
+                .with_trail(self.parts.attempts, self.parts.proxy.as_deref().cloned()),
         )
     }
 
@@ -239,13 +241,15 @@ impl Response {
     pub fn fingerprint(&self) -> Option<&crate::audit::Fingerprint> {
         let tls = self.parts.audit_tls.as_ref()?;
         Some(self.parts.audit_cache.get_or_init(|| {
-            tls.for_request(
-                self.parts
-                    .request_method
-                    .as_ref()
-                    .map_or("", http::Method::as_str),
-                self.parts.version,
-                &self.parts.request_headers,
+            Box::new(
+                tls.for_request(
+                    self.parts
+                        .request_method
+                        .as_ref()
+                        .map_or("", http::Method::as_str),
+                    self.parts.version,
+                    &self.parts.request_headers,
+                ),
             )
         }))
     }
@@ -300,7 +304,7 @@ impl fmt::Debug for Response {
             )
             .field("timing", &self.parts.timing)
             .field("attempts", &self.parts.attempts)
-            .field("proxy", &self.parts.proxy.as_ref().map(Url::as_str))
+            .field("proxy", &self.parts.proxy.as_deref().map(Url::as_str))
             .finish_non_exhaustive()
     }
 }

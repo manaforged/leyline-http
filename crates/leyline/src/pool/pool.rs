@@ -130,11 +130,10 @@ impl Conns {
             let mut entries = write(&shard.entries);
             let before = entries.len();
             entries.h1.retain(|_, entry| {
-                let mut idle = entry.idle.lock();
-                idle.retain(|(slot, _, returned_at)| {
+                let non_empty = entry.idle.retain(|slot, returned_at| {
                     match slots::h1_stale_for(
                         slot.opened_at,
-                        *returned_at,
+                        returned_at,
                         idle_timeout,
                         max_lifetime,
                         now,
@@ -150,8 +149,8 @@ impl Conns {
                         }
                     }
                 });
-                let keep = !idle.is_empty()
-                    || !slots::is_past_idle(entry.last_use.get(), idle_timeout, now);
+                let keep =
+                    non_empty || !slots::is_past_idle(entry.last_use.get(), idle_timeout, now);
                 if !keep {
                     entry.detach();
                 }

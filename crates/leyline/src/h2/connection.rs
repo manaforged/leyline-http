@@ -188,8 +188,6 @@ impl FloodGuard {
     }
 }
 
-use crate::wire::HeaderPair;
-
 pub type PseudoList<'a> = ([(&'a str, &'a str); 5], usize);
 
 #[cfg(any(test, feature = "bench-internals", feature = "websocket"))]
@@ -262,16 +260,12 @@ pub(crate) fn build_pseudo_fields<'a>(
     Ok((list, len))
 }
 
-pub(crate) fn encode_request_pseudos<'a, 'e>(
+pub(crate) fn encode_request_pseudos<'e>(
     encoder: &'e mut hpack::Encoder,
-    pseudo_list: &[(&'a str, &'a str)],
-    headers: &'a [HeaderPair],
+    pseudo_list: &[(&str, &str)],
+    headers: &crate::wire::RequestHeaders,
 ) -> &'e [u8] {
-    let pairs = pseudo_list
-        .iter()
-        .copied()
-        .chain(headers.iter().map(|(n, v)| (n.as_ref(), v.as_ref())));
-    encoder.encode_block(pairs)
+    encoder.encode_request(pseudo_list, headers)
 }
 
 #[cfg(kani)]

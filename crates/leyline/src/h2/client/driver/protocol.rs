@@ -68,6 +68,14 @@ impl Head {
         }
     }
 
+    pub(crate) fn url_target(&self) -> Option<(&HeaderStr, &Arc<url::Url>)> {
+        match &self.target {
+            RequestTarget::Url { method, url } => Some((method, url)),
+            #[cfg(any(test, feature = "bench-internals", feature = "websocket"))]
+            RequestTarget::Pseudo(_) => None,
+        }
+    }
+
     pub(crate) fn method_is(&self, method: &http::Method) -> bool {
         match &self.target {
             RequestTarget::Url { method: m, .. } => m.eq_ignore_ascii_case(method.as_str()),
@@ -158,8 +166,25 @@ pub(super) fn command_channel(capacity: usize) -> (CommandTx, CommandRx) {
     )
 }
 
+pub(crate) enum CommandSendError {
+    Full(DriverCommand),
+    Closed(DriverCommand),
+}
+
 impl CommandTx {
-    pub(crate) async fn send(
+    pub(crate) fn try_send(&self, cmd: DriverCommand) -> Result<(), CommandSendError> {
+        if self.queue.queued.fetch_add(1, Ordering::AcqRel) < self.capacity {
+            return self.tx.send(cmd).map_err(|err| {
+                self.queue.queued.fetch_sub(1, Ordering::AcqRel);
+                CommandSendError::Closed(err.0)
+            });
+        }
+        self.queue.queued.fetch_sub(1, Ordering::AcqRel);
+        Err(CommandSendError::Full(cmd))
+    }
+
+    #[cold]
+    pub(crate) async fn send_slow(
         &self,
         cmd: DriverCommand,
     ) -> Result<(), mpsc::error::SendError<DriverCommand>> {
@@ -186,6 +211,17 @@ impl CommandTx {
                 space.await;
                 waited = true;
             }
+        }
+    }
+
+    pub(crate) async fn send(
+        &self,
+        cmd: DriverCommand,
+    ) -> Result<(), mpsc::error::SendError<DriverCommand>> {
+        match self.try_send(cmd) {
+            Ok(()) => Ok(()),
+            Err(CommandSendError::Closed(cmd)) => Err(mpsc::error::SendError(cmd)),
+            Err(CommandSendError::Full(cmd)) => Box::pin(self.send_slow(cmd)).await,
         }
     }
 }

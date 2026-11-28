@@ -327,6 +327,39 @@ pub(super) async fn checkout_h2_opened(
         .map(Some)
 }
 
+pub(crate) fn try_checkout_warm_h2(
+    pool: &Pool,
+    key: &mut PoolKey,
+    now: Instant,
+) -> Option<Opened<H2Client>> {
+    pool.evict_idle(now);
+    let lanes = pool.h2_lanes();
+    let start = if lanes > 1 {
+        thread_local! {
+            static WARM_LANE_CURSOR: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+        }
+        WARM_LANE_CURSOR.with(|c| {
+            let cur = c.get() % lanes;
+            c.set(cur.wrapping_add(1));
+            cur
+        })
+    } else {
+        0
+    };
+    key.lane = start;
+    if let Some((conn, tls)) = super::liveness::checkout_warm_h2(pool, key, now)
+        && let Some(slot) = conn.reserve()
+    {
+        pool.note_checkout(Proto::H2, true);
+        return Some(
+            Opened::pooled((conn, tls))
+                .on_lane(start)
+                .with_slot(Some(slot)),
+        );
+    }
+    None
+}
+
 pub(crate) async fn checkout_h2(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
@@ -334,7 +367,10 @@ pub(crate) async fn checkout_h2(
     key: &mut PoolKey,
     now: Instant,
 ) -> Result<H2Leg, Error> {
-    let leg = pick_h2_lane(pool, connector, h2_config, key, now).await;
+    if let Some(opened) = try_checkout_warm_h2(pool, key, now) {
+        return Ok(H2Leg::Mux(opened));
+    }
+    let leg = Box::pin(pick_h2_lane(pool, connector, h2_config, key, now)).await;
     let reused = matches!(&leg, Ok(H2Leg::Mux(opened)) if opened.connect_ms.is_none());
     pool.note_checkout(Proto::H2, reused);
     leg

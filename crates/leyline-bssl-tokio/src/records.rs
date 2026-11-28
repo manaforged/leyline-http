@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const INBOUND: usize = HEADER_LEN + MAX_BODY;
 const INBOUND_START: usize = INBOUND;
-const INBOUND_MAX: usize = 64 * 1024;
+const INBOUND_MAX: usize = 256 * 1024;
 const MAX_HANDSHAKE: usize = 64 * 1024;
 const RECORDS_PER_WRITE: usize = 4;
 const CLOSE_NOTIFY: [u8; 2] = [1, 0];

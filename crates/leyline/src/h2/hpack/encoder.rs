@@ -1,4 +1,5 @@
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use foldhash::HashMap;
@@ -6,6 +7,25 @@ use foldhash::HashMap;
 use super::huffman;
 use super::integer;
 use super::table::{self, DynamicTable};
+use crate::header_str::HeaderStr;
+use crate::wire::{HeaderBlock, RequestHeaders};
+
+struct CachedTail {
+    block: Arc<HeaderBlock>,
+    inserted: u64,
+    max_size: usize,
+    bytes: Vec<u8>,
+}
+
+struct CachedRequest {
+    method: HeaderStr,
+    url: Arc<url::Url>,
+    block: Arc<HeaderBlock>,
+    inserted: u64,
+    max_size: usize,
+    header_list_size: usize,
+    bytes: Vec<u8>,
+}
 
 #[derive(Default)]
 pub struct Encoder {
@@ -15,6 +35,8 @@ pub struct Encoder {
     names: HashMap<u64, u64>,
     block: Vec<u8>,
     slots: Vec<Option<Hit>>,
+    cached_tail: Option<CachedTail>,
+    cached_request: Option<CachedRequest>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,32 +60,142 @@ impl Encoder {
         self.encode_block(headers.iter().copied()).to_vec()
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn encode_block<'a>(&mut self, headers: impl Iterator<Item = (&'a str, &'a str)>) -> &[u8] {
         let mut dst = std::mem::take(&mut self.block);
         dst.clear();
 
-        if let Some((min, latest)) = self.pending_size_update.take() {
-            if min < latest {
-                integer::encode(min, 5, 0x20, &mut dst);
-            }
-            integer::encode(latest, 5, 0x20, &mut dst);
-        }
+        self.write_size_updates(&mut dst);
 
         for (slot, (name, value)) in headers.enumerate() {
-            let remembered = self.slots.get(slot).copied().flatten();
-            if let Some(index) = remembered.and_then(|hit| self.indexed(hit, name, value)) {
-                integer::encode(index, 7, 0x80, &mut dst);
-                continue;
-            }
-            let hit = self.encode_header(name, value, &mut dst);
-            if slot >= self.slots.len() {
-                self.slots.resize(slot + 1, None);
-            }
-            self.slots[slot] = hit;
+            self.encode_slot(slot, name, value, &mut dst);
         }
 
         self.block = dst;
         &self.block
+    }
+
+    pub(crate) fn try_cached_request(
+        &self,
+        method: &HeaderStr,
+        url: &Arc<url::Url>,
+        headers: &RequestHeaders,
+        max_list_size: usize,
+    ) -> Option<&[u8]> {
+        if self.pending_size_update.is_some() {
+            return None;
+        }
+        let shared = headers.shared_block()?;
+        let cached = self.cached_request.as_ref()?;
+        if cached.inserted == self.dynamic.inserted()
+            && cached.max_size == self.dynamic.max_size()
+            && cached.header_list_size <= max_list_size
+            && Arc::ptr_eq(&cached.block, shared)
+            && cached.method.as_str() == method.as_str()
+            && (Arc::ptr_eq(&cached.url, url) || cached.url.as_str() == url.as_str())
+        {
+            return Some(&cached.bytes);
+        }
+        None
+    }
+
+    pub(crate) fn dynamic_inserted(&self) -> u64 {
+        self.dynamic.inserted()
+    }
+
+    pub(crate) fn cache_last_request(
+        &mut self,
+        method: &HeaderStr,
+        url: &Arc<url::Url>,
+        headers: &RequestHeaders,
+        header_list_size: usize,
+    ) {
+        if let Some(shared) = headers.shared_block() {
+            self.cached_request = Some(CachedRequest {
+                method: method.clone(),
+                url: Arc::clone(url),
+                block: Arc::clone(shared),
+                inserted: self.dynamic.inserted(),
+                max_size: self.dynamic.max_size(),
+                header_list_size,
+                bytes: self.block.clone(),
+            });
+        }
+    }
+
+    pub(crate) fn encode_request(
+        &mut self,
+        pseudo: &[(&str, &str)],
+        headers: &RequestHeaders,
+    ) -> &[u8] {
+        let mut dst = std::mem::take(&mut self.block);
+        dst.clear();
+        dst.reserve(pseudo.len() + headers.len());
+
+        self.write_size_updates(&mut dst);
+
+        for (slot, &(name, value)) in pseudo.iter().enumerate() {
+            self.encode_slot(slot, name, value, &mut dst);
+        }
+
+        if let Some(shared) = headers.shared_block()
+            && let Some(tail) = &self.cached_tail
+            && Arc::ptr_eq(&tail.block, shared)
+            && tail.inserted == self.dynamic.inserted()
+            && tail.max_size == self.dynamic.max_size()
+        {
+            dst.extend_from_slice(&tail.bytes);
+            self.block = dst;
+            return &self.block;
+        }
+
+        let tail_start = dst.len();
+        let before_inserted = self.dynamic.inserted();
+        let base = pseudo.len();
+        for (i, (name, value)) in headers.iter().enumerate() {
+            self.encode_slot(base + i, name.as_ref(), value.as_ref(), &mut dst);
+        }
+        if let Some(shared) = headers.shared_block()
+            && self.dynamic.inserted() == before_inserted
+        {
+            self.cached_tail = Some(CachedTail {
+                block: Arc::clone(shared),
+                inserted: before_inserted,
+                max_size: self.dynamic.max_size(),
+                bytes: dst[tail_start..].to_vec(),
+            });
+        }
+
+        self.block = dst;
+        &self.block
+    }
+
+    #[inline]
+    fn write_size_updates(&mut self, dst: &mut Vec<u8>) {
+        if let Some((min, latest)) = self.pending_size_update.take() {
+            if min < latest {
+                integer::encode(min, 5, 0x20, dst);
+            }
+            integer::encode(latest, 5, 0x20, dst);
+        }
+    }
+
+    #[inline]
+    fn encode_slot(&mut self, slot: usize, name: &str, value: &str, dst: &mut Vec<u8>) {
+        let remembered = self.slots.get(slot).copied().flatten();
+        if let Some(index) = remembered.and_then(|hit| self.indexed(hit, name, value)) {
+            if index < 127 {
+                dst.push(0x80 | index as u8);
+            } else {
+                integer::encode(index, 7, 0x80, dst);
+            }
+            return;
+        }
+        let hit = self.encode_header(name, value, dst);
+        if slot >= self.slots.len() {
+            self.slots.resize(slot + 1, None);
+        }
+        self.slots[slot] = hit;
     }
 
     fn indexed(&self, hit: Hit, name: &str, value: &str) -> Option<usize> {

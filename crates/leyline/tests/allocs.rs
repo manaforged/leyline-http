@@ -43,10 +43,10 @@ const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\ncontent-type: text/plain\r\n\r\nok-10byte!";
 const WARM: u64 = 64;
 const MEASURED: u64 = 256;
-const ALLOCS_PER_REQUEST: u64 = 8;
-const BYTES_PER_REQUEST: u64 = 8_200;
-const SIGNED_POST_ALLOCS_PER_REQUEST: u64 = 15;
-const SIGNED_POST_BYTES_PER_REQUEST: u64 = 9_100;
+const ALLOCS_PER_REQUEST: u64 = 4;
+const BYTES_PER_REQUEST: u64 = 6_900;
+const SIGNED_POST_ALLOCS_PER_REQUEST: u64 = 13;
+const SIGNED_POST_BYTES_PER_REQUEST: u64 = 8_600;
 
 async fn origin() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

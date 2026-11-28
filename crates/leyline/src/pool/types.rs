@@ -318,20 +318,106 @@ impl MuxClient for H3Client {
     }
 }
 
+const H1_IDLE_BUCKETS: usize = 8;
+
+#[repr(align(128))]
 #[derive(Default)]
-pub(crate) struct H1Idle(std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>);
+struct H1IdleBucket(std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>);
+
+#[derive(Default)]
+pub(crate) struct H1Idle {
+    buckets: [H1IdleBucket; H1_IDLE_BUCKETS],
+}
+
+fn h1_idle_home() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static HOME: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    }
+    HOME.with(|cell| {
+        let id = cell.get();
+        if id != usize::MAX {
+            return id;
+        }
+        let assigned = NEXT.fetch_add(1, Ordering::Relaxed) & (H1_IDLE_BUCKETS - 1);
+        cell.set(assigned);
+        assigned
+    })
+}
 
 impl H1Idle {
-    pub(crate) fn queue(&mut self) -> &mut VecDeque<(H1Slot, TlsInfo, Instant)> {
-        crate::util::get_mut(&mut self.0)
+    pub(crate) fn push(&self, item: (H1Slot, TlsInfo, Instant)) {
+        let home = h1_idle_home();
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            if let Ok(mut queue) = self.buckets[idx].0.try_lock() {
+                queue.push_back(item);
+                return;
+            }
+        }
+        crate::util::lock(&self.buckets[home].0).push_back(item);
     }
 
-    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(H1Slot, TlsInfo, Instant)>> {
-        crate::util::lock(&self.0)
+    pub(crate) fn pop_with<F>(&self, mut accept: F) -> Option<(H1Slot, TlsInfo, Instant)>
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        let home = h1_idle_home();
+        let mut contended = false;
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            match self.buckets[idx].0.try_lock() {
+                Ok(mut queue) => {
+                    while let Some((slot, tls, returned_at)) = queue.pop_back() {
+                        if accept(&slot, returned_at) {
+                            return Some((slot, tls, returned_at));
+                        }
+                    }
+                }
+                Err(std::sync::TryLockError::WouldBlock) => contended = true,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let mut queue = poisoned.into_inner();
+                    while let Some((slot, tls, returned_at)) = queue.pop_back() {
+                        if accept(&slot, returned_at) {
+                            return Some((slot, tls, returned_at));
+                        }
+                    }
+                }
+            }
+        }
+        if !contended {
+            return None;
+        }
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            let mut queue = crate::util::lock(&self.buckets[idx].0);
+            while let Some((slot, tls, returned_at)) = queue.pop_back() {
+                if accept(&slot, returned_at) {
+                    return Some((slot, tls, returned_at));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn retain<F>(&self, mut keep: F) -> bool
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        let mut non_empty = false;
+        for bucket in &self.buckets {
+            let mut queue = crate::util::lock(&bucket.0);
+            queue.retain(|(slot, _, returned_at)| keep(slot, *returned_at));
+            non_empty |= !queue.is_empty();
+        }
+        non_empty
     }
 
     pub(crate) fn len(&self) -> usize {
-        crate::util::lock(&self.0).len()
+        self.buckets
+            .iter()
+            .map(|bucket| crate::util::lock(&bucket.0).len())
+            .sum()
     }
 }
 
@@ -383,14 +469,20 @@ impl MuxEntry {
 pub(crate) struct H1Entry {
     pub(crate) idle: H1Idle,
     pub(crate) last_use: Stamp,
+    pub(crate) permits: std::sync::Arc<tokio::sync::Semaphore>,
     detached: std::sync::atomic::AtomicBool,
 }
 
 impl H1Entry {
-    pub(crate) fn new(idle: H1Idle, last_use: Stamp) -> Self {
+    pub(crate) fn new(
+        idle: H1Idle,
+        last_use: Stamp,
+        permits: std::sync::Arc<tokio::sync::Semaphore>,
+    ) -> Self {
         Self {
             idle,
             last_use,
+            permits,
             detached: std::sync::atomic::AtomicBool::new(false),
         }
     }

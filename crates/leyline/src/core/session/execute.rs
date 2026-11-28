@@ -21,8 +21,53 @@ mod headers;
 mod journey;
 mod response;
 
+pub(super) trait SendMode: Send + 'static {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a;
+}
+
+pub(super) struct FullMode;
+pub(super) struct H1DirectMode;
+pub(super) struct H2DirectMode;
+
+impl SendMode for FullMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_with_policy(req, protocol)
+    }
+}
+
+impl SendMode for H1DirectMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        _protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_h1_direct(req)
+    }
+}
+
+impl SendMode for H2DirectMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        _protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_h2_direct(req)
+    }
+}
+
 impl Session {
-    pub(super) async fn execute_inner(&self, mut attempt: Box<Draft>) -> Result<Response> {
+    pub(super) async fn execute_inner<M: SendMode>(
+        &self,
+        mut attempt: Box<Draft>,
+    ) -> Result<Response> {
         let overrides = attempt.carry.overrides.as_deref_mut();
         let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
             Some(o) => (
@@ -57,20 +102,34 @@ impl Session {
             .unwrap_or(self.inner.inputs.protocol_policy);
         let header_order = attempt.carry.header_order();
 
-        let mut digest = digest_auth
-            .map(|auth| DigestLeg::new(auth, std::sync::Arc::clone(&self.inner.digest_nonces)));
+        let mut digest = digest_auth.map(|auth| {
+            Box::new(DigestLeg::new(
+                auth,
+                std::sync::Arc::clone(&self.inner.digest_nonces),
+            ))
+        });
         let mut pass = None;
         let mut answered = false;
         let mut refreshed = false;
-        let mut hop_proxy: Option<Option<crate::net::ProxyUrl>> = first_hop;
-        let mut hop_leased: Option<crate::core::proxy_pool::Leased> = None;
+        enum HopProxy {
+            Unresolved,
+            Direct,
+            Proxy(Box<crate::net::ProxyUrl>),
+        }
+        let mut hop_proxy = match first_hop {
+            None => HopProxy::Unresolved,
+            Some(None) => HopProxy::Direct,
+            Some(Some(p)) => HopProxy::Proxy(Box::new(p)),
+        };
+        let mut hop_leased: Option<Box<crate::core::proxy_pool::Leased>> = None;
         loop {
             drop(pass.take());
             pass = self.admit_host(&journey.url).await?;
 
             let proxy = match &hop_proxy {
-                Some(chosen) => chosen.as_ref().map(std::borrow::Cow::Borrowed),
-                None => {
+                HopProxy::Direct => None,
+                HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
+                HopProxy::Unresolved => {
                     let chosen = if request_proxy.is_none()
                         && let Some(pool) = self.proxy_pool()
                         && let Some(leased) = pool
@@ -82,23 +141,27 @@ impl Session {
                             .proxy_for(&journey.url, Some(leased.lease.config()))
                             .map_err(leg_error(answered))?
                             .map(std::borrow::Cow::into_owned);
-                        hop_leased = Some(leased);
+                        hop_leased = Some(Box::new(leased));
                         p
                     } else {
                         self.proxy_for(&journey.url, request_proxy)
                             .map_err(leg_error(answered))?
                             .map(std::borrow::Cow::into_owned)
                     };
-                    hop_proxy
-                        .insert(chosen)
-                        .as_ref()
-                        .map(std::borrow::Cow::Borrowed)
+                    hop_proxy = match chosen {
+                        Some(p) => HopProxy::Proxy(Box::new(p)),
+                        None => HopProxy::Direct,
+                    };
+                    match &hop_proxy {
+                        HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
+                        HopProxy::Direct | HopProxy::Unresolved => None,
+                    }
                 }
             };
             let leg_session = hop_leased.as_ref().map_or(self, |l| &l.session);
 
             let refresh = leg_session
-                .refresh_version(&journey, digest.as_ref())
+                .refresh_version(&journey, digest.as_deref())
                 .filter(|_| !refreshed);
             let headers = leg_session.leg_headers(&journey, attempt.carry.preset, header_order);
             journey.authorized = None;
@@ -120,7 +183,7 @@ impl Session {
                     ),
                     stale_resend: !attempt.carry.retrying,
                 };
-                let send = std::pin::pin!(leg_session.send_with_policy(prepared, protocol));
+                let send = std::pin::pin!(M::send(leg_session, prepared, protocol));
                 attempt.deadline.response_header(send).await
             }
             .map_err(leg_error(answered));
@@ -192,12 +255,12 @@ impl Session {
             };
             let prev_url = matches!(code, 301 | 302 | 303 | 307 | 308)
                 .then(|| std::sync::Arc::clone(&journey.url));
-            if next.take(&mut journey, digest.as_mut(), replay_body, |u| {
+            if next.take(&mut journey, digest.as_deref_mut(), replay_body, |u| {
                 self.hsts_upgrade(u)
             })? {
                 drop(leg.body);
                 if prev_url.is_none_or(|prev| journey.url != prev) {
-                    hop_proxy = None;
+                    hop_proxy = HopProxy::Unresolved;
                     hop_leased = None;
                 }
                 continue;

@@ -45,28 +45,30 @@ async fn send_h1_request(
         pairs: headers,
         lines,
     } = fields;
-    let (request_target, authority) = head::target(url, target)?;
-    let (framing, length) = head::frame(method, headers, body);
-    head::Head {
-        method: method.as_str(),
-        target: &request_target,
-        host: (!contains_header(headers, "host")).then_some(&*authority),
-        headers,
-        lines,
-        length,
-        keep_alive: !contains_header(headers, "connection"),
-    }
-    .encode(&mut buf);
-
-    let (coalesced, framing) = match framing {
-        Framing::Buffered(b)
-            if buf.len().saturating_add(b.len()) <= MAX_MERGED_HEAD_AND_BODY
-                && !header_contains_token(headers, "expect", "100-continue") =>
-        {
-            buf.extend_from_slice(&b);
-            (true, Framing::None)
+    let (coalesced, framing) = {
+        let (request_target, authority) = head::target(url, target)?;
+        let (framing, length) = head::frame(method, headers, body);
+        head::Head {
+            method: method.as_str(),
+            target: &request_target,
+            host: (!contains_header(headers, "host")).then_some(&*authority),
+            headers,
+            lines,
+            length,
+            keep_alive: !contains_header(headers, "connection"),
         }
-        other => (false, other),
+        .encode(&mut buf);
+
+        match framing {
+            Framing::Buffered(b)
+                if buf.len().saturating_add(b.len()) <= MAX_MERGED_HEAD_AND_BODY
+                    && !header_contains_token(headers, "expect", "100-continue") =>
+            {
+                buf.extend_from_slice(&b);
+                (true, Framing::None)
+            }
+            other => (false, other),
+        }
     };
     let write_res = stream.write_all(&buf).await;
     if let Err(err) = write_res {
@@ -95,27 +97,18 @@ async fn send_h1_request(
             stream.flush().await?;
             Upload::idle(buf)
         }
-        Framing::Buffered(b) => {
-            Box::pin(upload::upload(stream, VecDeque::from([b]), None, buf)).await?
-        }
-        Framing::Fixed { stream: chunks } => {
-            Box::pin(upload::upload(
-                stream,
-                VecDeque::new(),
-                Some((chunks, body::Encoder::Fixed)),
-                buf,
-            ))
-            .await?
-        }
-        Framing::Chunked { stream: chunks } => {
-            let encoder = body::Encoder::Chunked;
-            Box::pin(upload::upload(
-                stream,
-                VecDeque::new(),
-                Some((chunks, encoder)),
-                buf,
-            ))
-            .await?
+        other => {
+            let (initial, tail) = match other {
+                Framing::None => unreachable!(),
+                Framing::Buffered(b) => (VecDeque::from([b]), None),
+                Framing::Fixed { stream: chunks } => {
+                    (VecDeque::new(), Some((chunks, body::Encoder::Fixed)))
+                }
+                Framing::Chunked { stream: chunks } => {
+                    (VecDeque::new(), Some((chunks, body::Encoder::Chunked)))
+                }
+            };
+            Box::pin(upload::upload(stream, initial, tail, buf)).await?
         }
     };
 

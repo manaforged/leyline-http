@@ -28,7 +28,7 @@ pub(super) struct Shards {
 
 impl Shards {
     pub(super) fn new(max_connections: usize) -> Self {
-        let wanted = (max_connections / MIN_ENTRIES_PER_SHARD).clamp(1, MAX_SHARDS);
+        let wanted = (max_connections / MIN_ENTRIES_PER_SHARD).clamp(32, MAX_SHARDS);
         let count = 1 << wanted.ilog2();
         Self {
             list: (0..count).map(|_| Shard::default()).collect(),

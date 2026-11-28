@@ -130,4 +130,5 @@ pub(crate) struct SessionInner {
     extra_gates: Option<crate::core::config::HostGates>,
     inputs: SessionBuilder,
     header_id: crate::core::request_headers::HeaderId,
+    bare_headers: crate::core::request_headers::BareHeaderCache,
 }

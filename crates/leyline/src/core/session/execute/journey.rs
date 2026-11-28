@@ -27,7 +27,7 @@ pub(super) struct Journey {
     pub(super) tainted: bool,
     pub(super) timing: ResponseTiming,
     caller_referrer: Option<String>,
-    trusted_origin: Option<Url>,
+    trusted_origin: Option<Box<Url>>,
 }
 
 fn rewrites_to_get(code: u16, method: &http::Method) -> bool {
@@ -118,7 +118,7 @@ impl Journey {
     }
 
     pub(super) fn trusting(mut self, trusted: Option<Url>) -> Self {
-        self.trusted_origin = trusted;
+        self.trusted_origin = trusted.map(Box::new);
         self
     }
 

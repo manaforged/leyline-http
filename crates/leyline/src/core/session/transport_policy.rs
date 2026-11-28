@@ -83,6 +83,24 @@ impl Session {
         Ok(())
     }
 
+    pub(super) async fn send_h1_direct(&self, req: Prepared<'_>) -> Result<TransportResponse> {
+        self.check_https_only(req.url)?;
+        crate::pool::send_http1(&self.inner.pool, &self.inner.connector, req).await
+    }
+
+    pub(super) async fn send_h2_direct(&self, req: Prepared<'_>) -> Result<TransportResponse> {
+        self.check_https_only(req.url)?;
+        crate::pool::send_h2(
+            &self.inner.pool,
+            &self.inner.connector,
+            &self.inner.h2_config,
+            req,
+            None,
+        )
+        .await?
+        .response()
+    }
+
     pub(crate) fn send_with_policy<'a>(
         &'a self,
         req: Prepared<'a>,

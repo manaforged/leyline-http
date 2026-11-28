@@ -225,7 +225,7 @@ impl Session {
             proxy: None,
             block: None,
         });
-        response.parts.block = self.inner.inputs.block_rules.check(&response);
+        response.parts.block = self.inner.inputs.block_rules.check(&response).map(Box::new);
         response
     }
 

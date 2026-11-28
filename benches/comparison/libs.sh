@@ -94,7 +94,11 @@ for _ in $(seq 1 100); do U=$(grep -oE "https://[0-9.]+:[0-9]+/" "$OUT/server.lo
 [ -n "$U" ] || { echo "origin never listened" >&2; exit 1; }
 
 for lib in $LIBS; do
-  ${CMD[$lib]} "$U" equiv 2>&1 | grep -q "status=200 fnv=5df04559e15e1bf4 len=10" || { echo "$lib failed the body check" >&2; exit 1; }
+  if [ -n "${CMP_BODY:-}" ]; then
+    ${CMD[$lib]} "$U" equiv 2>&1 | grep -q "status=200 .*len=$CMP_BODY" || { echo "$lib failed the body check" >&2; exit 1; }
+  else
+    ${CMD[$lib]} "$U" equiv 2>&1 | grep -q "status=200 fnv=5df04559e15e1bf4 len=10" || { echo "$lib failed the body check" >&2; exit 1; }
+  fi
 done
 
 WANT=$(awk -F'\t' '{print tolower($1) ": " $2}' "${CMP_HEADERS:-/dev/null}" | LC_ALL=C sort | paste -sd'\n' -)
