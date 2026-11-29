@@ -266,7 +266,7 @@ fn validate_response_field(
     if !prevalidated && !is_valid_h2_field(name, value) {
         return Err("response contains malformed fields");
     }
-    if super::is_connection_specific(name, value) {
+    if super::is_connection_specific(name) {
         return Err("response contains connection-specific fields");
     }
     Ok(())

@@ -1,5 +1,7 @@
 use super::HeaderPair;
-use super::{HOP_BY_HOP, is_connection_specific, sent_on, strip_connection_specific_headers};
+use super::{
+    HOP_BY_HOP, is_connection_specific, request_allows, sent_on, strip_connection_specific_headers,
+};
 
 fn pairs<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<HeaderPair> {
     rows.into_iter()
@@ -93,15 +95,16 @@ fn a_caller_host_header_is_not_sent_next_to_the_authority() {
 #[test]
 fn send_and_receive_share_one_connection_specific_rule() {
     for name in HOP_BY_HOP {
-        assert!(is_connection_specific(name.as_bytes(), b"close"), "{name}");
+        assert!(is_connection_specific(name.as_bytes()), "{name}");
         assert!(!sent_on(http::Version::HTTP_2, name, "close"), "{name}");
     }
     for value in ["trailers", "Trailers", "gzip"] {
         assert_eq!(
             sent_on(http::Version::HTTP_2, "te", value),
-            !is_connection_specific(b"te", value.as_bytes()),
+            request_allows(b"te", value.as_bytes()),
             "{value}"
         );
     }
-    assert!(!is_connection_specific(b"content-type", b"text/plain"));
+    assert!(!is_connection_specific(b"content-type"));
+    assert!(request_allows(b"te", b"trailers"));
 }

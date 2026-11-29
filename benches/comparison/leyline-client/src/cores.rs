@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use leyline::Session;
 
+use crate::gateway;
 use crate::paced::{Batch, Plan};
 use crate::paced_tokio;
 
@@ -48,17 +49,20 @@ pub fn run(
                     Arc::clone(&g),
                 );
                 async move {
-                    fetch(&session, &url, &expected).await;
+                    let gateway = gateway();
+                    fetch(&session, &url, None, &expected).await;
                     ready.wait();
                     go.wait();
                     let mut set = tokio::task::JoinSet::new();
-                    for _ in 0..mine {
+                    for local in 0..mine {
                         let (s, u, e) = (session.clone(), url.clone(), Arc::clone(&expected));
+                        let task = index + local * threads;
                         set.spawn(async move {
                             let mut lat = Vec::with_capacity(per);
-                            for _ in 0..per {
+                            for step in 0..per {
                                 let t0 = Instant::now();
-                                fetch(&s, &u, &e).await;
+                                let seq = gateway.then_some((task * per + step) as u64);
+                                fetch(&s, &u, seq, &e).await;
                                 lat.push(t0.elapsed().as_micros() as u32);
                             }
                             lat
@@ -80,8 +84,34 @@ pub fn run(
     ((tasks * per) as f64 / start.elapsed().as_secs_f64(), lat)
 }
 
-async fn fetch(session: &Session, url: &str, expected: &[u8]) {
-    let resp = session.get(url).send().await.expect("conc req");
+/// Whether `CMP_GATEWAY=1` asks for gateway requests: a unique item path, a request id and two echoed headers.
+pub fn gateway() -> bool {
+    std::env::var("CMP_GATEWAY").as_deref() == Ok("1")
+}
+
+/// Sends gateway request `seq` under `url`, or a plain GET of `url` when `seq` is none, and checks the response.
+pub async fn fetch(session: &Session, url: &str, seq: Option<u64>, expected: &[u8]) {
+    let resp = match seq {
+        Some(seq) => {
+            let resp = session
+                .get(gateway::item_url(url, seq).as_str())
+                .header(gateway::REQUEST_ID, gateway::request_id(seq).as_str())
+                .send()
+                .await
+                .expect("conc req");
+            assert!(
+                resp.header(gateway::REQUEST_ID)
+                    .is_some_and(|v| !v.is_empty()),
+                "missing x-request-id"
+            );
+            assert!(
+                resp.header("etag").is_some_and(|v| !v.is_empty()),
+                "missing etag"
+            );
+            resp
+        }
+        None => session.get(url).send().await.expect("conc req"),
+    };
     assert_eq!(resp.status().as_u16(), 200);
     assert!(
         resp.bytes().await.expect("body") == expected,
@@ -106,7 +136,7 @@ async fn run_paced_core(
 ) -> Option<Batch> {
     let mine: Vec<usize> = (index..plan.workers).step_by(threads).collect();
     if !mine.is_empty() {
-        fetch(&session, &url, &expected).await;
+        fetch(&session, &url, None, &expected).await;
     }
     ready.wait();
     go.wait();
@@ -120,7 +150,7 @@ async fn run_paced_core(
         set.spawn(async move {
             paced_tokio::run_worker(plan, start, worker, move |_| {
                 let (s, u, e) = (s.clone(), u.clone(), Arc::clone(&e));
-                async move { fetch(&s, &u, &e).await }
+                async move { fetch(&s, &u, None, &e).await }
             })
             .await
         });

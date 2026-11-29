@@ -203,7 +203,7 @@ async fn fetch(client: &Http, req: hyper::Request<Empty<Bytes>>) -> (u16, Versio
 }
 
 async fn check_gateway(client: &Http, base: &str, seq: u64, expected: &[u8], version: Version) {
-    let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+    let uri: Uri = gateway::item_url(base, seq).parse().expect("uri");
     let mut req = build_request(&uri);
     req.headers_mut().insert(
         hyper::header::HeaderName::from_static(gateway::REQUEST_ID),

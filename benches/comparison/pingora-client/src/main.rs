@@ -135,7 +135,7 @@ async fn exchange(
         .expect("http session");
     let mut request = Box::new(target.request.clone());
     if let Some((base, seq)) = gw {
-        let uri: http::Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+        let uri: http::Uri = gateway::item_url(base, seq).parse().expect("uri");
         request.set_uri(uri);
         request
             .insert_header(gateway::REQUEST_ID, gateway::request_id(seq))

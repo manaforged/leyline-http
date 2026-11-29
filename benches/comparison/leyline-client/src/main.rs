@@ -1,3 +1,9 @@
+#[allow(
+    dead_code,
+    reason = "leyline takes its HTTP/2 windows from the bare profile"
+)]
+#[path = "../../gateway.rs"]
+mod gateway;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
@@ -316,7 +322,7 @@ async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
             })
         }
         None => {
-            let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
+            let gateway = cores::gateway();
             let start = Instant::now();
             let mut handles = Vec::with_capacity(conc_c);
             for index in 0..conc_c {
@@ -327,33 +333,8 @@ async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
                     let mut lat = Vec::with_capacity(per);
                     for step in 0..per {
                         let t0 = Instant::now();
-                        let resp = if gateway {
-                            let seq = (index * per + step) as u64;
-                            let req_url = format!("{u}api/v1/items/{seq}");
-                            let req_id = format!("req-{seq}");
-                            let resp = s
-                                .get(req_url.as_str())
-                                .header("x-request-id", req_id.as_str())
-                                .send()
-                                .await
-                                .expect("conc req");
-                            assert!(
-                                resp.header("x-request-id").is_some_and(|v| !v.is_empty()),
-                                "missing x-request-id"
-                            );
-                            assert!(
-                                resp.header("etag").is_some_and(|v| !v.is_empty()),
-                                "missing etag"
-                            );
-                            resp
-                        } else {
-                            s.get(u.as_str()).send().await.expect("conc req")
-                        };
-                        assert_eq!(resp.status().as_u16(), 200);
-                        assert!(
-                            resp.bytes().await.expect("body") == expected.as_ref(),
-                            "response body mismatch"
-                        );
+                        let seq = gateway.then_some((index * per + step) as u64);
+                        cores::fetch(&s, &u, seq, &expected).await;
                         lat.push(t0.elapsed().as_micros() as u32);
                     }
                     lat

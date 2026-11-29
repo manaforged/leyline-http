@@ -220,7 +220,7 @@ pub(crate) fn sent_on(version: http::Version, name: &str, value: &str) -> bool {
     if version == http::Version::HTTP_11 {
         return name.len() != 8 || !name.eq_ignore_ascii_case("priority");
     }
-    if is_connection_specific(name.as_bytes(), value.as_bytes()) {
+    if !request_allows(name.as_bytes(), value.as_bytes()) {
         return false;
     }
     match name.len() {
@@ -230,11 +230,17 @@ pub(crate) fn sent_on(version: http::Version, name: &str, value: &str) -> bool {
     }
 }
 
-/// Whether a field is connection-specific under RFC 9113 section 8.2.2 and so never travels on HTTP/2 or HTTP/3.
+/// Whether an HTTP/2 or HTTP/3 request may carry a field: RFC 9113 section 8.2.2 allows only `te: trailers` among connection-specific fields.
 #[inline]
-pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
+pub(crate) fn request_allows(name: &[u8], value: &[u8]) -> bool {
+    !is_connection_specific(name) || (name.len() == 2 && value == b"trailers")
+}
+
+/// Whether a field name is connection-specific under RFC 9113 section 8.2.2.
+#[inline]
+pub(crate) fn is_connection_specific(name: &[u8]) -> bool {
     match name.len() {
-        2 => name.eq_ignore_ascii_case(b"te") && value != b"trailers",
+        2 => name.eq_ignore_ascii_case(b"te"),
         7 => name.eq_ignore_ascii_case(b"upgrade"),
         10 => name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive"),
         16 => name.eq_ignore_ascii_case(b"proxy-connection"),

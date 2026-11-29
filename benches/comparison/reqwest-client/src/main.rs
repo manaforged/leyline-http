@@ -240,7 +240,7 @@ async fn main() {
                 let t0 = Instant::now();
                 let resp = if gateway {
                     let seq = (index * per + step) as u64;
-                    let req_url = format!("{u}api/v1/items/{seq}");
+                    let req_url = gateway::item_url(&u, seq);
                     let req_id = gateway::request_id(seq);
                     let resp = c
                         .get(req_url.as_str())

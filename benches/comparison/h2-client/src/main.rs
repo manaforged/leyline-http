@@ -215,7 +215,7 @@ async fn check_gateway(
     seq: u64,
     expected: &[u8],
 ) -> SendRequest<Bytes> {
-    let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+    let uri: Uri = gateway::item_url(base, seq).parse().expect("uri");
     let mut req = build_request(&uri);
     req.headers_mut().insert(
         http::header::HeaderName::from_static(gateway::REQUEST_ID),

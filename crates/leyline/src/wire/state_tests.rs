@@ -30,20 +30,20 @@ fn rejects_connection_specific_response_headers() {
 }
 
 #[test]
-fn enforces_te_trailers_case_sensitively() {
+fn rejects_te_in_responses_because_only_requests_may_carry_it() {
     for prevalidated in [false, true] {
         let ok = read_head(
             &[
                 (b"content-type", b"text/plain"),
                 (b"etag", b"\"v1\""),
                 (b"x-request-id", b"req-1"),
-                (b"te", b"trailers"),
             ],
             prevalidated,
         );
         assert!(ok.is_ok());
 
         for bad in [
+            &b"trailers"[..],
             &b"Trailers"[..],
             &b"trailers, deflate"[..],
             &b"gzip"[..],
@@ -51,7 +51,7 @@ fn enforces_te_trailers_case_sensitively() {
         ] {
             let err = read_head(&[(b"te", bad)], prevalidated)
                 .err()
-                .expect("non-trailers te value must be rejected");
+                .expect("a response te field must be rejected");
             assert_eq!(err, "response contains connection-specific fields");
         }
     }
