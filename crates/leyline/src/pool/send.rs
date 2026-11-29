@@ -355,13 +355,15 @@ pub(crate) fn answered(
 ) -> TransportResponse {
     let answered = Instant::now();
     let waited = answered.saturating_duration_since(send_started);
+    let send_span = ResponseTiming::span(waited);
+    let total_span = if send_started == started {
+        send_span
+    } else {
+        ResponseTiming::span(answered.saturating_duration_since(started))
+    };
     trace::head(host, resp.status.as_u16(), resp.version, &resp.headers);
     resp.tls = Some(tls);
-    resp.timing = ResponseTiming::measured(
-        connect_ms,
-        ResponseTiming::span(waited),
-        ResponseTiming::span(answered.saturating_duration_since(started)),
-    );
+    resp.timing = ResponseTiming::measured(connect_ms, send_span, total_span);
     resp
 }
 

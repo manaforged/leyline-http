@@ -1,7 +1,6 @@
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use foldhash::HashMap;
 
 use super::huffman;
@@ -332,21 +331,23 @@ impl Encoder {
     fn encode_literal_indexed_name(&mut self, name_index: usize, value: &str, dst: &mut Vec<u8>) {
         integer::encode(name_index, 6, 0x40, dst);
         encode_string(value, dst);
-        let name = table::lookup(name_index, &self.dynamic)
-            .map(|(name, _)| name)
-            .unwrap_or_default();
+        let value_bytes = value.as_bytes();
+        let name_valid = table::entry(name_index, &self.dynamic).is_some_and(|(_, _, nv, _)| nv);
+        let valid = crate::wire::is_valid_h2_field_with(name_valid, value_bytes);
         self.dynamic
-            .insert(name, Bytes::copy_from_slice(value.as_bytes()));
+            .insert_indexed_name(name_index, value_bytes, name_valid, valid);
     }
 
     fn encode_literal_new_name(&mut self, name: &str, value: &str, dst: &mut Vec<u8>) {
         dst.push(0x40);
         encode_string(name, dst);
         encode_string(value, dst);
-        self.dynamic.insert(
-            Bytes::copy_from_slice(name.as_bytes()),
-            Bytes::copy_from_slice(value.as_bytes()),
-        );
+        let name_bytes = name.as_bytes();
+        let value_bytes = value.as_bytes();
+        let name_valid = crate::wire::is_valid_h2_name(name_bytes);
+        let valid = crate::wire::is_valid_h2_field_with(name_valid, value_bytes);
+        self.dynamic
+            .insert_slices(name_bytes, value_bytes, name_valid, valid);
     }
 }
 

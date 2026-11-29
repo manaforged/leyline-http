@@ -58,6 +58,7 @@ impl Session {
             fut,
             timer,
             span,
+            coarse_fresh: true,
         }
     }
 
@@ -242,6 +243,7 @@ pin_project_lite::pin_project! {
         fut: AttemptInner,
         timer: Option<Timer>,
         span: tracing::Span,
+        coarse_fresh: bool,
     }
 }
 
@@ -274,7 +276,14 @@ impl std::future::Future for Guarded {
         } else {
             let timed_out = match this.timer.as_mut() {
                 Some(Timer::Exact(sleep)) => sleep.as_mut().poll(cx).is_ready(),
-                Some(Timer::Coarse(at)) => tokio::time::Instant::now() >= *at,
+                Some(Timer::Coarse(at)) => {
+                    if *this.coarse_fresh {
+                        *this.coarse_fresh = false;
+                        false
+                    } else {
+                        tokio::time::Instant::now() >= *at
+                    }
+                }
                 None => false,
             };
             if timed_out {
@@ -291,7 +300,9 @@ impl std::future::Future for Guarded {
                 }
             }
         };
-        trace::done(out.as_ref().map(|_| ()));
+        if this.session.traces() {
+            trace::done(out.as_ref().map(|_| ()));
+        }
         std::task::Poll::Ready(out)
     }
 }

@@ -128,6 +128,7 @@ pub(crate) fn pack_field(dst: &mut BytesMut, name: &[u8], value: &[u8]) {
     if let Some(need) = 8usize
         .checked_add(name.len())
         .and_then(|n| n.checked_add(value.len()))
+        && dst.capacity() - dst.len() < need
     {
         dst.reserve(need);
     }
@@ -136,23 +137,26 @@ pub(crate) fn pack_field(dst: &mut BytesMut, name: &[u8], value: &[u8]) {
     dst.extend_from_slice(value);
 }
 
+#[inline]
+fn next_packed<'a>(data: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    if data.len() < 8 {
+        return None;
+    }
+    let nlen = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    let vlen = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    let rest = &data[8..];
+    let total = nlen.checked_add(vlen)?;
+    if rest.len() < total {
+        return None;
+    }
+    let name = &rest[..nlen];
+    let value = &rest[nlen..total];
+    *data = &rest[total..];
+    Some((name, value))
+}
+
 fn iter_packed(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    std::iter::from_fn(move || {
-        if data.len() < 8 {
-            return None;
-        }
-        let nlen = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-        let vlen = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
-        let rest = &data[8..];
-        let total = nlen.checked_add(vlen)?;
-        if rest.len() < total {
-            return None;
-        }
-        let name = &rest[..nlen];
-        let value = &rest[nlen..total];
-        data = &rest[total..];
-        Some((name, value))
-    })
+    std::iter::from_fn(move || next_packed(&mut data))
 }
 
 fn build_packed(data: &[u8]) -> HeaderMap {
@@ -345,28 +349,55 @@ fn build(head: &Bytes) -> HeaderMap {
 }
 
 #[inline]
-fn find_packed_value<'a>(data: &'a [u8], name: &str, wanted: &[u8]) -> Option<&'a [u8]> {
-    if !crate::util::has_ascii_uppercase(name) {
-        iter_packed(data)
-            .find(|(k, _)| *k == wanted)
-            .map(|(_, v)| v)
-    } else {
-        iter_packed(data)
-            .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
-            .map(|(_, v)| v)
+fn find_packed_value<'a>(mut data: &'a [u8], name: &str, wanted: &[u8]) -> Option<&'a [u8]> {
+    let lower = !crate::util::has_ascii_uppercase(name);
+    let wlen = wanted.len();
+    while let Some((k, v)) = next_packed(&mut data) {
+        if k.len() == wlen
+            && if lower {
+                k == wanted
+            } else {
+                k.eq_ignore_ascii_case(wanted)
+            }
+        {
+            return Some(v);
+        }
     }
+    None
 }
 
+#[inline]
 pub(crate) fn text(value: &[u8]) -> Option<&str> {
-    if value
-        .iter()
-        .all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
-    {
+    if is_valid_ascii_header_bytes(value) {
         // SAFETY: every byte is in `0x20..=0x7e` or `0x09`, which is valid ASCII and therefore valid UTF-8.
         Some(unsafe { std::str::from_utf8_unchecked(value) })
     } else {
         None
     }
+}
+
+#[inline]
+pub(super) fn swar_all_vchar_or_space(chunk: &[u8; 8]) -> bool {
+    let w = u64::from_ne_bytes(*chunk);
+    const HI: u64 = 0x8080_8080_8080_8080;
+    ((w | w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101)) & HI) == 0
+}
+
+#[inline]
+fn is_valid_ascii_header_bytes(value: &[u8]) -> bool {
+    let (chunks, remainder) = value.as_chunks::<8>();
+    for chunk in chunks {
+        if !swar_all_vchar_or_space(chunk)
+            && !chunk
+                .iter()
+                .all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
+        {
+            return false;
+        }
+    }
+    remainder
+        .iter()
+        .all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
 }
 
 impl Default for Fields {

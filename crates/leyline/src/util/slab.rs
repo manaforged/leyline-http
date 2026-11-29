@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::thread::LocalKey;
 
-const SLAB_CAP: usize = 16;
+const SLAB_CAP: usize = 64;
 
 pub(crate) struct SlabPool<T> {
     slots: [Option<Box<Option<T>>>; SLAB_CAP],

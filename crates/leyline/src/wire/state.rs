@@ -238,11 +238,9 @@ pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
     }
     let (chunks, remainder) = value.as_chunks::<8>();
     for chunk in chunks {
-        let w = u64::from_ne_bytes(*chunk);
-        const HI: u64 = 0x8080_8080_8080_8080;
-        let not_vchar =
-            (w | w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101)) & HI;
-        if not_vchar != 0 && !chunk.iter().copied().all(is_valid_h2_value_byte) {
+        if !super::fields::swar_all_vchar_or_space(chunk)
+            && !chunk.iter().copied().all(is_valid_h2_value_byte)
+        {
             return false;
         }
     }

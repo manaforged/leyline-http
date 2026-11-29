@@ -1,4 +1,5 @@
-use bytes::{Bytes, BytesMut};
+#[cfg(any(test, feature = "bench-internals"))]
+use bytes::Bytes;
 
 use super::huffman;
 use super::integer;
@@ -8,7 +9,6 @@ use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 type Indexed<'a> = (&'a [u8], &'a [u8], bool, usize);
 
 const MAX_TABLE_SIZE_UPDATES: u8 = 2;
-const VALUE_SLAB_SIZE: usize = 32 * 1024;
 
 pub struct Decoder {
     dynamic: DynamicTable,
@@ -16,7 +16,6 @@ pub struct Decoder {
     max_header_list_size: usize,
     name_scratch: Vec<u8>,
     value_scratch: Vec<u8>,
-    value_slab: BytesMut,
 }
 
 #[cfg(any(test, feature = "bench-internals"))]
@@ -40,7 +39,6 @@ impl Decoder {
             max_header_list_size: crate::wire::DEFAULT_MAX_HEADER_LIST_BYTES,
             name_scratch: Vec::new(),
             value_scratch: Vec::new(),
-            value_slab: BytesMut::new(),
         }
     }
 
@@ -193,25 +191,33 @@ impl Decoder {
             integer::decode(byte & mask, prefix_bits, &src[offset..]).map_err(|e| e.to_string())?;
         offset += consumed;
 
-        let (name_slice, name_valid): (&[u8], bool) = if name_index == 0 {
-            let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
-            offset += consumed;
-            (s, crate::wire::is_valid_h2_name(s))
-        } else if name_index < table::STATIC_TABLE.len() {
-            (
-                table::STATIC_TABLE[name_index].0.as_bytes(),
-                table::is_valid_static_index(name_index),
-            )
-        } else {
-            let (n, _, valid, _) = table::entry(name_index, &self.dynamic)
-                .ok_or_else(|| format!("invalid name index {name_index}"))?;
-            (n, valid)
-        };
+        let (name_len, name_valid, name_range): (usize, bool, Option<(usize, usize)>) =
+            if name_index == 0 {
+                let before = offset;
+                let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
+                offset += consumed;
+                let range = if src[before] & 0x80 == 0 {
+                    Some((before + consumed - s.len(), before + consumed))
+                } else {
+                    None
+                };
+                (s.len(), crate::wire::is_valid_h2_name(s), range)
+            } else if name_index < table::STATIC_TABLE.len() {
+                (
+                    table::STATIC_TABLE[name_index].0.len(),
+                    table::is_valid_static_index(name_index),
+                    None,
+                )
+            } else {
+                let (n, _, valid, _) = table::entry(name_index, &self.dynamic)
+                    .ok_or_else(|| format!("invalid name index {name_index}"))?;
+                (n.len(), valid, None)
+            };
 
         let (value_slice, consumed) = decode_string_into(&src[offset..], &mut self.value_scratch)?;
         offset += consumed;
 
-        let total_add = name_slice.len() + value_slice.len();
+        let total_add = name_len + value_slice.len();
         if *total_size + total_add + table::ENTRY_OVERHEAD > self.max_header_list_size {
             *total_size += total_add + table::ENTRY_OVERHEAD;
             return Err(format!(
@@ -221,33 +227,38 @@ impl Decoder {
         }
         *total_size += total_add + table::ENTRY_OVERHEAD;
         let valid = crate::wire::is_valid_h2_field_with(name_valid, value_slice);
+        let name_slice: &[u8] = if name_index == 0 {
+            match name_range {
+                Some((s, e)) => &src[s..e],
+                None => self.name_scratch.as_slice(),
+            }
+        } else if name_index < table::STATIC_TABLE.len() {
+            table::STATIC_TABLE[name_index].0.as_bytes()
+        } else {
+            table::entry(name_index, &self.dynamic)
+                .expect("invariant: validated dynamic name index above")
+                .0
+        };
         each(name_slice, value_slice, valid);
         if add_to_table {
             let entry_size = total_add + table::ENTRY_OVERHEAD;
             if entry_size > self.dynamic.max_size() {
                 self.dynamic.clear_oversized();
+            } else if name_index == 0 {
+                let literal_name = match name_range {
+                    Some((s, e)) => &src[s..e],
+                    None => self.name_scratch.as_slice(),
+                };
+                self.dynamic
+                    .insert_slices(literal_name, value_slice, name_valid, valid);
             } else {
-                let name = table::name_bytes(name_index, &self.dynamic)
-                    .unwrap_or_else(|| alloc_from_slab(&mut self.value_slab, name_slice));
-                let value = alloc_from_slab(&mut self.value_slab, value_slice);
-                self.dynamic.insert_checked(name, value, name_valid, valid);
+                self.dynamic
+                    .insert_indexed_name(name_index, value_slice, name_valid, valid);
             }
         }
 
         Ok(offset - pos)
     }
-}
-
-#[inline]
-fn alloc_from_slab(slab: &mut BytesMut, value_slice: &[u8]) -> Bytes {
-    if value_slice.len() > VALUE_SLAB_SIZE {
-        return Bytes::copy_from_slice(value_slice);
-    }
-    if slab.capacity() - slab.len() < value_slice.len() && !slab.try_reclaim(VALUE_SLAB_SIZE) {
-        *slab = BytesMut::with_capacity(VALUE_SLAB_SIZE);
-    }
-    slab.extend_from_slice(value_slice);
-    slab.split_to(value_slice.len()).freeze()
 }
 
 #[inline]
