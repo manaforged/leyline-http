@@ -82,6 +82,22 @@ pub struct KtlsKeys {
     pub read: KtlsDirection,
     /// Transmit (client -> server) key, IV, and sequence number.
     pub write: KtlsDirection,
+    suite: Suite,
+    read_secret: Vec<u8>,
+    write_secret: Vec<u8>,
+    key_updates: u8,
+}
+
+// SAFETY: `Suite` holds pointers to static BoringSSL AEAD/MD tables.
+unsafe impl Send for KtlsKeys {}
+// SAFETY: `KtlsKeys` has no interior mutability.
+unsafe impl Sync for KtlsKeys {}
+
+impl Drop for KtlsKeys {
+    fn drop(&mut self) {
+        cleanse(&mut self.read_secret);
+        cleanse(&mut self.write_secret);
+    }
 }
 
 impl KtlsKeys {
@@ -90,22 +106,21 @@ impl KtlsKeys {
     pub fn new(ssl: &SslRef) -> Option<Self> {
         let (suite, cipher, mut read_secret, mut write_secret, read_seq, write_seq) =
             extract_traffic_secrets(ssl)?;
-        let read = suite.expand_key_iv(&read_secret);
-        cleanse(&mut read_secret);
-        let (mut read_key, mut read_iv) = match read {
+        let (mut read_key, mut read_iv) = match suite.expand_key_iv(&read_secret) {
             Ok(pair) => pair,
             Err(_) => {
+                cleanse(&mut read_secret);
                 cleanse(&mut write_secret);
                 return None;
             }
         };
-        let write = suite.expand_key_iv(&write_secret);
-        cleanse(&mut write_secret);
-        let (write_key, write_iv) = match write {
+        let (write_key, write_iv) = match suite.expand_key_iv(&write_secret) {
             Ok(pair) => pair,
             Err(_) => {
                 cleanse(&mut read_key);
                 cleanse(&mut read_iv);
+                cleanse(&mut read_secret);
+                cleanse(&mut write_secret);
                 return None;
             }
         };
@@ -121,16 +136,60 @@ impl KtlsKeys {
                 iv: write_iv,
                 seq: write_seq,
             },
+            suite,
+            read_secret,
+            write_secret,
+            key_updates: 0,
         })
+    }
+
+    /// Advances the receive traffic secret and key/IV for a TLS 1.3 `KeyUpdate`.
+    pub fn rekey_read(&mut self) -> Result<(), ErrorStack> {
+        if self.key_updates >= MAX_KEY_UPDATES {
+            return Err(ErrorStack::internal_error_str("too many TLS key updates"));
+        }
+        let mut next_secret =
+            self.suite
+                .expand(&self.read_secret, b"traffic upd", self.read_secret.len())?;
+        let (key, iv) = match self.suite.expand_key_iv(&next_secret) {
+            Ok(pair) => pair,
+            Err(err) => {
+                cleanse(&mut next_secret);
+                return Err(err);
+            }
+        };
+        self.key_updates += 1;
+        cleanse(&mut self.read_secret);
+        self.read_secret = next_secret;
+        self.read = KtlsDirection { key, iv, seq: 0 };
+        Ok(())
+    }
+
+    /// Advances the transmit traffic secret and key/IV for a TLS 1.3 `KeyUpdate`.
+    pub fn rekey_write(&mut self) -> Result<(), ErrorStack> {
+        let mut next_secret =
+            self.suite
+                .expand(&self.write_secret, b"traffic upd", self.write_secret.len())?;
+        let (key, iv) = match self.suite.expand_key_iv(&next_secret) {
+            Ok(pair) => pair,
+            Err(err) => {
+                cleanse(&mut next_secret);
+                return Err(err);
+            }
+        };
+        cleanse(&mut self.write_secret);
+        self.write_secret = next_secret;
+        self.write = KtlsDirection { key, iv, seq: 0 };
+        Ok(())
     }
 }
 
 /// Feeds a single TLS 1.3 `NewSessionTicket` handshake message back into BoringSSL.
-pub fn process_new_session_ticket(ssl: &SslRef, message: &[u8]) -> Result<(), ErrorStack> {
+pub fn process_new_session_ticket(ssl: &mut SslRef, message: &[u8]) -> Result<(), ErrorStack> {
     if message.first().copied() != Some(NEW_SESSION_TICKET) {
         return Err(ErrorStack::get());
     }
-    // SAFETY: `ssl` is live and `message` covers its length.
+    // SAFETY: `ssl` is exclusively borrowed and live, and `message` covers its length.
     cvt(unsafe { ffi::SSL_process_post_handshake(ssl.as_ptr(), message.as_ptr(), message.len()) })
 }
 
@@ -399,9 +458,15 @@ impl Records {
     }
 
     fn prepare(ssl: &SslRef) -> Option<(Suite, Direction, Direction)> {
-        let (suite, _, read_secret, write_secret, read_seq, write_seq) =
+        let (suite, _, read_secret, mut write_secret, read_seq, write_seq) =
             extract_traffic_secrets(ssl)?;
-        let read = Direction::new(&suite, read_secret, read_seq).ok()?;
+        let read = match Direction::new(&suite, read_secret, read_seq) {
+            Ok(read) => read,
+            Err(_) => {
+                cleanse(&mut write_secret);
+                return None;
+            }
+        };
         let write = Direction::new(&suite, write_secret, write_seq).ok()?;
         Some((suite, read, write))
     }
@@ -551,15 +616,12 @@ impl Records {
     /// Applies one whole post-handshake message: a session ticket goes to the SSL, and a KeyUpdate replaces the read key.
     pub fn post_handshake(
         &mut self,
-        ssl: &SslRef,
+        ssl: &mut SslRef,
         message: &[u8],
     ) -> Result<PostHandshake, ErrorStack> {
         match message.first().copied() {
             Some(NEW_SESSION_TICKET) => {
-                // SAFETY: `ssl` is live and `message` covers its length.
-                cvt(unsafe {
-                    ffi::SSL_process_post_handshake(ssl.as_ptr(), message.as_ptr(), message.len())
-                })?;
+                process_new_session_ticket(ssl, message)?;
                 Ok(PostHandshake::Done)
             }
             Some(KEY_UPDATE)

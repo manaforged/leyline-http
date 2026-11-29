@@ -40,6 +40,17 @@ pub type HeaderPair = (std::borrow::Cow<'static, str>, crate::header_str::Header
 
 pub(crate) type EarlyHints = std::sync::Arc<dyn Fn(&HeaderMap) + Send + Sync>;
 
+pub(crate) fn deliver_early_hints(status: StatusCode, headers: Fields, hook: Option<&EarlyHints>) {
+    if status == StatusCode::EARLY_HINTS
+        && let Some(hook) = hook
+    {
+        let map = headers.into_map();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&map))).is_err() {
+            tracing::warn!(target: "leyline::early_hints", "early_hints callback panicked");
+        }
+    }
+}
+
 pub(crate) const DEFAULT_MAX_BODY_SIZE: usize = 100 * 1024 * 1024;
 pub(crate) const NO_SIZE_CAP: usize = usize::MAX;
 pub(crate) const DEFAULT_MAX_HEADER_LIST_BYTES: usize = 256 * 1024;

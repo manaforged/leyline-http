@@ -171,14 +171,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 {
                     return self.reset_state_err(stream_id, error);
                 }
-                if status == http::StatusCode::EARLY_HINTS
-                    && let Some(hook) = actor
+                crate::wire::deliver_early_hints(
+                    status,
+                    headers,
+                    actor
                         .extras
                         .as_deref()
-                        .and_then(|extras| extras.early_hints.as_ref())
-                {
-                    hook(&headers.into_map());
-                }
+                        .and_then(|extras| extras.early_hints.as_ref()),
+                );
                 Ok(())
             }
             Ok(ResponseBlock::Final {

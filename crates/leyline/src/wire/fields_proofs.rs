@@ -17,6 +17,15 @@ fn iter_packed_never_panics_or_overflows_on_arbitrary_bytes() {
         count += 1;
         assert!(count <= 3);
     }
+    if len >= 8 {
+        let nlen = u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as usize;
+        let vlen = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]) as usize;
+        if let Some(total) = nlen.checked_add(vlen)
+            && total <= len - 8
+        {
+            assert!(count >= 1);
+        }
+    }
 }
 
 #[kani::proof]

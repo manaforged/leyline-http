@@ -27,12 +27,14 @@ where
         }
         let (status, minor, scanned) = classify(&buf[..header_end], &mut state)?;
         if state != ResponseState::Final {
-            if status == http::StatusCode::EARLY_HINTS.as_u16()
-                && let Some(hook) = early_hints
-            {
+            if status == http::StatusCode::EARLY_HINTS.as_u16() && early_hints.is_some() {
                 let seen = scanned.seen();
                 let headers = Fields::raw(Bytes::copy_from_slice(&buf[..header_end]), seen);
-                hook(&headers.into_map());
+                crate::wire::deliver_early_hints(
+                    http::StatusCode::EARLY_HINTS,
+                    headers,
+                    early_hints,
+                );
             }
             buf.advance(body_start);
             continue;

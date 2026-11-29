@@ -70,11 +70,7 @@ impl H3Stream {
     pub(super) fn headers(&mut self, list: &[quiche::h3::Header]) -> Result<(), &'static str> {
         match response_block(&mut self.response, list)? {
             ResponseBlock::Informational { status, headers } => {
-                if status == http::StatusCode::EARLY_HINTS
-                    && let Some(hook) = self.early_hints.as_ref()
-                {
-                    hook(&headers.into_map());
-                }
+                crate::wire::deliver_early_hints(status, headers, self.early_hints.as_ref());
             }
             ResponseBlock::Final {
                 status,

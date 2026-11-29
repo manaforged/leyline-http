@@ -194,7 +194,7 @@ impl SslStream<tokio::net::TcpStream> {
         }
         let (bridge, ssl) = self.0.detach();
         let (stream, _, _) = bridge.into_parts();
-        Ok(KtlsStream::new(stream, ssl))
+        Ok(KtlsStream::new(stream, ssl, keys))
     }
 }
 

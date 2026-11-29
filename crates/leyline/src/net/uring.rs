@@ -391,17 +391,19 @@ impl Ring {
         Ok(())
     }
 
-    /// Submits queued SQEs and waits for at least `min_complete` completions.
+    /// Submits all queued and previously unconsumed SQEs and waits for at least `min_complete` completions.
     pub fn submit_and_wait(&mut self, min_complete: u32) -> io::Result<usize> {
-        let to_submit = self.sq_pending;
-        if to_submit > 0 {
-            // SAFETY: `sq_tail` points into the mapped SQ ring owned by `self`.
-            unsafe {
-                let tail = (*self.sq_tail).load(Ordering::Relaxed);
-                (*self.sq_tail).store(tail.wrapping_add(to_submit), Ordering::Release);
+        // SAFETY: `sq_head` and `sq_tail` point into the mapped SQ ring owned by `self`.
+        let to_submit = unsafe {
+            let head = (*self.sq_head).load(Ordering::Acquire);
+            let tail = (*self.sq_tail).load(Ordering::Relaxed);
+            let new_tail = tail.wrapping_add(self.sq_pending);
+            if self.sq_pending > 0 {
+                (*self.sq_tail).store(new_tail, Ordering::Release);
+                self.sq_pending = 0;
             }
-            self.sq_pending = 0;
-        }
+            new_tail.wrapping_sub(head)
+        };
         let flags = if min_complete > 0 || self.deferred_taskrun {
             IORING_ENTER_GETEVENTS
         } else {
@@ -426,10 +428,10 @@ impl Ring {
         }
     }
 
-    /// Pops the next completed entry from the CQ ring, if any.
+    /// Pops the next completed entry from the CQ ring, transferring any completed `PBUF_RING` buffer to user ownership.
     pub fn pop_cqe(&mut self) -> Option<Cqe> {
         // SAFETY: `cq_head`, `cq_tail`, and `cqes` point into the mapped CQ ring owned by `self`.
-        unsafe {
+        let cqe = unsafe {
             let head = (*self.cq_head).load(Ordering::Relaxed);
             let tail = (*self.cq_tail).load(Ordering::Acquire);
             if head == tail {
@@ -437,8 +439,14 @@ impl Ring {
             }
             let cqe = *self.cqes.add((head & self.cq_mask) as usize);
             (*self.cq_head).store(head.wrapping_add(1), Ordering::Release);
-            Some(cqe)
+            cqe
+        };
+        if let Some(bid) = cqe.buffer_id()
+            && let Some(pbuf) = self.pbuf.as_mut()
+        {
+            pbuf.mark_user_owned(bid);
         }
+        Some(cqe)
     }
 }
 
@@ -466,6 +474,7 @@ struct PbufRing {
     tail: u16,
     buf_size: usize,
     storage: Vec<u8>,
+    user_owned: Vec<bool>,
 }
 
 #[inline]
@@ -490,9 +499,13 @@ impl PbufRing {
                 "pbuf ring entries must be a power of two and 0 < buf_size <= u32::MAX",
             ));
         }
-        let total_bytes = usize::from(entries).checked_mul(buf_size).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "pbuf ring storage overflow")
-        })?;
+        let total_bytes = usize::from(entries)
+            .checked_mul(buf_size)
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "pbuf ring storage overflow")
+            })?;
+        let storage = vec![0u8; total_bytes];
         let ring_len = (usize::from(entries) * std::mem::size_of::<IoUringBuf>()).max(4096);
         // SAFETY: anonymous page-aligned mapping owned by `PbufRing` for the kernel pbuf ring.
         let raw = unsafe {
@@ -542,7 +555,8 @@ impl PbufRing {
             mask: entries - 1,
             tail: 0,
             buf_size,
-            storage: vec![0u8; total_bytes],
+            storage,
+            user_owned: vec![true; usize::from(entries)],
         };
         for bid in 0..entries {
             pbuf.recycle(bid);
@@ -551,19 +565,33 @@ impl PbufRing {
     }
 
     #[inline]
+    fn mark_user_owned(&mut self, bid: u16) {
+        if let Some(slot) = self.user_owned.get_mut(usize::from(bid)) {
+            *slot = true;
+        }
+    }
+
+    #[inline]
     pub(crate) fn slice(&self, bid: u16, len: usize) -> Option<&[u8]> {
+        if self.user_owned.get(usize::from(bid)) != Some(&true) {
+            return None;
+        }
         let (start, end) = pbuf_slice_bounds(self.entries, self.buf_size, bid, len)?;
         Some(&self.storage[start..end])
     }
 
     #[inline]
     pub(crate) fn recycle(&mut self, bid: u16) -> bool {
-        if bid >= self.entries {
+        let Some(owned) = self.user_owned.get_mut(usize::from(bid)) else {
+            return false;
+        };
+        if !*owned {
             return false;
         }
+        *owned = false;
         let slot = usize::from(self.tail & self.mask);
         let addr = self.storage.as_ptr() as u64 + (usize::from(bid) * self.buf_size) as u64;
-        // SAFETY: `bid < self.entries` so `addr` is in `self.storage`; `slot <= self.mask` is within `ring_ptr`; tail lives at offset 14 of entry 0 per kernel ABI (`io_uring_buf_ring`).
+        // SAFETY: `bid < self.entries` was user-owned and is now handed exclusively back to the kernel; `slot <= self.mask` is within `ring_ptr`; tail lives at offset 14 of entry 0 per kernel ABI (`io_uring_buf_ring`).
         unsafe {
             let entry = self.ring_ptr.add(slot);
             (*entry).addr = addr;
@@ -683,6 +711,14 @@ mod tests {
             }
             assert_eq!(received.as_slice(), reply);
         }
+        assert!(
+            !ring.recycle_pbuf(0),
+            "kernel-owned bid must not be double-recycled"
+        );
+        assert!(
+            ring.pbuf_slice(0, 1).is_none(),
+            "kernel-owned bid must not be readable"
+        );
         assert!(!ring.recycle_pbuf(16), "out-of-range bid must be rejected");
         assert!(ring.pbuf_slice(16, 1).is_none());
 

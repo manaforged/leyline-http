@@ -8,7 +8,12 @@ fn pbuf_ring_index_and_bounds_never_overflow_or_oob() {
     let buf_shift: u8 = kani::any();
     kani::assume(buf_shift <= 20);
     let buf_size: usize = 1usize << buf_shift;
-    let total_bytes = usize::from(entries) * buf_size;
+    let Some(total_bytes) = usize::from(entries)
+        .checked_mul(buf_size)
+        .filter(|&n| n <= isize::MAX as usize)
+    else {
+        return;
+    };
 
     let bid: u16 = kani::any();
     let len: usize = kani::any();
