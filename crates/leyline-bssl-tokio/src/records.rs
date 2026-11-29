@@ -212,7 +212,7 @@ impl<S> RecordStream<S> {
             let message: Vec<u8> = self.handshake.drain(..4 + len).collect();
             if self
                 .records
-                .post_handshake(&self.ssl, &message)
+                .post_handshake(&mut self.ssl, &message)
                 .map_err(invalid)?
                 == PostHandshake::UpdateRequested
             {

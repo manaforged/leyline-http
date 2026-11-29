@@ -90,15 +90,36 @@ impl Drop for Tls12CryptoInfoChaCha20Poly1305 {
     }
 }
 
+fn set_info<T>(fd: RawFd, opt: libc::c_int, info: T) -> io::Result<()> {
+    // SAFETY: `info` matches the Linux UAPI `SOL_TLS` crypto-info struct for `opt` and lives across the call.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            SOL_TLS,
+            opt,
+            (&raw const info).cast::<libc::c_void>(),
+            size_of::<T>() as libc::socklen_t,
+        )
+    };
+    drop(info);
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn set_tls_direction(
     fd: RawFd,
     opt: libc::c_int,
     cipher: KtlsCipher,
     dir: &KtlsDirection,
 ) -> io::Result<()> {
-    let ret = match cipher {
-        KtlsCipher::Aes128Gcm => {
-            let info = Tls12CryptoInfoAesGcm128 {
+    match cipher {
+        KtlsCipher::Aes128Gcm => set_info(
+            fd,
+            opt,
+            Tls12CryptoInfoAesGcm128 {
                 info: TlsCryptoInfo {
                     version: TLS_1_3_VERSION,
                     cipher_type: TLS_CIPHER_AES_GCM_128,
@@ -107,22 +128,12 @@ fn set_tls_direction(
                 key: dir.key().try_into().expect("16-byte AES-128 key"),
                 salt: dir.iv()[0..4].try_into().expect("4-byte GCM salt"),
                 rec_seq: dir.seq().to_be_bytes(),
-            };
-            // SAFETY: `info` matches Linux UAPI `tls12_crypto_info_aes_gcm_128`.
-            let rc = unsafe {
-                libc::setsockopt(
-                    fd,
-                    SOL_TLS,
-                    opt,
-                    (&raw const info).cast::<libc::c_void>(),
-                    size_of::<Tls12CryptoInfoAesGcm128>() as libc::socklen_t,
-                )
-            };
-            drop(info);
-            rc
-        }
-        KtlsCipher::Aes256Gcm => {
-            let info = Tls12CryptoInfoAesGcm256 {
+            },
+        ),
+        KtlsCipher::Aes256Gcm => set_info(
+            fd,
+            opt,
+            Tls12CryptoInfoAesGcm256 {
                 info: TlsCryptoInfo {
                     version: TLS_1_3_VERSION,
                     cipher_type: TLS_CIPHER_AES_GCM_256,
@@ -131,22 +142,12 @@ fn set_tls_direction(
                 key: dir.key().try_into().expect("32-byte AES-256 key"),
                 salt: dir.iv()[0..4].try_into().expect("4-byte GCM salt"),
                 rec_seq: dir.seq().to_be_bytes(),
-            };
-            // SAFETY: `info` matches Linux UAPI `tls12_crypto_info_aes_gcm_256`.
-            let rc = unsafe {
-                libc::setsockopt(
-                    fd,
-                    SOL_TLS,
-                    opt,
-                    (&raw const info).cast::<libc::c_void>(),
-                    size_of::<Tls12CryptoInfoAesGcm256>() as libc::socklen_t,
-                )
-            };
-            drop(info);
-            rc
-        }
-        KtlsCipher::ChaCha20Poly1305 => {
-            let info = Tls12CryptoInfoChaCha20Poly1305 {
+            },
+        ),
+        KtlsCipher::ChaCha20Poly1305 => set_info(
+            fd,
+            opt,
+            Tls12CryptoInfoChaCha20Poly1305 {
                 info: TlsCryptoInfo {
                     version: TLS_1_3_VERSION,
                     cipher_type: TLS_CIPHER_CHACHA20_POLY1305,
@@ -154,25 +155,8 @@ fn set_tls_direction(
                 iv: *dir.iv(),
                 key: dir.key().try_into().expect("32-byte ChaCha20 key"),
                 rec_seq: dir.seq().to_be_bytes(),
-            };
-            // SAFETY: `info` matches Linux UAPI `tls12_crypto_info_chacha20_poly1305`.
-            let rc = unsafe {
-                libc::setsockopt(
-                    fd,
-                    SOL_TLS,
-                    opt,
-                    (&raw const info).cast::<libc::c_void>(),
-                    size_of::<Tls12CryptoInfoChaCha20Poly1305>() as libc::socklen_t,
-                )
-            };
-            drop(info);
-            rc
-        }
-    };
-    if ret == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+            },
+        ),
     }
 }
 
@@ -219,9 +203,11 @@ pub(crate) fn install_ktls(fd: RawFd, keys: &KtlsKeys) -> Result<(), KtlsInstall
 pub struct KtlsStream {
     stream: TcpStream,
     ssl: Ssl,
+    keys: KtlsKeys,
     handshake: Vec<u8>,
     pending_alert: Option<u8>,
     eof: bool,
+    failed: bool,
     closing: bool,
 }
 
@@ -229,18 +215,21 @@ impl std::fmt::Debug for KtlsStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KtlsStream")
             .field("eof", &self.eof)
+            .field("failed", &self.failed)
             .finish_non_exhaustive()
     }
 }
 
 impl KtlsStream {
-    pub(crate) fn new(stream: TcpStream, ssl: Ssl) -> Self {
+    pub(crate) fn new(stream: TcpStream, ssl: Ssl, keys: KtlsKeys) -> Self {
         Self {
             stream,
             ssl,
+            keys,
             handshake: Vec::new(),
             pending_alert: None,
             eof: false,
+            failed: false,
             closing: false,
         }
     }
@@ -257,8 +246,9 @@ impl KtlsStream {
         &self.stream
     }
 
-    fn process_handshake(&mut self) -> io::Result<()> {
+    fn process_handshake(&mut self, fd: RawFd) -> io::Result<()> {
         if self.handshake.len() > MAX_HANDSHAKE {
+            self.failed = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "TLS post-handshake message exceeds 64 KiB",
@@ -272,8 +262,32 @@ impl KtlsStream {
                 break;
             }
             let message: Vec<u8> = self.handshake.drain(..4 + len).collect();
-            process_new_session_ticket(&self.ssl, &message)
-                .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+            match message.first().copied() {
+                Some(4) => {
+                    process_new_session_ticket(&mut self.ssl, &message)
+                        .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+                }
+                Some(24) if message.len() == 5 && message[1..4] == [0, 0, 1] && message[4] <= 1 => {
+                    self.keys
+                        .rekey_read()
+                        .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+                    set_tls_direction(fd, TLS_RX, self.keys.cipher, &self.keys.read)?;
+                    if message[4] == 1 {
+                        send_record(fd, HANDSHAKE, &[24, 0, 0, 1, 0])?;
+                        self.keys
+                            .rekey_write()
+                            .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+                        set_tls_direction(fd, TLS_TX, self.keys.cipher, &self.keys.write)?;
+                    }
+                }
+                _ => {
+                    self.failed = true;
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unexpected TLS post-handshake message",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -313,11 +327,10 @@ fn recv_ktls(fd: RawFd, out: &mut [MaybeUninit<u8>]) -> io::Result<(usize, u8)> 
     Ok((n as usize, record_type))
 }
 
-fn send_close_notify(fd: RawFd) -> io::Result<()> {
-    let mut alert = CLOSE_NOTIFY;
+fn send_record(fd: RawFd, record_type: u8, payload: &[u8]) -> io::Result<()> {
     let mut iov = libc::iovec {
-        iov_base: alert.as_mut_ptr().cast::<libc::c_void>(),
-        iov_len: alert.len(),
+        iov_base: payload.as_ptr().cast_mut().cast::<libc::c_void>(),
+        iov_len: payload.len(),
     };
     let mut cmsg_buf = [0u64; 8];
     // SAFETY: zeroed `msghdr` is valid before setting `msg_iov` and `msg_control`.
@@ -335,7 +348,7 @@ fn send_close_notify(fd: RawFd) -> io::Result<()> {
             (*cmsg).cmsg_level = SOL_TLS;
             (*cmsg).cmsg_type = TLS_SET_RECORD_TYPE;
             (*cmsg).cmsg_len = libc::CMSG_LEN(1) as _;
-            *libc::CMSG_DATA(cmsg) = ALERT;
+            *libc::CMSG_DATA(cmsg) = record_type;
         }
     }
     // SAFETY: `fd` is a valid socket; `iov` and `cmsg_buf` live for the call.
@@ -354,6 +367,12 @@ impl AsyncRead for KtlsStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TLS connection failed after fatal error",
+            )));
+        }
         if this.eof || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
@@ -375,6 +394,13 @@ impl AsyncRead for KtlsStream {
                     )));
                 }
                 Ok((n, APPLICATION_DATA)) => {
+                    if !this.handshake.is_empty() {
+                        this.failed = true;
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "TLS application data interleaved with fragmented handshake",
+                        )));
+                    }
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     unsafe {
                         buf.assume_init(n);
@@ -389,7 +415,7 @@ impl AsyncRead for KtlsStream {
                         std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), n)
                     };
                     this.handshake.extend_from_slice(payload);
-                    this.process_handshake()?;
+                    this.process_handshake(fd)?;
                 }
                 Ok((n, ALERT)) => {
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
@@ -418,6 +444,7 @@ impl AsyncRead for KtlsStream {
                         }
                         [_, USER_CANCELED] => {}
                         [_, code] => {
+                            this.failed = true;
                             return Poll::Ready(Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 format!("TLS peer sent fatal alert {code}"),
@@ -426,6 +453,7 @@ impl AsyncRead for KtlsStream {
                     }
                 }
                 Ok((_, _)) => {
+                    this.failed = true;
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "TLS record has an unknown content type",
@@ -443,7 +471,14 @@ impl AsyncWrite for KtlsStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TLS connection failed after fatal error",
+            )));
+        }
+        Pin::new(&mut this.stream).poll_write(cx, buf)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -456,7 +491,14 @@ impl AsyncWrite for KtlsStream {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write_vectored(cx, bufs)
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "TLS connection failed after fatal error",
+            )));
+        }
+        Pin::new(&mut this.stream).poll_write_vectored(cx, bufs)
     }
 
     #[inline]
@@ -466,12 +508,25 @@ impl AsyncWrite for KtlsStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if !this.closing {
-            this.closing = true;
+        if !this.closing && !this.failed {
             let fd = this.stream.as_raw_fd();
-            let _ = this
-                .stream
-                .try_io(Interest::WRITABLE, || send_close_notify(fd));
+            loop {
+                std::task::ready!(this.stream.poll_write_ready(cx))?;
+                match this
+                    .stream
+                    .try_io(Interest::WRITABLE, || send_record(fd, ALERT, &CLOSE_NOTIFY))
+                {
+                    Ok(()) => {
+                        this.closing = true;
+                        break;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(_) => {
+                        this.closing = true;
+                        break;
+                    }
+                }
+            }
         }
         Pin::new(&mut this.stream).poll_shutdown(cx)
     }
