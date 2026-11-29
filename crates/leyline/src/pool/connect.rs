@@ -265,6 +265,8 @@ pub(crate) fn remote_addr(io: &TlsIo) -> Option<std::net::SocketAddr> {
     match io {
         TlsIo::Boring(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Records(stream) => stream.get_ref().peer_addr().ok(),
+        #[cfg(target_os = "linux")]
+        TlsIo::Ktls(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Blocking(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Nested(stream) => remote_addr(stream.get_ref()),
         #[cfg(unix)]

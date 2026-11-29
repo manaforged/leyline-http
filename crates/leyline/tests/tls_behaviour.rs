@@ -547,3 +547,52 @@ async fn a_key_update_from_the_server_rekeys_both_directions() {
     assert_eq!(reply.bytes().await.unwrap().len(), 100 * 1024);
     assert_eq!(*read_sequence.lock().unwrap(), Some(1));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ktls_tls13_roundtrip_and_large_body() {
+    let (cert, key) = tls_support::self_signed();
+    let der = cert.to_der().expect("cert der");
+    let port = tls_support::tls_server_per_connection(
+        cert,
+        key,
+        Arc::new(AtomicUsize::new(0)),
+        |_| tls_support::HTTP11,
+        |_, mut stream: SslStream<TcpStream>| async move {
+            let mut served = 0;
+            while let Some(length) = read_request(&mut stream).await {
+                served += 1;
+                let payload = if served == 4 {
+                    vec![b'k'; length]
+                } else {
+                    b"ktls-ok".to_vec()
+                };
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                    payload.len()
+                );
+                if stream.write_all(resp_head.as_bytes()).await.is_err()
+                    || stream.write_all(&payload).await.is_err()
+                {
+                    return;
+                }
+            }
+        },
+    )
+    .await;
+    let session = http1_session(bare_trust().ca_der(der).ktls(true));
+    let url = format!("https://127.0.0.1:{port}/");
+    for _ in 0..3 {
+        let reply = session.get(&url).send().await.expect("small kTLS GET");
+        assert_eq!(reply.text().await.expect("small body"), "ktls-ok");
+    }
+    let reply = session
+        .post(&url)
+        .body(vec![b'k'; 64 * 1024])
+        .send()
+        .await
+        .expect("large kTLS POST");
+    let body = reply.bytes().await.expect("large body");
+    assert_eq!(body.len(), 64 * 1024);
+    assert!(body.iter().all(|&b| b == b'k'));
+}

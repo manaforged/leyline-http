@@ -13,6 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 mod async_callbacks;
 mod bridge;
+#[cfg(target_os = "linux")]
+mod ktls;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -20,6 +22,8 @@ mod tests;
 use self::bridge::AsyncStreamBridge;
 
 pub use crate::async_callbacks::SslContextBuilderExt;
+#[cfg(target_os = "linux")]
+pub use crate::ktls::KtlsStream;
 pub use crate::records::{RecordError, RecordStream};
 pub use leyline_bssl::ssl::{
     AsyncPrivateKeyMethod, AsyncPrivateKeyMethodError, AsyncSelectCertError, BoxGetSessionFinish,
@@ -169,6 +173,28 @@ where
                 AsyncStreamBridge::new(stream),
             ))
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SslStream<tokio::net::TcpStream> {
+    /// Moves a finished TLS 1.3 TCP connection onto Linux kernel TLS (`SOL_TLS`); returns `Err(Ok(self))` if untouched and safe to fall back, or `Err(Err(io_err))` if `TLS_TX` was already installed and fallback would double-encrypt.
+    pub fn into_ktls(self) -> Result<KtlsStream, Result<Self, io::Error>> {
+        use std::os::fd::AsRawFd;
+        if self.0.get_ref().has_unread() {
+            return Err(Ok(self));
+        }
+        let Some(keys) = leyline_bssl::records::KtlsKeys::new(self.ssl()) else {
+            return Err(Ok(self));
+        };
+        match ktls::install_ktls(self.get_ref().as_raw_fd(), &keys) {
+            Ok(()) => {}
+            Err(ktls::KtlsInstallError::BeforeTx) => return Err(Ok(self)),
+            Err(ktls::KtlsInstallError::AfterTx(err)) => return Err(Err(err)),
+        }
+        let (bridge, ssl) = self.0.detach();
+        let (stream, _, _) = bridge.into_parts();
+        Ok(KtlsStream::new(stream, ssl))
     }
 }
 

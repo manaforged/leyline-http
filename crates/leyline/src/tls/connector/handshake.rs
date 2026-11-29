@@ -59,6 +59,8 @@ impl FingerprintConnector {
         ech_mode: EchMode<'_>,
     ) -> impl Future<Output = Result<TlsStream, HandshakeFailure>> {
         let records = self.hello.records();
+        #[cfg(target_os = "linux")]
+        let ktls = self.trust.ktls;
         self.handshake_over(
             tcp_stream,
             host,
@@ -66,13 +68,23 @@ impl FingerprintConnector {
             plan,
             ech_mode,
             move |stream| {
+                #[cfg(target_os = "linux")]
+                let stream = if ktls {
+                    match stream.into_ktls() {
+                        Ok(ktls_stream) => return Ok(TlsIo::Ktls(Box::new(ktls_stream))),
+                        Err(Ok(stream)) => stream,
+                        Err(Err(err)) => return Err(err),
+                    }
+                } else {
+                    stream
+                };
                 if !records {
-                    return TlsIo::Boring(stream);
+                    return Ok(TlsIo::Boring(stream));
                 }
-                match stream.into_records() {
+                Ok(match stream.into_records() {
                     Ok(stream) => TlsIo::Records(Box::new(stream)),
                     Err(stream) => TlsIo::Boring(stream),
-                }
+                })
             },
         )
     }
@@ -86,7 +98,7 @@ impl FingerprintConnector {
         ech_mode: EchMode<'_>,
     ) -> impl Future<Output = Result<TlsStream, HandshakeFailure>> {
         self.handshake_over(inner, host, session_key, plan, ech_mode, |stream| {
-            TlsIo::Nested(Box::new(stream))
+            Ok(TlsIo::Nested(Box::new(stream)))
         })
     }
 
@@ -100,7 +112,7 @@ impl FingerprintConnector {
         ech_mode: EchMode<'_>,
     ) -> impl Future<Output = Result<TlsStream, HandshakeFailure>> {
         self.handshake_over(unix_stream, host, session_key, plan, ech_mode, |stream| {
-            TlsIo::Unix(Box::new(stream))
+            Ok(TlsIo::Unix(Box::new(stream)))
         })
     }
 
@@ -111,7 +123,7 @@ impl FingerprintConnector {
         session_key: &str,
         plan: AlpnPlan,
         ech_mode: EchMode<'_>,
-        wrap: impl FnOnce(leyline_bssl_tokio::SslStream<S>) -> TlsIo,
+        wrap: impl FnOnce(leyline_bssl_tokio::SslStream<S>) -> std::io::Result<TlsIo>,
     ) -> Result<TlsStream, HandshakeFailure>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -157,8 +169,13 @@ impl FingerprintConnector {
                 proto.as_deref(),
             );
         }
+        let stream = wrap(stream).map_err(|err| {
+            HandshakeFailure::Error(TlsError::Handshake(format!(
+                "kernel TLS offload failed after TX activation: {err}"
+            )))
+        })?;
         Ok(TlsStream {
-            stream: wrap(stream),
+            stream,
             alpn,
             peer_cert_der,
             tls_version,

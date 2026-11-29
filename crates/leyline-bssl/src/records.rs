@@ -29,7 +29,113 @@ const MAX_SECRET: usize = 48;
 const KEY_UPDATE: u8 = 24;
 const NEW_SESSION_TICKET: u8 = 4;
 
+/// TLS 1.3 cipher suite supported by record takeover and Linux kTLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KtlsCipher {
+    /// `TLS_AES_128_GCM_SHA256` (`0x1301`).
+    Aes128Gcm,
+    /// `TLS_AES_256_GCM_SHA384` (`0x1302`).
+    Aes256Gcm,
+    /// `TLS_CHACHA20_POLY1305_SHA256` (`0x1303`).
+    ChaCha20Poly1305,
+}
+
+/// One direction's derived TLS 1.3 key, IV, and sequence number for kTLS offload.
+pub struct KtlsDirection {
+    key: Vec<u8>,
+    iv: [u8; NONCE_LEN],
+    seq: u64,
+}
+
+impl KtlsDirection {
+    /// Returns the raw AEAD key bytes (16 or 32 bytes).
+    #[must_use]
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Returns the 12-byte TLS 1.3 base IV.
+    #[must_use]
+    pub fn iv(&self) -> &[u8; NONCE_LEN] {
+        &self.iv
+    }
+
+    /// Returns the next TLS 1.3 record sequence number.
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+impl Drop for KtlsDirection {
+    fn drop(&mut self) {
+        cleanse(&mut self.key);
+        cleanse(&mut self.iv);
+    }
+}
+
+/// Negotiated TLS 1.3 cipher suite and TX/RX key material for kernel TLS offload.
+pub struct KtlsKeys {
+    /// Negotiated cipher suite.
+    pub cipher: KtlsCipher,
+    /// Receive (server -> client) key, IV, and sequence number.
+    pub read: KtlsDirection,
+    /// Transmit (client -> server) key, IV, and sequence number.
+    pub write: KtlsDirection,
+}
+
+impl KtlsKeys {
+    /// Extracts TLS 1.3 kTLS keys from a finished SSL handshake with no unread buffered data.
+    #[must_use]
+    pub fn new(ssl: &SslRef) -> Option<Self> {
+        let (suite, cipher, mut read_secret, mut write_secret, read_seq, write_seq) =
+            extract_traffic_secrets(ssl)?;
+        let read = suite.expand_key_iv(&read_secret);
+        cleanse(&mut read_secret);
+        let (mut read_key, mut read_iv) = match read {
+            Ok(pair) => pair,
+            Err(_) => {
+                cleanse(&mut write_secret);
+                return None;
+            }
+        };
+        let write = suite.expand_key_iv(&write_secret);
+        cleanse(&mut write_secret);
+        let (write_key, write_iv) = match write {
+            Ok(pair) => pair,
+            Err(_) => {
+                cleanse(&mut read_key);
+                cleanse(&mut read_iv);
+                return None;
+            }
+        };
+        Some(Self {
+            cipher,
+            read: KtlsDirection {
+                key: read_key,
+                iv: read_iv,
+                seq: read_seq,
+            },
+            write: KtlsDirection {
+                key: write_key,
+                iv: write_iv,
+                seq: write_seq,
+            },
+        })
+    }
+}
+
+/// Feeds a single TLS 1.3 `NewSessionTicket` handshake message back into BoringSSL.
+pub fn process_new_session_ticket(ssl: &SslRef, message: &[u8]) -> Result<(), ErrorStack> {
+    if message.first().copied() != Some(NEW_SESSION_TICKET) {
+        return Err(ErrorStack::get());
+    }
+    // SAFETY: `ssl` is live and `message` covers its length.
+    cvt(unsafe { ffi::SSL_process_post_handshake(ssl.as_ptr(), message.as_ptr(), message.len()) })
+}
+
 struct Suite {
+    cipher: KtlsCipher,
     aead: *const ffi::EVP_AEAD,
     digest: *const ffi::EVP_MD,
 }
@@ -48,20 +154,40 @@ impl Suite {
         unsafe {
             match id {
                 0x1301 => Some(Self {
+                    cipher: KtlsCipher::Aes128Gcm,
                     aead: ffi::EVP_aead_aes_128_gcm(),
                     digest: ffi::EVP_sha256(),
                 }),
                 0x1302 => Some(Self {
+                    cipher: KtlsCipher::Aes256Gcm,
                     aead: ffi::EVP_aead_aes_256_gcm(),
                     digest: ffi::EVP_sha384(),
                 }),
                 0x1303 => Some(Self {
+                    cipher: KtlsCipher::ChaCha20Poly1305,
                     aead: ffi::EVP_aead_chacha20_poly1305(),
                     digest: ffi::EVP_sha256(),
                 }),
                 _ => None,
             }
         }
+    }
+
+    fn expand_key_iv(&self, secret: &[u8]) -> Result<(Vec<u8>, [u8; NONCE_LEN]), ErrorStack> {
+        // SAFETY: the AEAD table is static.
+        let key_len = unsafe { ffi::EVP_AEAD_key_length(self.aead) };
+        let mut key = self.expand(secret, b"key", key_len)?;
+        let mut iv = match self.expand(secret, b"iv", NONCE_LEN) {
+            Ok(iv) => iv,
+            Err(err) => {
+                cleanse(&mut key);
+                return Err(err);
+            }
+        };
+        let mut nonce = [0; NONCE_LEN];
+        nonce.copy_from_slice(&iv);
+        cleanse(&mut iv);
+        Ok((key, nonce))
     }
 
     fn expand(&self, secret: &[u8], label: &[u8], len: usize) -> Result<Vec<u8>, ErrorStack> {
@@ -109,30 +235,17 @@ unsafe impl Sync for Direction {}
 
 impl Direction {
     fn new(suite: &Suite, mut secret: Vec<u8>, seq: u64) -> Result<Self, ErrorStack> {
-        // SAFETY: the AEAD table is static.
-        let key_len = unsafe { ffi::EVP_AEAD_key_length(suite.aead) };
-        let mut key = match suite.expand(&secret, b"key", key_len) {
-            Ok(key) => key,
+        let (mut key, mut nonce) = match suite.expand_key_iv(&secret) {
+            Ok(pair) => pair,
             Err(err) => {
                 cleanse(&mut secret);
                 return Err(err);
             }
         };
-        let mut iv = match suite.expand(&secret, b"iv", NONCE_LEN) {
-            Ok(iv) => iv,
-            Err(err) => {
-                cleanse(&mut key);
-                cleanse(&mut secret);
-                return Err(err);
-            }
-        };
-        // SAFETY: `key` holds `key_len` bytes.
+        // SAFETY: `key` holds `EVP_AEAD_key_length(suite.aead)` bytes.
         let ctx_res =
             cvt_p(unsafe { ffi::EVP_AEAD_CTX_new(suite.aead, key.as_ptr(), key.len(), TAG_LEN) });
         cleanse(&mut key);
-        let mut nonce = [0; NONCE_LEN];
-        nonce.copy_from_slice(&iv);
-        cleanse(&mut iv);
         let ctx = match ctx_res {
             Ok(ctx) => ctx,
             Err(err) => {
@@ -217,6 +330,61 @@ impl std::fmt::Debug for Records {
     }
 }
 
+fn extract_traffic_secrets(
+    ssl: &SslRef,
+) -> Option<(Suite, KtlsCipher, Vec<u8>, Vec<u8>, u64, u64)> {
+    let raw = ssl.as_ptr();
+    // SAFETY: `raw` is a live SSL.
+    let ready = unsafe {
+        ffi::SSL_version(raw) == ffi::TLS1_3_VERSION
+            && ffi::SSL_in_init(raw) == 0
+            && ffi::SSL_in_early_data(raw) == 0
+            && ffi::SSL_has_pending(raw) == 0
+    };
+    if !ready {
+        return None;
+    }
+    struct SecretBuf([u8; MAX_SECRET]);
+    impl Drop for SecretBuf {
+        fn drop(&mut self) {
+            cleanse(&mut self.0);
+        }
+    }
+    let suite = Suite::of(ssl)?;
+    let cipher = suite.cipher;
+    let mut read = SecretBuf([0; MAX_SECRET]);
+    let mut write = SecretBuf([0; MAX_SECRET]);
+    let mut len = 0;
+    // SAFETY: both buffers hold `MAX_SECRET` bytes.
+    let copied = unsafe {
+        ffi::SSL_copy_traffic_secrets(
+            raw,
+            read.0.as_mut_ptr(),
+            write.0.as_mut_ptr(),
+            MAX_SECRET,
+            &mut len,
+        )
+    };
+    if copied != 1 {
+        return None;
+    }
+    // SAFETY: `raw` is a live SSL.
+    let (read_seq, write_seq) = unsafe {
+        (
+            ffi::SSL_get_read_sequence(raw),
+            ffi::SSL_get_write_sequence(raw),
+        )
+    };
+    Some((
+        suite,
+        cipher,
+        read.0[..len].to_vec(),
+        write.0[..len].to_vec(),
+        read_seq,
+        write_seq,
+    ))
+}
+
 impl Records {
     /// Derives the record keys of a TLS 1.3 connection whose handshake finished and whose SSL holds no unread data.
     #[must_use]
@@ -231,49 +399,10 @@ impl Records {
     }
 
     fn prepare(ssl: &SslRef) -> Option<(Suite, Direction, Direction)> {
-        let raw = ssl.as_ptr();
-        // SAFETY: `raw` is a live SSL.
-        let ready = unsafe {
-            ffi::SSL_version(raw) == ffi::TLS1_3_VERSION
-                && ffi::SSL_in_init(raw) == 0
-                && ffi::SSL_in_early_data(raw) == 0
-                && ffi::SSL_has_pending(raw) == 0
-        };
-        if !ready {
-            return None;
-        }
-        struct SecretBuf([u8; MAX_SECRET]);
-        impl Drop for SecretBuf {
-            fn drop(&mut self) {
-                cleanse(&mut self.0);
-            }
-        }
-        let suite = Suite::of(ssl)?;
-        let mut read = SecretBuf([0; MAX_SECRET]);
-        let mut write = SecretBuf([0; MAX_SECRET]);
-        let mut len = 0;
-        // SAFETY: both buffers hold `MAX_SECRET` bytes.
-        let copied = unsafe {
-            ffi::SSL_copy_traffic_secrets(
-                raw,
-                read.0.as_mut_ptr(),
-                write.0.as_mut_ptr(),
-                MAX_SECRET,
-                &mut len,
-            )
-        };
-        if copied != 1 {
-            return None;
-        }
-        // SAFETY: `raw` is a live SSL.
-        let (read_seq, write_seq) = unsafe {
-            (
-                ffi::SSL_get_read_sequence(raw),
-                ffi::SSL_get_write_sequence(raw),
-            )
-        };
-        let read = Direction::new(&suite, read.0[..len].to_vec(), read_seq).ok()?;
-        let write = Direction::new(&suite, write.0[..len].to_vec(), write_seq).ok()?;
+        let (suite, _, read_secret, write_secret, read_seq, write_seq) =
+            extract_traffic_secrets(ssl)?;
+        let read = Direction::new(&suite, read_secret, read_seq).ok()?;
+        let write = Direction::new(&suite, write_secret, write_seq).ok()?;
         Some((suite, read, write))
     }
 

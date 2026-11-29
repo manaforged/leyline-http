@@ -36,10 +36,17 @@ pub fn session_builder(ca: Option<&[u8]>) -> SessionBuilder {
     {
         b = b.tcp_busy_poll(Duration::from_micros(us));
     }
+    let ktls = env::var("CMP_KTLS").is_ok_and(|v| v == "1");
     if let Some(ca) = ca {
-        b = b.tls(Tls::new().system_roots(false).env_roots(false).ca_der(ca));
+        b = b.tls(
+            Tls::new()
+                .system_roots(false)
+                .env_roots(false)
+                .ca_der(ca)
+                .ktls(ktls),
+        );
     } else {
-        b = b.tls(Tls::new().danger_accept_invalid_certs(true));
+        b = b.tls(Tls::new().danger_accept_invalid_certs(true).ktls(ktls));
     }
     if let Some(timeout) = timeout() {
         b = b.timeout(timeout);

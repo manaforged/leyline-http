@@ -28,6 +28,11 @@ impl<S> AsyncStreamBridge<S> {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_unread(&self) -> bool {
+        self.start < self.end
+    }
+
     pub(crate) fn into_parts(self) -> (S, Box<[u8]>, std::ops::Range<usize>) {
         (self.stream, self.inbound, self.start..self.end)
     }

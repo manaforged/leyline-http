@@ -20,6 +20,10 @@ leyline-bssl = { path = "../leyline-bssl", version = "=0.3.1" }
 leyline-bssl-sys = { path = "../leyline-bssl-sys", version = "=0.3.1" }
 tokio = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tokio = { version = "1", features = ["net"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
 
