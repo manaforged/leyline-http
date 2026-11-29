@@ -10,7 +10,7 @@ async fn command_channel_stores_a_box() {
     let (tx, mut rx) = command_channel(1);
     let (sink_tx, sink_rx) = crate::h2::client::slot::response_slot();
     tx.send(DriverCommand::SendRequest {
-        head: Arc::new(Head::new(PseudoHeaders::default(), Vec::new())),
+        head: Arc::new(Head::new(PseudoHeaders::default(), Vec::new())).into(),
         body: Body::default(),
         sink: ResponseSink::Buffered(sink_tx),
         slot: None,

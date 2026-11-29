@@ -190,6 +190,16 @@ impl HeaderList {
             .map(|entry| &entry.value)
     }
 
+    #[inline]
+    pub(crate) fn contains_lower(&self, lower: &str) -> bool {
+        if let Some(first) = self.first.as_ref()
+            && first.name.as_str() == lower
+        {
+            return true;
+        }
+        self.rest.iter().any(|entry| entry.name.as_str() == lower)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
         self.entries().map(|entry| (&entry.name, &entry.value))
     }

@@ -128,9 +128,99 @@ pub(crate) struct OpenConnect {
     pub(crate) slot: Option<super::super::handle::Slot>,
 }
 
+const HEAD_POOL_SLOTS: usize = 16;
+
+static HEAD_POOL: [std::sync::Mutex<Option<Box<Option<Head>>>>; HEAD_POOL_SLOTS] =
+    [const { std::sync::Mutex::new(None) }; HEAD_POOL_SLOTS];
+static HEAD_POOL_TAKE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HEAD_POOL_PUT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) struct PooledHead(Option<Box<Option<Head>>>);
+
+impl PooledHead {
+    pub(crate) fn new(head: Head) -> Self {
+        let slot = HEAD_POOL_TAKE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            & (HEAD_POOL_SLOTS - 1);
+        let mut boxed = HEAD_POOL[slot]
+            .try_lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .unwrap_or_else(|| Box::new(None));
+        *boxed = Some(head);
+        Self(Some(boxed))
+    }
+
+    pub(crate) fn into_inner(mut self) -> Head {
+        let mut boxed = self.0.take().expect("invariant: PooledHead holds a box");
+        let head = boxed.take().expect("invariant: PooledHead holds a Head");
+        recycle_head_box(boxed);
+        head
+    }
+}
+
+fn recycle_head_box(boxed: Box<Option<Head>>) {
+    let slot =
+        HEAD_POOL_PUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (HEAD_POOL_SLOTS - 1);
+    if let Ok(mut g) = HEAD_POOL[slot].try_lock() {
+        *g = Some(boxed);
+    }
+}
+
+impl std::ops::Deref for PooledHead {
+    type Target = Head;
+
+    #[inline]
+    fn deref(&self) -> &Head {
+        self.0
+            .as_deref()
+            .and_then(Option::as_ref)
+            .expect("invariant: PooledHead holds a live Head")
+    }
+}
+
+impl Drop for PooledHead {
+    fn drop(&mut self) {
+        if let Some(mut boxed) = self.0.take() {
+            *boxed = None;
+            recycle_head_box(boxed);
+        }
+    }
+}
+
+pub(crate) enum RequestHead {
+    Shared(Arc<Head>),
+    Pooled(PooledHead),
+}
+
+impl RequestHead {
+    #[inline]
+    pub(crate) fn pooled(head: Head) -> Self {
+        Self::Pooled(PooledHead::new(head))
+    }
+}
+
+impl std::ops::Deref for RequestHead {
+    type Target = Head;
+
+    #[inline]
+    fn deref(&self) -> &Head {
+        match self {
+            Self::Shared(h) => h,
+            Self::Pooled(h) => h,
+        }
+    }
+}
+
+impl From<Arc<Head>> for RequestHead {
+    #[inline]
+    fn from(head: Arc<Head>) -> Self {
+        Self::Shared(head)
+    }
+}
+
 pub(crate) enum DriverCommand {
     SendRequest {
-        head: Arc<Head>,
+        head: RequestHead,
         body: Body,
         sink: ResponseSink,
         slot: Option<super::super::handle::Slot>,

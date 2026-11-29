@@ -263,7 +263,7 @@ impl Session {
         let header_id = self.inner.header_id.get();
         let is_head = attempt.method == Method::HEAD;
         let max_body_size = attempt.carry.body_rules.max_body_size;
-        let head = if attempt.headers.is_empty()
+        let head: crate::h2::client::RequestHead = if attempt.headers.is_empty()
             && let Some(hit) = cached_head_lookup(
                 &self.inner.fast_h2_head,
                 header_id,
@@ -273,7 +273,7 @@ impl Session {
                 max_body_size,
             )
         {
-            hit
+            hit.into()
         } else {
             let base =
                 self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
@@ -281,17 +281,16 @@ impl Session {
                 && base.is_h2_ready()
                 && self.can_append_extra(&base, &attempt.headers)
                 && attempt.headers.iter().all(|(k, v)| {
-                    v.to_str().is_ok_and(|s| {
-                        crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s)
-                            && !k.as_str().eq_ignore_ascii_case("content-length")
-                            && !k.as_str().eq_ignore_ascii_case("transfer-encoding")
-                    })
+                    *k != http::header::CONTENT_LENGTH
+                        && *k != http::header::TRANSFER_ENCODING
+                        && v.to_str()
+                            .is_ok_and(|s| crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s))
                 })
             {
                 let url_arc = Arc::clone(url);
                 let method = method_header(&attempt.method);
                 let extra = std::mem::take(&mut attempt.headers);
-                Arc::new(
+                crate::h2::client::RequestHead::pooled(
                     Head::from_url(method, url_arc, base, BodyLimit::session(max_body_size))
                         .with_extra(extra),
                 )
@@ -309,13 +308,13 @@ impl Session {
                     return Err(attempt);
                 }
                 let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
-                let head = Arc::new(Head::from_url(
-                    method_header(&attempt.method),
-                    Arc::clone(url),
-                    headers,
-                    BodyLimit::session(max_body_size),
-                ));
                 if can_cache {
+                    let head = Arc::new(Head::from_url(
+                        method_header(&attempt.method),
+                        Arc::clone(url),
+                        headers,
+                        BodyLimit::session(max_body_size),
+                    ));
                     cached_head_store(
                         &self.inner.fast_h2_head,
                         header_id,
@@ -325,18 +324,27 @@ impl Session {
                         max_body_size,
                         &head,
                     );
+                    head.into()
+                } else {
+                    crate::h2::client::RequestHead::pooled(Head::from_url(
+                        method_header(&attempt.method),
+                        Arc::clone(url),
+                        headers,
+                        BodyLimit::session(max_body_size),
+                    ))
                 }
-                head
             }
         };
         let rx = match opened
             .conn
-            .try_send_buffered(Arc::clone(&head), Body::default(), opened.slot)
+            .try_send_buffered(head, Body::default(), opened.slot)
         {
             Ok(rx) => rx,
-            Err(_) => {
-                if attempt.headers.is_empty() && !head.extra.is_empty() {
-                    attempt.headers = head.extra.clone();
+            Err((head, _)) => {
+                if attempt.headers.is_empty()
+                    && let crate::h2::client::RequestHead::Pooled(pooled) = head
+                {
+                    attempt.headers = pooled.into_inner().extra;
                 }
                 return Err(attempt);
             }

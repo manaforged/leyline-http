@@ -224,13 +224,29 @@ pub(crate) fn is_valid_h2_name(name: &[u8]) -> bool {
 }
 
 #[inline]
+fn is_valid_h2_value_byte(b: u8) -> bool {
+    b == b'\t' || (b >= 0x20 && b != 0x7f)
+}
+
+#[inline]
 pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
-    value.len() <= u32::MAX as usize
-        && !matches!(value.first(), Some(b' ' | b'\t'))
-        && !matches!(value.last(), Some(b' ' | b'\t'))
-        && value
-            .iter()
-            .all(|&b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+    if value.len() > u32::MAX as usize
+        || matches!(value.first(), Some(b' ' | b'\t'))
+        || matches!(value.last(), Some(b' ' | b'\t'))
+    {
+        return false;
+    }
+    let (chunks, remainder) = value.as_chunks::<8>();
+    for chunk in chunks {
+        let w = u64::from_ne_bytes(*chunk);
+        const HI: u64 = 0x8080_8080_8080_8080;
+        let not_vchar =
+            (w | w.wrapping_sub(0x2020_2020_2020_2020) | w.wrapping_add(0x0101_0101_0101_0101)) & HI;
+        if not_vchar != 0 && !chunk.iter().copied().all(is_valid_h2_value_byte) {
+            return false;
+        }
+    }
+    remainder.iter().copied().all(is_valid_h2_value_byte)
 }
 
 #[inline]
@@ -249,8 +265,11 @@ impl ResponseHead<'_> {
         if self.regular || name != b":status" || self.status.is_some() {
             return Err("response contains malformed pseudo-headers");
         }
-        let Ok(code) = StatusCode::from_bytes(value) else {
-            return Err("response contains malformed :status pseudo-header");
+        let code = if value == b"200" {
+            StatusCode::OK
+        } else {
+            StatusCode::from_bytes(value)
+                .map_err(|_err| "response contains malformed :status pseudo-header")?
         };
         self.status = Some(code);
         Ok(())
@@ -277,8 +296,9 @@ impl ResponseHead<'_> {
                     .and_then(crate::util::content_length)
                     .ok_or("response has invalid content-length")?,
             );
+        } else {
+            self.seen.note_name(name);
         }
-        self.seen.note_name(name);
         pack_field(self.slab, name, value);
         Ok(())
     }

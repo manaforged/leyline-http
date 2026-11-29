@@ -25,6 +25,9 @@ struct CachedRequest {
     bytes: Vec<u8>,
 }
 
+const EXTRA_NAME_CACHE_SLOTS: usize = 4;
+type ExtraNameEntry = (Box<str>, Box<[u8]>);
+
 #[derive(Default)]
 pub struct Encoder {
     dynamic: DynamicTable,
@@ -35,6 +38,7 @@ pub struct Encoder {
     slots: Vec<Option<Hit>>,
     cached_tail: Option<CachedTail>,
     cached_request: Option<CachedRequest>,
+    extra_names: [Option<ExtraNameEntry>; EXTRA_NAME_CACHE_SLOTS],
 }
 
 #[derive(Clone, Copy)]
@@ -167,22 +171,48 @@ impl Encoder {
         for (name, value) in extra.iter() {
             let n = name.as_str();
             let v = value.as_bytes();
-            let prefix = if crate::util::sensitive_header(n) {
-                0x10
-            } else {
-                0x00
-            };
-            if let Some((idx, _)) = table::find_static(n, "") {
-                integer::encode(idx, 4, prefix, &mut dst);
-            } else {
-                dst.push(prefix);
-                encode_string(n, &mut dst);
-            }
+            self.encode_extra_name(n, &mut dst);
             encode_bytes(v, &mut dst);
         }
 
         self.block = dst;
         &self.block
+    }
+
+    #[inline]
+    fn encode_extra_name(&mut self, name: &str, dst: &mut Vec<u8>) {
+        if let Some((cached, wire)) = self.extra_names[0].as_ref()
+            && cached.as_ref() == name
+        {
+            dst.extend_from_slice(wire);
+            return;
+        }
+        for i in 1..EXTRA_NAME_CACHE_SLOTS {
+            if let Some((cached, _)) = self.extra_names[i].as_ref()
+                && cached.as_ref() == name
+            {
+                self.extra_names[..=i].rotate_right(1);
+                if let Some((_, wire)) = self.extra_names[0].as_ref() {
+                    dst.extend_from_slice(wire);
+                }
+                return;
+            }
+        }
+        let start = dst.len();
+        let prefix = if crate::util::sensitive_header(name) {
+            0x10
+        } else {
+            0x00
+        };
+        if let Some((idx, _)) = table::find_static(name, "") {
+            integer::encode(idx, 4, prefix, dst);
+        } else {
+            dst.push(prefix);
+            encode_string(name, dst);
+        }
+        let wire = Box::<[u8]>::from(&dst[start..]);
+        self.extra_names.rotate_right(1);
+        self.extra_names[0] = Some((Box::<str>::from(name), wire));
     }
 
     #[inline]

@@ -129,7 +129,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Ok(());
         }
         let before_mutations = self.decoder.dynamic_mutations();
-        const HEADER_SLAB_SIZE: usize = 16 * 1024;
+        const HEADER_SLAB_SIZE: usize = 64 * 1024;
         const HEADER_SLAB_MIN: usize = 512;
         if self.header_slab.capacity() < HEADER_SLAB_MIN
             && !self.header_slab.try_reclaim(HEADER_SLAB_SIZE)

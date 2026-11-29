@@ -7,7 +7,7 @@ use crate::h2::error::ErrorCode;
 
 use crate::h2::H2Error;
 
-use super::driver::{CommandTx, DriverCommand, Head, ResponseSink};
+use super::driver::{CommandTx, DriverCommand, Head, RequestHead, ResponseSink};
 use super::slot::{ResponseRx, response_slot};
 use crate::wire::Body;
 use crate::wire::ResponseMode;
@@ -94,12 +94,12 @@ impl H2Client {
 
     pub(crate) fn try_send_buffered(
         &self,
-        head: Arc<Head>,
+        head: RequestHead,
         body: Body,
         slot: Option<Slot>,
-    ) -> std::result::Result<ResponseRx, Body> {
+    ) -> std::result::Result<ResponseRx, (RequestHead, Body)> {
         if self.shared.closed.load(Ordering::Acquire) {
-            return Err(body);
+            return Err((head, body));
         }
         let (response_tx, response_rx) = response_slot();
         let cmd = DriverCommand::SendRequest {
@@ -112,10 +112,16 @@ impl H2Client {
             Ok(()) => Ok(response_rx),
             Err(
                 super::driver::CommandSendError::Closed(DriverCommand::SendRequest {
-                    body, ..
+                    head,
+                    body,
+                    ..
                 })
-                | super::driver::CommandSendError::Full(DriverCommand::SendRequest { body, .. }),
-            ) => Err(body),
+                | super::driver::CommandSendError::Full(DriverCommand::SendRequest {
+                    head,
+                    body,
+                    ..
+                }),
+            ) => Err((head, body)),
             Err(_) => unreachable!("only SendRequest was sent"),
         }
     }
@@ -145,7 +151,7 @@ impl H2Client {
         };
 
         let cmd = DriverCommand::SendRequest {
-            head,
+            head: RequestHead::Shared(head),
             body,
             sink,
             slot,

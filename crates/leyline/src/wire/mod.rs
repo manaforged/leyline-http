@@ -70,8 +70,6 @@ pub(crate) const HOP_BY_HOP: [&str; 6] = [
     "upgrade",
 ];
 
-const NOT_ON_MUX: [&str; 2] = ["host", "http2-settings"];
-
 pub(crate) fn is_error_status(status: u16) -> bool {
     status >= 400
 }
@@ -215,17 +213,23 @@ pub(crate) fn strip_connection_specific_headers(headers: &mut Vec<HeaderPair>) -
     Ok(())
 }
 
+#[inline]
 pub(crate) fn sent_on(version: http::Version, name: &str, value: &str) -> bool {
     if version == http::Version::HTTP_11 {
-        return !name.eq_ignore_ascii_case("priority");
+        return name.len() != 8 || !name.eq_ignore_ascii_case("priority");
     }
-    if name.eq_ignore_ascii_case("te") {
-        return value.eq_ignore_ascii_case("trailers");
+    match name.len() {
+        2 if name.eq_ignore_ascii_case("te") => value.eq_ignore_ascii_case("trailers"),
+        4 if name.eq_ignore_ascii_case("host") => false,
+        7 if name.eq_ignore_ascii_case("upgrade") => false,
+        10 if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") => {
+            false
+        }
+        14 if name.eq_ignore_ascii_case("http2-settings") => false,
+        16 if name.eq_ignore_ascii_case("proxy-connection") => false,
+        17 if name.eq_ignore_ascii_case("transfer-encoding") => false,
+        _ => true,
     }
-    !HOP_BY_HOP
-        .iter()
-        .chain(&NOT_ON_MUX)
-        .any(|field| name.eq_ignore_ascii_case(field))
 }
 
 #[cfg(test)]

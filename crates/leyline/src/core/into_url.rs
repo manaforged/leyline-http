@@ -102,7 +102,9 @@ fn try_from_cached_origin(cached: &CachedUrl, raw: &str) -> Option<Arc<Url>> {
         return None;
     }
     let mut u = (*cached.url).clone();
-    u.set_fragment(None);
+    if u.fragment().is_some() {
+        u.set_fragment(None);
+    }
     match tail.split_once('?') {
         Some((path, query)) => {
             u.set_path(path);
@@ -110,7 +112,9 @@ fn try_from_cached_origin(cached: &CachedUrl, raw: &str) -> Option<Arc<Url>> {
         }
         None => {
             u.set_path(tail);
-            u.set_query(None);
+            if u.query().is_some() {
+                u.set_query(None);
+            }
         }
     }
     Some(Arc::new(u))
@@ -126,13 +130,23 @@ fn parse_with_base(raw: &str, base: Option<&Url>) -> Result<Url> {
 }
 
 fn shared_with_base(raw: &str, base: Option<&Url>) -> Result<Arc<Url>> {
+    let mut grow_slot0: Option<Arc<Url>> = None;
     if let Some(url) = LAST.with_borrow(|slots| {
         let first = slots[0].as_ref()?;
         if first.url.as_str() == raw {
             return Some(Arc::clone(&first.url));
         }
-        try_from_cached_origin(first, raw)
+        let built = try_from_cached_origin(first, raw)?;
+        if raw.len() > first.url.as_str().len() && raw.len() <= 256 {
+            grow_slot0 = Some(Arc::clone(&built));
+        }
+        Some(built)
     }) {
+        if let Some(longer) = grow_slot0 {
+            LAST.with_borrow_mut(|slots| {
+                slots[0] = Some(CachedUrl::new(longer));
+            });
+        }
         return Ok(url);
     }
     if let Some(url) = LAST.with_borrow_mut(|slots| {

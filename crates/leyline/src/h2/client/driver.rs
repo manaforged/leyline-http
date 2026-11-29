@@ -35,7 +35,7 @@ pub(super) use protocol::CommandSendError;
 pub use protocol::Head;
 #[cfg(feature = "websocket")]
 pub(crate) use protocol::OpenConnect;
-pub(crate) use protocol::{CommandTx, DriverCommand, checked_window_add};
+pub(crate) use protocol::{CommandTx, DriverCommand, RequestHead, checked_window_add};
 
 const COMMAND_CHANNEL_CAPACITY: usize = 1024;
 

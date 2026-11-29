@@ -11,3 +11,4 @@ pub use handle::{H2Client, Slot};
 pub(crate) use slot::ResponseRx;
 
 pub use driver::{Head, start};
+pub(crate) use driver::RequestHead;

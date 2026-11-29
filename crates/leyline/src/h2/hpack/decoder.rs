@@ -8,7 +8,7 @@ use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 type Indexed<'a> = (&'a [u8], &'a [u8], bool, usize);
 
 const MAX_TABLE_SIZE_UPDATES: u8 = 2;
-const VALUE_SLAB_SIZE: usize = 4 * 1024;
+const VALUE_SLAB_SIZE: usize = 32 * 1024;
 
 pub struct Decoder {
     dynamic: DynamicTable,

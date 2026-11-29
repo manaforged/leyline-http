@@ -178,10 +178,14 @@ impl Session {
         if extra.is_empty() {
             return true;
         }
-        if self.impersonates() && extra.get("user-agent").is_some() {
+        if self.impersonates() && extra.contains_lower("user-agent") {
             return false;
         }
-        !base.iter().any(|(k, _)| extra.get(k).is_some())
+        if base.is_h2_ready() {
+            !base.iter().any(|(k, _)| extra.contains_lower(k))
+        } else {
+            !base.iter().any(|(k, _)| extra.get(k).is_some())
+        }
     }
 
     pub(super) fn fast_headers_with_extra(
