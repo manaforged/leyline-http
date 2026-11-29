@@ -154,25 +154,67 @@ fn request_timeout() -> Option<Duration> {
     *LIMIT
 }
 
-async fn fetch(client: &Http, uri: &Uri) -> (u16, Version, Bytes) {
-    match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(client, uri))
-            .await
-            .expect("request timed out"),
-        None => exchange(client, uri).await,
-    }
-}
-
-async fn exchange(client: &Http, uri: &Uri) -> (u16, Version, Bytes) {
+async fn exchange(
+    client: &Http,
+    uri: &Uri,
+    req_id: Option<&str>,
+) -> (u16, Version, Bytes) {
     let mut req = hyper::Request::get(uri.clone())
         .body(Empty::new())
         .expect("request");
     *req.headers_mut() = header_map().clone();
+    if let Some(id) = req_id {
+        req.headers_mut().insert(
+            hyper::header::HeaderName::from_static("x-request-id"),
+            hyper::header::HeaderValue::from_str(id).expect("header value"),
+        );
+    }
     let resp = client.request(req).await.expect("request");
+    if req_id.is_some() {
+        assert!(
+            resp.headers()
+                .get("x-request-id")
+                .is_some_and(|v| !v.is_empty()),
+            "missing x-request-id"
+        );
+        assert!(
+            resp.headers().get("etag").is_some_and(|v| !v.is_empty()),
+            "missing etag"
+        );
+    }
     let status = resp.status().as_u16();
     let version = resp.version();
     let body = resp.into_body().collect().await.expect("body").to_bytes();
     (status, version, body)
+}
+
+async fn fetch(client: &Http, uri: &Uri) -> (u16, Version, Bytes) {
+    match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(client, uri, None))
+            .await
+            .expect("request timed out"),
+        None => exchange(client, uri, None).await,
+    }
+}
+
+async fn check_gateway(
+    client: &Http,
+    base: &str,
+    seq: u64,
+    expected: &[u8],
+    version: Version,
+) {
+    let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+    let req_id = format!("req-{seq}");
+    let (status, got, body) = match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(client, &uri, Some(&req_id)))
+            .await
+            .expect("request timed out"),
+        None => exchange(client, &uri, Some(&req_id)).await,
+    };
+    assert_eq!(status, 200);
+    assert_eq!(got, version, "response HTTP version");
+    assert!(&body[..] == expected, "response body mismatch");
 }
 
 async fn check(client: &Http, uri: &Uri, expected: &[u8], version: Version) {
@@ -286,18 +328,25 @@ async fn run() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let c = clients[index % connections].clone();
         let u = uri.clone();
+        let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                check(&c, &u, &expected, version).await;
+                if gateway {
+                    let seq = (index * per + step) as u64;
+                    check_gateway(&c, &base, seq, &expected, version).await;
+                } else {
+                    check(&c, &u, &expected, version).await;
+                }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
             lat

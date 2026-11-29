@@ -360,6 +360,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 self.maybe_top_up_stream_window(sid);
             }
         }
+        self.maybe_top_up_conn_window();
     }
 
     pub(super) fn complete_stream(&mut self, stream_id: u32) {

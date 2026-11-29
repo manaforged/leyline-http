@@ -222,7 +222,6 @@ impl Session {
                 .is_none_or(crate::core::config::HostGates::is_unlimited)
             && self.inner.audit_tls.is_none()
             && attempt.carry.overrides.is_none()
-            && attempt.headers.is_empty()
             && matches!(attempt.body.0, BodyKind::Empty)
             && matches!(attempt.response, ResponseMode::Buffered)
             && matches!(attempt.method, Method::GET | Method::HEAD)
@@ -263,22 +262,31 @@ impl Session {
         let header_id = self.inner.header_id.get();
         let is_head = attempt.method == Method::HEAD;
         let max_body_size = attempt.carry.body_rules.max_body_size;
-        let head = if let Some(hit) = cached_head_lookup(
-            &self.inner.fast_h2_head,
-            header_id,
-            is_head,
-            attempt.carry.preset,
-            url,
-            max_body_size,
-        ) {
+        let head = if attempt.headers.is_empty()
+            && let Some(hit) = cached_head_lookup(
+                &self.inner.fast_h2_head,
+                header_id,
+                is_head,
+                attempt.carry.preset,
+                url,
+                max_body_size,
+            )
+        {
             hit
         } else {
-            let headers =
-                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+            let Some(headers) = self.fast_headers_with_extra(
+                url,
+                &attempt.method,
+                &attempt.body,
+                attempt.carry.preset,
+                &attempt.headers,
+            ) else {
+                return Err(attempt);
+            };
             if !headers.is_h2_ready() {
                 return Err(attempt);
             }
-            let can_cache = headers.shared_block().is_some();
+            let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
             let head = Arc::new(Head::from_url(
                 method_header(&attempt.method),
                 Arc::clone(url),

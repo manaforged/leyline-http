@@ -304,7 +304,7 @@ impl Response {
 
     /// Returns the named header value as text, or `None` when it is absent or not visible ASCII.
     pub fn header(&self, name: &str) -> Option<&str> {
-        crate::util::header_str(self.parts.headers.map(), name)
+        self.parts.headers.get_str(name)
     }
 }
 

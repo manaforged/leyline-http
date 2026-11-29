@@ -21,11 +21,13 @@ struct Target {
 }
 
 fn h1() -> bool {
-    match env::var("CMP_PROTO").as_deref() {
-        Ok("h1") => true,
-        Ok("h2") | Err(_) => false,
-        Ok(other) => panic!("CMP_PROTO must be h1 or h2, got {other}"),
-    }
+    static IS_H1: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| match env::var("CMP_PROTO").as_deref() {
+            Ok("h1") => true,
+            Ok("h2") | Err(_) => false,
+            Ok(other) => panic!("CMP_PROTO must be h1 or h2, got {other}"),
+        });
+    *IS_H1
 }
 
 fn version() -> http::Version {
@@ -114,21 +116,23 @@ fn build(pool: usize) -> Connector {
     Connector::new(Some(ConnectorOptions::new(pool.max(1))))
 }
 
-async fn fetch(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
-    match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(connector, target))
-            .await
-            .expect("request timed out"),
-        None => exchange(connector, target).await,
-    }
-}
-
-async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
+async fn exchange(
+    connector: &Connector,
+    target: &Target,
+    gw: Option<(&str, u64)>,
+) -> (u16, http::Version, BytesMut) {
     let (mut session, _) = connector
         .get_http_session(&target.peer)
         .await
         .expect("http session");
-    let request = Box::new(target.request.clone());
+    let mut request = Box::new(target.request.clone());
+    if let Some((base, seq)) = gw {
+        let uri: http::Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+        request.set_uri(uri);
+        request
+            .insert_header("x-request-id", format!("req-{seq}"))
+            .expect("x-request-id");
+    }
     if let HttpSession::H2(h2) = &mut session {
         h2.write_request_header(request, true)
             .expect("write request");
@@ -143,6 +147,18 @@ async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version
         .await
         .expect("response header");
     let head = session.response_header().expect("response header");
+    if gw.is_some() {
+        assert!(
+            head.headers
+                .get("x-request-id")
+                .is_some_and(|v| !v.is_empty()),
+            "missing x-request-id"
+        );
+        assert!(
+            head.headers.get("etag").is_some_and(|v| !v.is_empty()),
+            "missing etag"
+        );
+    }
     let status = head.status.as_u16();
     let got = head.version;
     let mut body = BytesMut::new();
@@ -153,6 +169,33 @@ async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version
         .release_http_session(session, &target.peer, None)
         .await;
     (status, got, body)
+}
+
+async fn fetch(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
+    match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(connector, target, None))
+            .await
+            .expect("request timed out"),
+        None => exchange(connector, target, None).await,
+    }
+}
+
+async fn check_gateway(
+    connector: &Connector,
+    target: &Target,
+    base: &str,
+    seq: u64,
+    expected: &[u8],
+) {
+    let (status, got, body) = match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(connector, target, Some((base, seq))))
+            .await
+            .expect("request timed out"),
+        None => exchange(connector, target, Some((base, seq))).await,
+    };
+    assert_eq!(status, 200);
+    assert_eq!(got, version(), "response HTTP version");
+    assert!(&body[..] == expected, "response body mismatch");
 }
 
 async fn check(connector: &Connector, target: &Target, expected: &[u8]) {
@@ -290,18 +333,25 @@ async fn run() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let c = Arc::clone(&connectors[index % connections]);
         let target = Arc::clone(&target);
+        let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                check(&c, &target, &expected).await;
+                if gateway {
+                    let seq = (index * per + step) as u64;
+                    check_gateway(&c, &target, &base, seq, &expected).await;
+                } else {
+                    check(&c, &target, &expected).await;
+                }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
             lat

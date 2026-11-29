@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
-use super::h1::{find_values, parse_head};
+use super::h1::{find_values, first_value, parse_head};
 use crate::util::has_token;
 
 /// Header facts the request path reads without a header map.
@@ -292,6 +292,26 @@ impl Fields {
             Repr::Map(map) => Seen::of(map),
             Repr::Raw { seen, .. } | Repr::Packed { seen, .. } => *seen,
             Repr::Shared(shared) => shared.seen,
+        }
+    }
+
+    pub(crate) fn get_str(&self, name: &str) -> Option<&str> {
+        let wanted = name.as_bytes();
+        match &self.0 {
+            Repr::Empty => None,
+            Repr::Raw { head, map, .. } if map.get().is_none() => {
+                first_value(head, wanted).and_then(text)
+            }
+            Repr::Packed { data, map, .. } if map.get().is_none() => iter_packed(data)
+                .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
+                .and_then(|(_, v)| text(v)),
+            Repr::Shared(shared) if shared.map.get().is_none() => match &shared.source {
+                SharedSource::Packed(data) => iter_packed(data)
+                    .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
+                    .and_then(|(_, v)| text(v)),
+                SharedSource::Raw(raw) => first_value(raw, wanted).and_then(text),
+            },
+            _ => crate::util::header_str(self.map(), name),
         }
     }
 

@@ -292,6 +292,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub(super) fn maybe_top_up_conn_window(&mut self) {
+        if self.streams.has_stalled() {
+            return;
+        }
         let initial = self.config.initial_connection_window_size as i64;
         if let Some(increment) = refill(initial, self.conn_recv_window) {
             WindowUpdateFrame {

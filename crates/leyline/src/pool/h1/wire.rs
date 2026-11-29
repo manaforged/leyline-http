@@ -140,16 +140,17 @@ pub(crate) fn encode_bare_h1_request(
     headers: &RequestHeaders,
 ) -> Result<Option<bool>, Error> {
     crate::wire::check_framing(headers)?;
-    let Some(lines) = headers.h1_lines() else {
+    let lines = headers.h1_lines();
+    if lines.is_none() && !crate::wire::h1::valid_fields(headers) {
         return Ok(None);
-    };
+    }
     let (request_target, authority) = head::target(url, H1Target::OriginForm)?;
     head::Head {
         method: method.as_str(),
         target: &request_target,
         host: (!contains_header(headers, "host")).then_some(&*authority),
         headers,
-        lines: Some(lines),
+        lines,
         length: head::Length::None,
         keep_alive: !contains_header(headers, "connection"),
     }

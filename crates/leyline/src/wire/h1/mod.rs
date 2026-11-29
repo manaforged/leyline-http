@@ -8,7 +8,7 @@ use crate::error::{Error, Kind};
 use crate::util::has_token;
 
 mod scan;
-pub(crate) use scan::{Scanned, find_values, scan_head};
+pub(crate) use scan::{Scanned, find_values, first_value, scan_head};
 
 /// The largest HTTP/1.1 response head leyline reads.
 pub const MAX_H1_HEADER_BYTES: usize = 64 * 1024;
@@ -412,6 +412,13 @@ pub(crate) fn put(req: &mut Vec<u8>, name: &str, value: &str) {
     req.extend_from_slice(b": ");
     req.extend_from_slice(value.as_bytes());
     req.extend_from_slice(b"\r\n");
+}
+
+pub(crate) fn valid_fields(headers: &[HeaderPair]) -> bool {
+    headers.iter().all(|(name, value)| {
+        !crate::wire::sent_on(http::Version::HTTP_11, name, value)
+            || (is_valid_token(name) && is_valid_header_value(value))
+    })
 }
 
 pub(crate) fn field_lines(headers: &[HeaderPair]) -> Option<Vec<u8>> {

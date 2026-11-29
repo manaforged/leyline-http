@@ -536,19 +536,32 @@ impl Session {
         }
         let header_id = self.inner.header_id.get();
         let is_head = attempt.method == http::Method::HEAD;
-        let client_asked_close = if let Some(close) = cached_h1_head_lookup(
-            &self.inner.fast_h1_head,
-            header_id,
-            is_head,
-            attempt.carry.preset,
-            url,
-            &mut slot.inner.buf,
-        ) {
+        let client_asked_close = if attempt.headers.is_empty()
+            && let Some(close) = cached_h1_head_lookup(
+                &self.inner.fast_h1_head,
+                header_id,
+                is_head,
+                attempt.carry.preset,
+                url,
+                &mut slot.inner.buf,
+            )
+        {
             close
         } else {
-            let headers =
-                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
-            let can_cache = headers.shared_block().is_some();
+            let Some(headers) = self.fast_headers_with_extra(
+                url,
+                &attempt.method,
+                &attempt.body,
+                attempt.carry.preset,
+                &attempt.headers,
+            ) else {
+                self.inner
+                    .pool
+                    .return_h1_direct(Some(permit.entry()), &key, slot, tls);
+                drop(permit);
+                return Err(attempt);
+            };
+            let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
             let start = slot.inner.buf.len();
             let Ok(Some(client_asked_close)) =
                 encode_bare_h1_request(&mut slot.inner.buf, &attempt.method, url, &headers)

@@ -94,7 +94,13 @@ async fn connect(tls: &TlsConnector, uri: &Uri) -> Conn {
         Some(&b"h2"[..]),
         "ALPN did not select h2"
     );
-    let (send, connection) = h2::client::handshake(stream).await.expect("h2 handshake");
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(2 * 1024 * 1024)
+        .initial_connection_window_size(5 * 1024 * 1024)
+        .max_frame_size(65_536)
+        .handshake(stream)
+        .await
+        .expect("h2 handshake");
     let task = tokio::spawn(async move {
         connection.await.expect("h2 connection");
     });
@@ -151,21 +157,34 @@ fn request_timeout() -> Option<Duration> {
     *LIMIT
 }
 
-async fn fetch(send: SendRequest<Bytes>, uri: &Uri) -> (SendRequest<Bytes>, u16, Vec<u8>) {
-    match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(send, uri))
-            .await
-            .expect("request timed out"),
-        None => exchange(send, uri).await,
-    }
-}
-
-async fn exchange(send: SendRequest<Bytes>, uri: &Uri) -> (SendRequest<Bytes>, u16, Vec<u8>) {
+async fn exchange(
+    send: SendRequest<Bytes>,
+    uri: &Uri,
+    req_id: Option<&str>,
+) -> (SendRequest<Bytes>, u16, Vec<u8>) {
     let mut send = send.ready().await.expect("ready");
     let mut req = Request::get(uri.clone()).body(()).expect("request");
     *req.headers_mut() = header_map().clone();
+    if let Some(id) = req_id {
+        req.headers_mut().insert(
+            http::header::HeaderName::from_static("x-request-id"),
+            http::HeaderValue::from_str(id).expect("header value"),
+        );
+    }
     let (resp, _) = send.send_request(req, true).expect("send request");
     let resp = resp.await.expect("response");
+    if req_id.is_some() {
+        assert!(
+            resp.headers()
+                .get("x-request-id")
+                .is_some_and(|v| !v.is_empty()),
+            "missing x-request-id"
+        );
+        assert!(
+            resp.headers().get("etag").is_some_and(|v| !v.is_empty()),
+            "missing etag"
+        );
+    }
     let status = resp.status().as_u16();
     let mut body = resp.into_body();
     let mut buf = Vec::new();
@@ -177,6 +196,34 @@ async fn exchange(send: SendRequest<Bytes>, uri: &Uri) -> (SendRequest<Bytes>, u
         buf.extend_from_slice(&chunk);
     }
     (send, status, buf)
+}
+
+async fn fetch(send: SendRequest<Bytes>, uri: &Uri) -> (SendRequest<Bytes>, u16, Vec<u8>) {
+    match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(send, uri, None))
+            .await
+            .expect("request timed out"),
+        None => exchange(send, uri, None).await,
+    }
+}
+
+async fn check_gateway(
+    send: SendRequest<Bytes>,
+    base: &str,
+    seq: u64,
+    expected: &[u8],
+) -> SendRequest<Bytes> {
+    let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
+    let req_id = format!("req-{seq}");
+    let (send, status, body) = match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(send, &uri, Some(&req_id)))
+            .await
+            .expect("request timed out"),
+        None => exchange(send, &uri, Some(&req_id)).await,
+    };
+    assert_eq!(status, 200);
+    assert!(&body[..] == expected, "response body mismatch");
+    send
 }
 
 async fn check(send: SendRequest<Bytes>, uri: &Uri, expected: &[u8]) -> SendRequest<Bytes> {
@@ -296,18 +343,25 @@ async fn run() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let mut send = conns[index % connections].send.clone();
         let u = uri.clone();
+        let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                send = check(send, &u, &expected).await;
+                if gateway {
+                    let seq = (index * per + step) as u64;
+                    send = check_gateway(send, &base, seq, &expected).await;
+                } else {
+                    send = check(send, &u, &expected).await;
+                }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
             lat

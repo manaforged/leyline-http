@@ -174,6 +174,34 @@ impl Session {
         request_headers::cached(&key, build)
     }
 
+    pub(super) fn fast_headers_with_extra(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+        extra: &HeaderList,
+    ) -> Option<RequestHeaders> {
+        let mut headers = self.fast_headers_for(url, method, body, preset);
+        if extra.is_empty() {
+            return Some(headers);
+        }
+        if self.impersonates() && extra.get("user-agent").is_some() {
+            return None;
+        }
+        let pairs = headers.to_mut();
+        pairs.retain(|(k, _)| extra.get(k).is_none());
+        pairs.reserve(extra.len());
+        for (k, v) in extra.iter() {
+            let value = v.to_str().ok()?;
+            pairs.push((
+                Cow::Owned(k.as_str().to_owned()),
+                HeaderStr::from(value.to_owned()),
+            ));
+        }
+        Some(headers)
+    }
+
     pub(super) fn fast_headers_for(
         &self,
         url: &Url,

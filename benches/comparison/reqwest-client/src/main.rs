@@ -220,6 +220,7 @@ async fn main() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
@@ -229,9 +230,32 @@ async fn main() {
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                let resp = c.get(u.as_str()).send().await.expect("conc req");
+                let resp = if gateway {
+                    let seq = (index * per + step) as u64;
+                    let req_url = format!("{u}api/v1/items/{seq}");
+                    let req_id = format!("req-{seq}");
+                    let resp = c
+                        .get(req_url.as_str())
+                        .header("x-request-id", req_id.as_str())
+                        .send()
+                        .await
+                        .expect("conc req");
+                    assert!(
+                        resp.headers()
+                            .get("x-request-id")
+                            .is_some_and(|v| !v.is_empty()),
+                        "missing x-request-id"
+                    );
+                    assert!(
+                        resp.headers().get("etag").is_some_and(|v| !v.is_empty()),
+                        "missing etag"
+                    );
+                    resp
+                } else {
+                    c.get(u.as_str()).send().await.expect("conc req")
+                };
                 assert_eq!(resp.status().as_u16(), 200);
                 assert!(
                     &resp.bytes().await.expect("body")[..] == expected.as_ref(),
