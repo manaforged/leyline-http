@@ -9693,8 +9693,6 @@ mod crypto;
 mod crypto_split;
 mod dgram;
 mod error;
-#[cfg(feature = "ffi")]
-mod ffi;
 mod flowcontrol;
 mod frame;
 pub mod h3;

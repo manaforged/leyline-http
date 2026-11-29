@@ -510,34 +510,6 @@ impl Error {
             Error::VersionFallback => WireErrorCode::VersionFallback as u64,
         }
     }
-
-    #[cfg(feature = "ffi")]
-    fn to_c(self) -> libc::ssize_t {
-        match self {
-            Error::Done => -1,
-            Error::BufferTooShort => -2,
-            Error::InternalError => -3,
-            Error::ExcessiveLoad => -4,
-            Error::IdError => -5,
-            Error::StreamCreationError => -6,
-            Error::ClosedCriticalStream => -7,
-            Error::MissingSettings => -8,
-            Error::FrameUnexpected => -9,
-            Error::FrameError => -10,
-            Error::QpackDecompressionFailed => -11,
-            // -12 was previously used for TransportError, skip it
-            Error::StreamBlocked => -13,
-            Error::SettingsError => -14,
-            Error::RequestRejected => -15,
-            Error::RequestCancelled => -16,
-            Error::RequestIncomplete => -17,
-            Error::MessageError => -18,
-            Error::ConnectError => -19,
-            Error::VersionFallback => -20,
-
-            Error::TransportError(quic_error) => quic_error.to_c() - 1000,
-        }
-    }
 }
 
 impl fmt::Display for Error {
@@ -8625,8 +8597,6 @@ mod tests {
     }
 }
 
-#[cfg(feature = "ffi")]
-mod ffi;
 #[cfg(feature = "internal")]
 #[doc(hidden)]
 pub mod frame;

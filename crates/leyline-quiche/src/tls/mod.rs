@@ -336,7 +336,7 @@ pub struct Handshake {
 impl Handshake {
     // Note: some vendor-specific methods are implemented in the boringssl
     // submodule.
-    #[cfg(any(feature = "ffi", feature = "boringssl-bssl-crate"))]
+    #[cfg(feature = "boringssl-bssl-crate")]
     pub unsafe fn from_ptr(ssl: *mut c_void) -> Result<Handshake> {
         let ptr = NonNull::new(ssl.cast()).ok_or(Error::TlsFail)?;
 

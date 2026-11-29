@@ -23,6 +23,12 @@ Modifications from upstream:
   `leyline-bssl-tokio`.
 - Bundled BoringSSL build (`boringssl-vendored` feature) removed.
   `leyline-bssl-sys` provides BoringSSL instead.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
+- The C API (`src/ffi.rs`, `src/h3/ffi.rs`, the `ffi` feature) removed.
 - BoringSSL symbols are linked under the `LEYLINE_` prefix.
 - `Connection::cipher` returns the negotiated TLS 1.3 cipher suite name.
 - `Connection::ssl_mut` exposes the TLS handle, so a client can set
