@@ -70,9 +70,11 @@ while let Some(page) = crawl.next().await {
 
 ## Performance
 
-HTTP/2 requests per second against a local origin on a Ryzen 9 9950X3D, with
-identical request headers and verified TLS. Medians of three runs; higher is
-better.
+HTTP/2 requests per second for Leyline v0.3.0, measured on 2026-11-23 against a
+local origin on a Ryzen 9 9950X3D: verified TLS 1.3 over loopback, identical
+request headers, 10-byte response bodies. Medians of three runs; higher is
+better. Loopback with tiny bodies measures client overhead, not network
+throughput.
 
 <p align="center">
   <picture>
@@ -90,7 +92,7 @@ better.
 | libcurl | 48,412 | 793,204 |
 | Go net/http | 42,896 | 615,231 |
 
-At 50,000 HTTP/2 req/s, p99 latency is 115 µs (78 µs with `run_per_core`), compared to 125 µs for libcurl, 153 µs for hyper-util, and 158 µs for reqwest. `SessionBuilder::run_per_core` runs one runtime per CPU core (sharing cookies, cache, and tokens) and reaches 921k HTTP/1.1 req/s and 28 µs open-loop HTTP/1.1 p99.
+At 50,000 HTTP/2 req/s, p99 latency is 115 µs (78 µs with `run_per_core`), compared to 119 µs for h2, 125 µs for libcurl, 153 µs for hyper-util, and 158 µs for reqwest. `SessionBuilder::run_per_core` runs one runtime per CPU core (sharing cookies, cache, and tokens) and reaches 921k HTTP/1.1 req/s and 28 µs open-loop HTTP/1.1 p99.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for HTTP/1.1, browser profiles, client CPU per request, confidence intervals, and reproduction commands.
 
