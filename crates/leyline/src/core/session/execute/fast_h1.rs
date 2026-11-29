@@ -550,8 +550,8 @@ impl Session {
         {
             close
         } else {
-            let base = self.fast_headers_for(
-                url.origin_url(),
+            let base = self.fast_headers_for_target(
+                url,
                 &attempt.method,
                 &attempt.body,
                 attempt.carry.preset,
@@ -606,13 +606,15 @@ impl Session {
         self.inner
             .pool
             .note_checkout(crate::pool::types::Proto::H1, true);
-        trace::connect(host, port, true, tls.remote_addr);
-        trace::sent(
-            host,
-            attempt.method.as_str(),
-            url.request_target(),
-            http::Version::HTTP_11,
-        );
+        if self.traces() {
+            trace::connect(host, port, true, tls.remote_addr);
+            trace::sent(
+                host,
+                attempt.method.as_str(),
+                url.request_target(),
+                http::Version::HTTP_11,
+            );
+        }
         Ok(FastH1 {
             attempt: Some(attempt),
             permit: Some(permit),

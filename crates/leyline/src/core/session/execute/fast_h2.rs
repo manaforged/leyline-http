@@ -273,8 +273,8 @@ impl Session {
         {
             hit.into()
         } else {
-            let base = self.fast_headers_for(
-                url.origin_url(),
+            let base = self.fast_headers_for_target(
+                url,
                 &attempt.method,
                 &attempt.body,
                 attempt.carry.preset,
@@ -358,13 +358,15 @@ impl Session {
         self.inner
             .pool
             .note_checkout(crate::pool::types::Proto::H2, true);
-        trace::connect(host, port, true, opened.tls.remote_addr);
-        trace::sent(
-            host,
-            attempt.method.as_str(),
-            url.request_target(),
-            http::Version::HTTP_2,
-        );
+        if self.traces() {
+            trace::connect(host, port, true, opened.tls.remote_addr);
+            trace::sent(
+                host,
+                attempt.method.as_str(),
+                url.request_target(),
+                http::Version::HTTP_2,
+            );
+        }
         Ok(FastH2 {
             attempt: Some(attempt),
             rx,
@@ -390,13 +392,13 @@ impl Session {
             .expect("invariant: send stores the prepared URL before the attempt");
         self.record_response_headers_target(&leg, url);
         let code = leg.status.as_u16();
-        let redirect_policy = attempt
-            .carry
-            .redirect()
-            .unwrap_or(&self.inner.inputs.redirect_policy);
         if is_redirect_status(code)
             && let Some(location) = redirect_target(code, leg.headers.map())
-            && let Some(hop) = redirect_policy.approved_hop(code, &url.to_url(), &location, &[])
+            && let Some(hop) = attempt
+                .carry
+                .redirect()
+                .unwrap_or(&self.inner.inputs.redirect_policy)
+                .approved_hop(code, &url.to_url(), &location, &[])
         {
             let location = location.into_owned();
             let session = self.clone();

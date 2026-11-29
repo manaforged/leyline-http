@@ -136,8 +136,12 @@ impl Encoder {
         self.write_size_updates(&mut dst);
 
         for (slot, &(name, value)) in pseudo.iter().enumerate() {
-            if name == ":path" && value != "/" && value != "/index.html" {
-                integer::encode(4, 4, 0x00, &mut dst);
+            if name == ":method" && value == "GET" {
+                dst.push(0x82);
+            } else if name == ":scheme" && value == "https" {
+                dst.push(0x87);
+            } else if name == ":path" && value != "/" && value != "/index.html" {
+                dst.push(0x04);
                 encode_string(value, &mut dst);
             } else {
                 self.encode_slot(slot, name, value, &mut dst);

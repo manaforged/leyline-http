@@ -218,10 +218,15 @@ pub fn name_bytes(index: usize, dynamic: &DynamicTable) -> Option<Bytes> {
     }
 }
 
+#[inline]
+pub(super) fn is_valid_static_index(index: usize) -> bool {
+    index >= 15
+}
+
 pub fn entry(index: usize, dynamic: &DynamicTable) -> Option<EntryRef<'_>> {
     match STATIC_TABLE.get(index) {
         Some((name, value)) => {
-            let valid = index >= 15;
+            let valid = is_valid_static_index(index);
             Some((name.as_bytes(), value.as_bytes(), valid, valid))
         }
         None => dynamic

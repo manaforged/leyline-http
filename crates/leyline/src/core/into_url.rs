@@ -118,6 +118,14 @@ impl TargetUrl {
     }
 
     #[inline]
+    pub(crate) fn fast_origin(&self) -> Option<&Arc<FastOrigin>> {
+        match self {
+            Self::Full(_) => None,
+            Self::Fast { origin, .. } => Some(origin),
+        }
+    }
+
+    #[inline]
     pub(crate) fn as_full(&self) -> Option<&Arc<Url>> {
         match self {
             Self::Full(u) => Some(u),
@@ -245,6 +253,19 @@ fn build_fast_origin(url: &Arc<Url>) -> Option<FastOrigin> {
     })
 }
 
+const CLEAN_TAIL: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b = b'!' as usize;
+    while b <= b'~' as usize {
+        table[b] = !matches!(
+            b as u8,
+            b'#' | b'\\' | b'%' | b'"' | b'<' | b'>' | b'\'' | b'`' | b'{' | b'}' | b'^' | b'|'
+        );
+        b += 1;
+    }
+    table
+};
+
 #[inline]
 fn is_clean_path_and_query(tail: &str) -> bool {
     let bytes = tail.as_bytes();
@@ -253,15 +274,7 @@ fn is_clean_path_and_query(tail: &str) -> bool {
     }
     let mut prev_slash = false;
     for &b in bytes {
-        if !(b'!'..=b'~').contains(&b)
-            || matches!(
-                b,
-                b'#' | b'\\' | b'%' | b'"' | b'<' | b'>' | b'\'' | b'`' | b'{' | b'}' | b'^' | b'|'
-            )
-        {
-            return false;
-        }
-        if prev_slash && b == b'.' {
+        if !CLEAN_TAIL[b as usize] || (prev_slash && b == b'.') {
             return false;
         }
         prev_slash = b == b'/';

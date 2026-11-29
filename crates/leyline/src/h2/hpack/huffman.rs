@@ -148,18 +148,17 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
                 break;
             }
         }
-        if i == src.len() {
-            while (5..12).contains(&acc_bits) {
-                let top12 = ((acc >> 52) | ((1u64 << (12 - acc_bits)) - 1)) as usize;
-                let f = table.fast12[top12];
-                if f.len0 != 0 && f.len0 <= acc_bits {
-                    dst.push(f.sym0);
-                    acc <<= f.len0;
-                    acc_bits -= f.len0;
-                } else {
-                    break;
-                }
-            }
+    }
+
+    while (5..12).contains(&acc_bits) {
+        let top12 = ((acc >> 52) | ((1u64 << (12 - acc_bits)) - 1)) as usize;
+        let f = table.fast12[top12];
+        if f.len0 != 0 && f.len0 <= acc_bits {
+            dst.push(f.sym0);
+            acc <<= f.len0;
+            acc_bits -= f.len0;
+        } else {
+            break;
         }
     }
 

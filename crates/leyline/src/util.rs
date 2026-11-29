@@ -155,6 +155,22 @@ pub(crate) fn header_position<K: AsRef<str>, V>(headers: &[(K, V)], name: &str) 
         .position(|(k, _)| k.as_ref().eq_ignore_ascii_case(name))
 }
 
+#[inline]
+pub(crate) fn parse_decimal_u64(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut n = 0u64;
+    for &b in bytes {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(u64::from(d))?;
+    }
+    Some(n)
+}
+
 pub(crate) fn content_length(value: &str) -> Option<u64> {
     content_length_value(value.as_bytes())
 }
@@ -163,10 +179,7 @@ fn content_length_value(bytes: &[u8]) -> Option<u64> {
     let blank = |b: &u8| matches!(b, b' ' | b'\t');
     let start = bytes.iter().position(|b| !blank(b))?;
     let end = bytes.iter().rposition(|b| !blank(b))?;
-    bytes[start..=end].iter().try_fold(0u64, |n, &b| {
-        let digit = b.checked_sub(b'0').filter(|d| *d < 10)?;
-        n.checked_mul(10)?.checked_add(u64::from(digit))
-    })
+    parse_decimal_u64(&bytes[start..=end])
 }
 
 pub(crate) fn header_contains_token<K: AsRef<str>, V: AsRef<[u8]>>(

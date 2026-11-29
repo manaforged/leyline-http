@@ -90,6 +90,16 @@ impl Decoder {
             }
             size_updates_left = 0;
             if byte & 0x80 != 0 {
+                let idx = (byte & 0x7F) as usize;
+                if idx != 0 && idx < table::STATIC_TABLE.len() {
+                    let &(name, value) = &table::STATIC_TABLE[idx];
+                    let n = name.as_bytes();
+                    let v = value.as_bytes();
+                    pos += 1;
+                    self.account(&mut total_size, n.len() + v.len())?;
+                    each(n, v, table::is_valid_static_index(idx));
+                    continue;
+                }
                 let (name, value, valid, consumed) = self.decode_indexed(src, pos)?;
                 pos += consumed;
                 self.account(&mut total_size, name.len() + value.len())?;
@@ -187,6 +197,11 @@ impl Decoder {
             let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
             offset += consumed;
             (s, crate::wire::is_valid_h2_name(s))
+        } else if name_index < table::STATIC_TABLE.len() {
+            (
+                table::STATIC_TABLE[name_index].0.as_bytes(),
+                table::is_valid_static_index(name_index),
+            )
         } else {
             let (n, _, valid, _) = table::entry(name_index, &self.dynamic)
                 .ok_or_else(|| format!("invalid name index {name_index}"))?;
@@ -235,6 +250,7 @@ fn alloc_from_slab(slab: &mut BytesMut, value_slice: &[u8]) -> Bytes {
     slab.split_to(value_slice.len()).freeze()
 }
 
+#[inline]
 fn decode_string_into<'a>(
     src: &'a [u8],
     scratch: &'a mut Vec<u8>,
@@ -243,9 +259,15 @@ fn decode_string_into<'a>(
         return Err("unexpected end of string".into());
     }
 
-    let huffman_encoded = src[0] & 0x80 != 0;
-    let (length, consumed) = integer::decode(src[0], 7, &src[1..]).map_err(|e| e.to_string())?;
-    let start = 1 + consumed;
+    let first = src[0];
+    let huffman_encoded = first & 0x80 != 0;
+    let raw_len = (first & 0x7F) as usize;
+    let (length, start) = if raw_len < 0x7F {
+        (raw_len, 1)
+    } else {
+        let (length, consumed) = integer::decode(first, 7, &src[1..]).map_err(|e| e.to_string())?;
+        (length, 1 + consumed)
+    };
     let end = start + length;
 
     if end > src.len() {

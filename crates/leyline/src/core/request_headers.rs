@@ -6,14 +6,54 @@ use crate::core::FetchSite;
 use crate::profile::RequestKind;
 use crate::wire::{HeaderBlock, HeaderPair, RequestHeaders};
 
+struct FastOriginHeaders {
+    origin: Arc<crate::core::into_url::FastOrigin>,
+    preset: Option<RequestKind>,
+    method: http::Method,
+    block: Arc<HeaderBlock>,
+}
+
 /// Per-session cache for bare and primary browser-profile headers; resets when the session is cloned.
 #[derive(Default)]
 pub(crate) struct BareHeaderCache {
     bare: OnceLock<Arc<HeaderBlock>>,
     keyed: OnceLock<(CachedKey, Arc<HeaderBlock>)>,
+    fast_origin: OnceLock<FastOriginHeaders>,
 }
 
 impl BareHeaderCache {
+    #[inline]
+    pub(crate) fn get_fast_origin(
+        &self,
+        origin: &Arc<crate::core::into_url::FastOrigin>,
+        preset: Option<RequestKind>,
+        method: &http::Method,
+    ) -> Option<RequestHeaders> {
+        let entry = self.fast_origin.get()?;
+        if Arc::ptr_eq(&entry.origin, origin) && entry.preset == preset && entry.method == *method {
+            Some(RequestHeaders::Shared(Arc::clone(&entry.block)))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn store_fast_origin(
+        &self,
+        origin: &Arc<crate::core::into_url::FastOrigin>,
+        preset: Option<RequestKind>,
+        method: &http::Method,
+        headers: &RequestHeaders,
+    ) {
+        if let Some(block) = headers.shared_block() {
+            drop(self.fast_origin.set(FastOriginHeaders {
+                origin: Arc::clone(origin),
+                preset,
+                method: method.clone(),
+                block: Arc::clone(block),
+            }));
+        }
+    }
+
     pub(crate) fn get_or_init(&self, build: impl FnOnce() -> Vec<HeaderPair>) -> RequestHeaders {
         RequestHeaders::Shared(Arc::clone(
             self.bare

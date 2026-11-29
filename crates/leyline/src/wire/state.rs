@@ -291,13 +291,11 @@ impl ResponseHead<'_> {
                 return Err("response has multiple content-length fields");
             }
             self.length = Some(
-                std::str::from_utf8(value)
-                    .ok()
-                    .and_then(crate::util::content_length)
+                crate::util::parse_decimal_u64(value)
                     .ok_or("response has invalid content-length")?,
             );
         } else {
-            self.seen.note_name(name);
+            self.seen.note_lower(name);
         }
         pack_field(self.slab, name, value);
         Ok(())

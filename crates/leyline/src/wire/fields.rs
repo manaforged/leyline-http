@@ -32,19 +32,29 @@ pub(crate) enum Fact {
 impl Fact {
     #[inline]
     pub(crate) fn from_header(name: &HeaderName) -> Option<Self> {
-        Self::named(name.as_str().as_bytes())
+        Self::named_lower(name.as_str().as_bytes())
+    }
+
+    #[inline(always)]
+    fn named_with(name: &[u8], eq: impl Fn(&[u8], &[u8]) -> bool) -> Option<Self> {
+        match name.len() {
+            7 if eq(name, b"alt-svc") => Some(Self::AltSvc),
+            10 if eq(name, b"set-cookie") => Some(Self::Cookies),
+            12 if eq(name, b"cf-mitigated") => Some(Self::CfMitigated),
+            16 if eq(name, b"content-encoding") => Some(Self::Encoded),
+            25 if eq(name, b"strict-transport-security") => Some(Self::Hsts),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn named_lower(name: &[u8]) -> Option<Self> {
+        Self::named_with(name, |a, b| a == b)
     }
 
     #[inline]
     pub(crate) fn named(name: &[u8]) -> Option<Self> {
-        match name.len() {
-            7 if name.eq_ignore_ascii_case(b"alt-svc") => Some(Self::AltSvc),
-            10 if name.eq_ignore_ascii_case(b"set-cookie") => Some(Self::Cookies),
-            12 if name.eq_ignore_ascii_case(b"cf-mitigated") => Some(Self::CfMitigated),
-            16 if name.eq_ignore_ascii_case(b"content-encoding") => Some(Self::Encoded),
-            25 if name.eq_ignore_ascii_case(b"strict-transport-security") => Some(Self::Hsts),
-            _ => None,
-        }
+        Self::named_with(name, <[u8]>::eq_ignore_ascii_case)
     }
 }
 
@@ -56,8 +66,8 @@ impl Seen {
     }
 
     #[inline]
-    pub(crate) fn note_name(&mut self, name: &[u8]) {
-        if let Some(fact) = Fact::named(name) {
+    pub(crate) fn note_lower(&mut self, name: &[u8]) {
+        if let Some(fact) = Fact::named_lower(name) {
             self.note(fact);
         }
     }

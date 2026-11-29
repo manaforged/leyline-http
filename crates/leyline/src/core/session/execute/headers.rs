@@ -216,6 +216,31 @@ impl Session {
         Some(headers)
     }
 
+    #[inline]
+    pub(super) fn fast_headers_for_target(
+        &self,
+        target: &crate::core::into_url::TargetUrl,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+    ) -> RequestHeaders {
+        if let Some(origin) = target.fast_origin() {
+            if let Some(hit) = self
+                .inner
+                .bare_headers
+                .get_fast_origin(origin, preset, method)
+            {
+                return hit;
+            }
+            let headers = self.fast_headers_for(target.origin_url(), method, body, preset);
+            self.inner
+                .bare_headers
+                .store_fast_origin(origin, preset, method, &headers);
+            return headers;
+        }
+        self.fast_headers_for(target.origin_url(), method, body, preset)
+    }
+
     pub(super) fn fast_headers_for(
         &self,
         url: &Url,
