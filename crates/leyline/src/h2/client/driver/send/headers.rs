@@ -23,12 +23,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         &self,
         pseudo: &[(&str, &str)],
         headers: &RequestHeaders,
+        extra: &crate::core::headers::HeaderList,
     ) -> Result<usize, H2Error> {
         let pseudo_size: usize = pseudo
             .iter()
             .map(|(name, value)| name.len() + value.len() + HPACK_ENTRY_OVERHEAD)
             .sum();
-        let size = pseudo_size + headers.h2_list_size();
+        let extra_size: usize = extra
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len() + HPACK_ENTRY_OVERHEAD)
+            .sum();
+        let size = pseudo_size + headers.h2_list_size() + extra_size;
         let limit = self.header_list_limit();
         if size > limit {
             return Err(H2Error::InvalidRequest(format!(

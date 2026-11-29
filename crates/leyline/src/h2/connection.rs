@@ -264,8 +264,9 @@ pub(crate) fn encode_request_pseudos<'e>(
     encoder: &'e mut hpack::Encoder,
     pseudo_list: &[(&str, &str)],
     headers: &crate::wire::RequestHeaders,
+    extra: &crate::core::headers::HeaderList,
 ) -> &'e [u8] {
-    encoder.encode_request(pseudo_list, headers)
+    encoder.encode_request(pseudo_list, headers, extra)
 }
 
 #[cfg(kani)]

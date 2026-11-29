@@ -107,11 +107,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     fn open_stream(&mut self, head: &Head, upload: Upload, sink: ResponseSink) {
         let stream_id = self.alloc_stream_id();
         let limit = self.header_list_limit();
-        let cached_hit = head.url_target().is_some_and(|(method, url)| {
-            self.encoder
-                .try_cached_request(method, url, &head.headers, limit)
-                .is_some()
-        });
+        let cached_hit = head.extra.is_empty()
+            && head
+                .url_target()
+                .is_some_and(|(method, url)| {
+                    self.encoder
+                        .try_cached_request(method, url, &head.headers, limit)
+                        .is_some()
+                });
         let (pseudo_list, pseudo_len, list_size) = if cached_hit {
             (Default::default(), 0, 0)
         } else {
@@ -123,8 +126,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     return;
                 }
             };
-            let list_size = match self.check_header_list(&pseudo_list[..pseudo_len], &head.headers)
-            {
+            let list_size = match self.check_header_list(
+                &pseudo_list[..pseudo_len],
+                &head.headers,
+                &head.extra,
+            ) {
                 Ok(size) => size,
                 Err(e) => {
                     sink.fail(e);
@@ -197,11 +203,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 &mut self.encoder,
                 pseudo,
                 &head.headers,
+                &head.extra,
             );
             if let Some(owned) = encode_headers(&mut self.writer, fragment) {
                 self.write_encoded_headers(stream_id, end_stream, &owned);
             }
-            if self.encoder.dynamic_mutations() == before
+            if head.extra.is_empty()
+                && self.encoder.dynamic_mutations() == before
                 && let Some((method, url)) = head.url_target()
             {
                 self.encoder

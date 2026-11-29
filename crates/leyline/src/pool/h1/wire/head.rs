@@ -119,6 +119,7 @@ pub(super) struct Head<'a> {
     pub(super) host: Option<&'a str>,
     pub(super) headers: &'a [HeaderPair],
     pub(super) lines: Option<&'a [u8]>,
+    pub(super) extra: Option<&'a crate::core::headers::HeaderList>,
     pub(super) length: Length,
     pub(super) keep_alive: bool,
 }
@@ -163,6 +164,12 @@ impl Head<'_> {
                 },
                 <[u8]>::len,
             )
+            + self.extra.map_or(0, |extra| {
+                extra
+                    .iter()
+                    .map(|(n, v)| n.as_str().len() + v.len() + 4)
+                    .sum::<usize>()
+            })
             + self.length.len_bytes()
             + 26;
         req.clear();
@@ -179,6 +186,15 @@ impl Head<'_> {
             None => {
                 for (name, value) in self.headers {
                     put_line(req, h1_header_name(name), value);
+                }
+            }
+        }
+        if let Some(extra) = self.extra {
+            for (name, value) in extra.iter() {
+                if let Ok(v) = value.to_str()
+                    && crate::wire::sent_on(http::Version::HTTP_11, name.as_str(), v)
+                {
+                    put_line(req, h1_header_name(name.as_str()), v);
                 }
             }
         }

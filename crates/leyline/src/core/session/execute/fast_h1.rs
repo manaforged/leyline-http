@@ -548,24 +548,34 @@ impl Session {
         {
             close
         } else {
-            let Some(headers) = self.fast_headers_with_extra(
-                url,
-                &attempt.method,
-                &attempt.body,
-                attempt.carry.preset,
-                &attempt.headers,
-            ) else {
-                self.inner
-                    .pool
-                    .return_h1_direct(Some(permit.entry()), &key, slot, tls);
-                drop(permit);
-                return Err(attempt);
-            };
-            let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
+            let base =
+                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
             let start = slot.inner.buf.len();
-            let Ok(Some(client_asked_close)) =
-                encode_bare_h1_request(&mut slot.inner.buf, &attempt.method, url, &headers)
-            else {
+            let encoded = if !attempt.headers.is_empty() && self.can_append_extra(&base, &attempt.headers) {
+                encode_bare_h1_request(
+                    &mut slot.inner.buf,
+                    &attempt.method,
+                    url,
+                    &base,
+                    Some(&attempt.headers),
+                )
+            } else {
+                let Some(headers) = self.fast_headers_with_extra(
+                    url,
+                    &attempt.method,
+                    &attempt.body,
+                    attempt.carry.preset,
+                    &attempt.headers,
+                ) else {
+                    self.inner
+                        .pool
+                        .return_h1_direct(Some(permit.entry()), &key, slot, tls);
+                    drop(permit);
+                    return Err(attempt);
+                };
+                encode_bare_h1_request(&mut slot.inner.buf, &attempt.method, url, &headers, None)
+            };
+            let Ok(Some(client_asked_close)) = encoded else {
                 slot.inner.buf.truncate(start);
                 self.inner
                     .pool
@@ -573,6 +583,7 @@ impl Session {
                 drop(permit);
                 return Err(attempt);
             };
+            let can_cache = attempt.headers.is_empty() && base.shared_block().is_some();
             if can_cache {
                 cached_h1_head_store(
                     &self.inner.fast_h1_head,

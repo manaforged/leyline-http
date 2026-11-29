@@ -54,6 +54,7 @@ async fn send_h1_request(
             host: (!contains_header(headers, "host")).then_some(&*authority),
             headers,
             lines,
+            extra: None,
             length,
             keep_alive: !contains_header(headers, "connection"),
         }
@@ -138,24 +139,55 @@ pub(crate) fn encode_bare_h1_request(
     method: &Method,
     url: &url::Url,
     headers: &RequestHeaders,
+    extra: Option<&crate::core::headers::HeaderList>,
 ) -> Result<Option<bool>, Error> {
     crate::wire::check_framing(headers)?;
     let lines = headers.h1_lines();
     if lines.is_none() && !crate::wire::h1::valid_fields(headers) {
         return Ok(None);
     }
+    let mut extra_host = false;
+    let mut extra_conn = false;
+    if let Some(extra) = extra {
+        for (name, value) in extra.iter() {
+            let n = name.as_str();
+            let Ok(v) = value.to_str() else {
+                return Ok(None);
+            };
+            if n.eq_ignore_ascii_case("content-length")
+                || n.eq_ignore_ascii_case("transfer-encoding")
+                || !crate::wire::h1::is_valid_header_value(v)
+            {
+                return Ok(None);
+            }
+            extra_host |= n.eq_ignore_ascii_case("host");
+            extra_conn |= n.eq_ignore_ascii_case("connection");
+        }
+    }
     let (request_target, authority) = head::target(url, H1Target::OriginForm)?;
+    let has_host = extra_host || contains_header(headers, "host");
+    let has_conn = extra_conn || contains_header(headers, "connection");
     head::Head {
         method: method.as_str(),
         target: &request_target,
-        host: (!contains_header(headers, "host")).then_some(&*authority),
+        host: (!has_host).then_some(&*authority),
         headers,
         lines,
+        extra,
         length: head::Length::None,
-        keep_alive: !contains_header(headers, "connection"),
+        keep_alive: !has_conn,
     }
     .encode(buf);
-    Ok(Some(header_contains_token(headers, "connection", "close")))
+    let extra_close = extra.is_some_and(|e| {
+        e.iter().any(|(k, v)| {
+            k.as_str().eq_ignore_ascii_case("connection")
+                && v.to_str()
+                    .is_ok_and(|s| crate::util::has_token(s, "close"))
+        })
+    });
+    Ok(Some(
+        extra_close || header_contains_token(headers, "connection", "close"),
+    ))
 }
 
 pub(crate) fn compute_reusable(

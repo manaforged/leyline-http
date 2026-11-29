@@ -123,15 +123,21 @@ impl Encoder {
         &mut self,
         pseudo: &[(&str, &str)],
         headers: &RequestHeaders,
+        extra: &crate::core::headers::HeaderList,
     ) -> &[u8] {
         let mut dst = std::mem::take(&mut self.block);
         dst.clear();
-        dst.reserve(pseudo.len() + headers.len());
+        dst.reserve(pseudo.len() + headers.len() + extra.len());
 
         self.write_size_updates(&mut dst);
 
         for (slot, &(name, value)) in pseudo.iter().enumerate() {
-            self.encode_slot(slot, name, value, &mut dst);
+            if name == ":path" && value != "/" && value != "/index.html" {
+                integer::encode(4, 4, 0x00, &mut dst);
+                encode_string(value, &mut dst);
+            } else {
+                self.encode_slot(slot, name, value, &mut dst);
+            }
         }
 
         if let Some(shared) = headers.shared_block()
@@ -140,24 +146,39 @@ impl Encoder {
             && tail.mutations == self.dynamic.mutations()
         {
             dst.extend_from_slice(&tail.bytes);
-            self.block = dst;
-            return &self.block;
+        } else {
+            let tail_start = dst.len();
+            let before_mutations = self.dynamic.mutations();
+            let base = pseudo.len();
+            for (i, (name, value)) in headers.iter().enumerate() {
+                self.encode_slot(base + i, name.as_ref(), value.as_ref(), &mut dst);
+            }
+            if let Some(shared) = headers.shared_block()
+                && self.dynamic.mutations() == before_mutations
+            {
+                self.cached_tail = Some(CachedTail {
+                    block: Arc::clone(shared),
+                    mutations: before_mutations,
+                    bytes: dst[tail_start..].to_vec(),
+                });
+            }
         }
 
-        let tail_start = dst.len();
-        let before_mutations = self.dynamic.mutations();
-        let base = pseudo.len();
-        for (i, (name, value)) in headers.iter().enumerate() {
-            self.encode_slot(base + i, name.as_ref(), value.as_ref(), &mut dst);
-        }
-        if let Some(shared) = headers.shared_block()
-            && self.dynamic.mutations() == before_mutations
-        {
-            self.cached_tail = Some(CachedTail {
-                block: Arc::clone(shared),
-                mutations: before_mutations,
-                bytes: dst[tail_start..].to_vec(),
-            });
+        for (name, value) in extra.iter() {
+            let n = name.as_str();
+            let v = value.as_bytes();
+            let prefix = if crate::util::sensitive_header(n) {
+                0x10
+            } else {
+                0x00
+            };
+            if let Some((idx, _)) = table::find_static(n, "") {
+                integer::encode(idx, 4, prefix, &mut dst);
+            } else {
+                dst.push(prefix);
+                encode_string(n, &mut dst);
+            }
+            encode_bytes(v, &mut dst);
         }
 
         self.block = dst;
@@ -296,14 +317,18 @@ impl Encoder {
 }
 
 fn encode_string(s: &str, dst: &mut Vec<u8>) {
-    let huff_len = huffman::encoded_len(s.as_bytes());
+    encode_bytes(s.as_bytes(), dst);
+}
 
-    if huff_len < s.len() {
+fn encode_bytes(bytes: &[u8], dst: &mut Vec<u8>) {
+    let huff_len = huffman::encoded_len(bytes);
+
+    if huff_len < bytes.len() {
         integer::encode(huff_len, 7, 0x80, dst);
-        huffman::encode(s.as_bytes(), dst);
+        huffman::encode(bytes, dst);
     } else {
-        integer::encode(s.len(), 7, 0x00, dst);
-        dst.extend_from_slice(s.as_bytes());
+        integer::encode(bytes.len(), 7, 0x00, dst);
+        dst.extend_from_slice(bytes);
     }
 }
 

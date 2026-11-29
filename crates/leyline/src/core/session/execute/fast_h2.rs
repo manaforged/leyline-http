@@ -233,7 +233,7 @@ impl Session {
 
     pub(in crate::core::session) fn try_fast_h2(
         &self,
-        attempt: DraftBox,
+        mut attempt: DraftBox,
         protocol: Protocol,
     ) -> std::result::Result<FastH2, DraftBox> {
         if !matches!(protocol, Protocol::Http2 | Protocol::Auto)
@@ -241,9 +241,10 @@ impl Session {
         {
             return Err(attempt);
         }
-        let Some(url) = attempt.url.as_ref() else {
+        let Some(url) = attempt.url.as_ref().map(Arc::clone) else {
             return Err(attempt);
         };
+        let url = &url;
         if Scheme::of(url) != Some(Scheme::Https) || !matches!(self.proxy_for(url, None), Ok(None))
         {
             return Err(attempt);
@@ -274,43 +275,71 @@ impl Session {
         {
             hit
         } else {
-            let Some(headers) = self.fast_headers_with_extra(
-                url,
-                &attempt.method,
-                &attempt.body,
-                attempt.carry.preset,
-                &attempt.headers,
-            ) else {
-                return Err(attempt);
-            };
-            if !headers.is_h2_ready() {
-                return Err(attempt);
-            }
-            let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
-            let head = Arc::new(Head::from_url(
-                method_header(&attempt.method),
-                Arc::clone(url),
-                headers,
-                BodyLimit::session(max_body_size),
-            ));
-            if can_cache {
-                cached_head_store(
-                    &self.inner.fast_h2_head,
-                    header_id,
-                    is_head,
-                    attempt.carry.preset,
+            let base =
+                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+            if !attempt.headers.is_empty()
+                && base.is_h2_ready()
+                && self.can_append_extra(&base, &attempt.headers)
+                && attempt.headers.iter().all(|(k, v)| {
+                    v.to_str().is_ok_and(|s| {
+                        crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s)
+                            && !k.as_str().eq_ignore_ascii_case("content-length")
+                            && !k.as_str().eq_ignore_ascii_case("transfer-encoding")
+                    })
+                })
+            {
+                let url_arc = Arc::clone(url);
+                let method = method_header(&attempt.method);
+                let extra = std::mem::take(&mut attempt.headers);
+                Arc::new(
+                    Head::from_url(method, url_arc, base, BodyLimit::session(max_body_size))
+                        .with_extra(extra),
+                )
+            } else {
+                let Some(headers) = self.fast_headers_with_extra(
                     url,
-                    max_body_size,
-                    &head,
-                );
+                    &attempt.method,
+                    &attempt.body,
+                    attempt.carry.preset,
+                    &attempt.headers,
+                ) else {
+                    return Err(attempt);
+                };
+                if !headers.is_h2_ready() {
+                    return Err(attempt);
+                }
+                let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
+                let head = Arc::new(Head::from_url(
+                    method_header(&attempt.method),
+                    Arc::clone(url),
+                    headers,
+                    BodyLimit::session(max_body_size),
+                ));
+                if can_cache {
+                    cached_head_store(
+                        &self.inner.fast_h2_head,
+                        header_id,
+                        is_head,
+                        attempt.carry.preset,
+                        url,
+                        max_body_size,
+                        &head,
+                    );
+                }
+                head
             }
-            head
         };
-        let Ok(rx) = opened
+        let rx = match opened
             .conn
-            .try_send_buffered(head, Body::default(), opened.slot)
-        else {
-            return Err(attempt);
+            .try_send_buffered(Arc::clone(&head), Body::default(), opened.slot)
+        {
+            Ok(rx) => rx,
+            Err(_) => {
+                if attempt.headers.is_empty() && !head.extra.is_empty() {
+                    attempt.headers = head.extra.clone();
+                }
+                return Err(attempt);
+            }
         };
         self.inner
             .pool

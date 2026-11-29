@@ -174,6 +174,16 @@ impl Session {
         request_headers::cached(&key, build)
     }
 
+    pub(super) fn can_append_extra(&self, base: &RequestHeaders, extra: &HeaderList) -> bool {
+        if extra.is_empty() {
+            return true;
+        }
+        if self.impersonates() && extra.get("user-agent").is_some() {
+            return false;
+        }
+        !base.iter().any(|(k, _)| extra.get(k).is_some())
+    }
+
     pub(super) fn fast_headers_with_extra(
         &self,
         url: &Url,

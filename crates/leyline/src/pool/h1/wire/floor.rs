@@ -70,6 +70,7 @@ impl Floor {
             host: (!contains_header(headers, "host")).then_some(&*authority),
             headers,
             lines: None,
+            extra: None,
             length: head::Length::None,
             keep_alive: !contains_header(headers, "connection"),
         }

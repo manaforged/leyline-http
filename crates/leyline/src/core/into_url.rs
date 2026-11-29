@@ -39,8 +39,85 @@ pub trait IntoUrl: sealed::Sealed {
 
 const URL_CACHE_SLOTS: usize = 8;
 
+struct CachedUrl {
+    url: Arc<Url>,
+    origin_len: usize,
+}
+
+impl CachedUrl {
+    fn new(url: Arc<Url>) -> Self {
+        let origin_len = origin_prefix_len(&url);
+        Self { url, origin_len }
+    }
+}
+
+fn origin_prefix_len(url: &Url) -> usize {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return 0;
+    }
+    let s = url.as_str();
+    let after_scheme = url.scheme().len() + 3;
+    s.get(after_scheme..)
+        .and_then(|rest| rest.find('/'))
+        .map_or(0, |off| after_scheme + off)
+}
+
+#[inline]
+fn is_clean_path_and_query(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    if bytes.first() != Some(&b'/') {
+        return false;
+    }
+    let mut prev_slash = false;
+    for &b in bytes {
+        if !(b'!'..=b'~').contains(&b)
+            || matches!(
+                b,
+                b'#' | b'\\' | b'%' | b'"' | b'<' | b'>' | b'\'' | b'`' | b'{' | b'}' | b'^' | b'|'
+            )
+        {
+            return false;
+        }
+        if prev_slash && b == b'.' {
+            return false;
+        }
+        prev_slash = b == b'/';
+    }
+    true
+}
+
+fn try_from_cached_origin(cached: &CachedUrl, raw: &str) -> Option<Arc<Url>> {
+    let origin_len = cached.origin_len;
+    if origin_len == 0 || raw.len() <= origin_len {
+        return None;
+    }
+    if raw.as_bytes().get(..origin_len) != cached.url.as_str().as_bytes().get(..origin_len) {
+        return None;
+    }
+    let tail = &raw[origin_len..];
+    if !is_clean_path_and_query(tail) {
+        return None;
+    }
+    let mut u = (*cached.url).clone();
+    u.set_fragment(None);
+    match tail.split_once('?') {
+        Some((path, query)) => {
+            u.set_path(path);
+            u.set_query(Some(query));
+        }
+        None => {
+            u.set_path(tail);
+            u.set_query(None);
+        }
+    }
+    Some(Arc::new(u))
+}
+
 thread_local! {
-    static LAST: RefCell<[Option<Arc<Url>>; URL_CACHE_SLOTS]> =
+    static LAST: RefCell<[Option<CachedUrl>; URL_CACHE_SLOTS]> =
         const { RefCell::new([const { None }; URL_CACHE_SLOTS]) };
 }
 
@@ -50,21 +127,33 @@ fn parse_with_base(raw: &str, base: Option<&Url>) -> Result<Url> {
 
 fn shared_with_base(raw: &str, base: Option<&Url>) -> Result<Arc<Url>> {
     if let Some(url) = LAST.with_borrow(|slots| {
-        slots[0]
-            .as_ref()
-            .filter(|u| u.as_str() == raw)
-            .map(Arc::clone)
+        let first = slots[0].as_ref()?;
+        if first.url.as_str() == raw {
+            return Some(Arc::clone(&first.url));
+        }
+        try_from_cached_origin(first, raw)
     }) {
         return Ok(url);
     }
     if let Some(url) = LAST.with_borrow_mut(|slots| {
-        let pos = slots
+        if let Some(pos) = slots
             .iter()
             .skip(1)
-            .position(|slot| slot.as_ref().is_some_and(|u| u.as_str() == raw))?
-            + 1;
-        slots[..=pos].rotate_right(1);
-        slots[0].clone()
+            .position(|slot| slot.as_ref().is_some_and(|u| u.url.as_str() == raw))
+        {
+            let idx = pos + 1;
+            slots[..=idx].rotate_right(1);
+            return slots[0].as_ref().map(|c| Arc::clone(&c.url));
+        }
+        for idx in 1..URL_CACHE_SLOTS {
+            if let Some(cached) = slots[idx].as_ref()
+                && let Some(url) = try_from_cached_origin(cached, raw)
+            {
+                slots[..=idx].rotate_right(1);
+                return Some(url);
+            }
+        }
+        None
     }) {
         return Ok(url);
     }
@@ -76,7 +165,7 @@ fn shared_with_base(raw: &str, base: Option<&Url>) -> Result<Arc<Url>> {
             let shared = Arc::new(url);
             LAST.with_borrow_mut(|slots| {
                 slots.rotate_right(1);
-                slots[0] = Some(Arc::clone(&shared));
+                slots[0] = Some(CachedUrl::new(Arc::clone(&shared)));
             });
             Ok(shared)
         }

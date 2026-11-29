@@ -11,7 +11,7 @@ mod digest;
 pub(crate) mod doh;
 
 mod fetch_site;
-mod headers;
+pub(crate) mod headers;
 pub(crate) mod hsts;
 mod into_url;
 #[cfg(feature = "multipart")]

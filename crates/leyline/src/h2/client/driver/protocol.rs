@@ -42,6 +42,7 @@ enum RequestTarget {
 pub struct Head {
     target: RequestTarget,
     pub(crate) headers: crate::wire::RequestHeaders,
+    pub(crate) extra: crate::core::headers::HeaderList,
     pub(crate) body_limit: crate::error::BodyLimit,
     pub(crate) early_hints: Option<crate::wire::EarlyHints>,
 }
@@ -53,6 +54,7 @@ impl Head {
         Self {
             target: RequestTarget::Pseudo(Box::new(pseudo)),
             headers: headers.into(),
+            extra: crate::core::headers::HeaderList::new(),
             body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
             early_hints: None,
         }
@@ -67,9 +69,15 @@ impl Head {
         Self {
             target: RequestTarget::Url { method, url },
             headers,
+            extra: crate::core::headers::HeaderList::new(),
             body_limit,
             early_hints: None,
         }
+    }
+
+    pub(crate) fn with_extra(mut self, extra: crate::core::headers::HeaderList) -> Self {
+        self.extra = extra;
+        self
     }
 
     pub(crate) fn with_early_hints(mut self, hook: Option<&crate::wire::EarlyHints>) -> Self {
