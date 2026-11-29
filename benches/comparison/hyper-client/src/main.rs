@@ -92,6 +92,9 @@ fn build(ca: Option<&[u8]>) -> Http {
     } else {
         Client::builder(TokioExecutor::new())
             .http2_only(true)
+            .http2_initial_stream_window_size(2 * 1024 * 1024)
+            .http2_initial_connection_window_size(5 * 1024 * 1024)
+            .http2_max_frame_size(65_536)
             .build(https.enable_http2().wrap_connector(http))
     }
 }
@@ -154,23 +157,23 @@ fn request_timeout() -> Option<Duration> {
     *LIMIT
 }
 
-async fn exchange(
-    client: &Http,
-    uri: &Uri,
-    req_id: Option<&str>,
-) -> (u16, Version, Bytes) {
+fn build_request(uri: &Uri) -> hyper::Request<Empty<Bytes>> {
     let mut req = hyper::Request::get(uri.clone())
         .body(Empty::new())
         .expect("request");
-    *req.headers_mut() = header_map().clone();
-    if let Some(id) = req_id {
-        req.headers_mut().insert(
-            hyper::header::HeaderName::from_static("x-request-id"),
-            hyper::header::HeaderValue::from_str(id).expect("header value"),
-        );
+    if !header_map().is_empty() {
+        *req.headers_mut() = header_map().clone();
     }
+    req
+}
+
+async fn exchange(
+    client: &Http,
+    req: hyper::Request<Empty<Bytes>>,
+    has_req_id: bool,
+) -> (u16, Version, Bytes) {
     let resp = client.request(req).await.expect("request");
-    if req_id.is_some() {
+    if has_req_id {
         assert!(
             resp.headers()
                 .get("x-request-id")
@@ -188,37 +191,40 @@ async fn exchange(
     (status, version, body)
 }
 
-async fn fetch(client: &Http, uri: &Uri) -> (u16, Version, Bytes) {
+async fn fetch(client: &Http, req: hyper::Request<Empty<Bytes>>) -> (u16, Version, Bytes) {
     match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(client, uri, None))
+        Some(limit) => tokio::time::timeout(limit, exchange(client, req, false))
             .await
             .expect("request timed out"),
-        None => exchange(client, uri, None).await,
+        None => exchange(client, req, false).await,
     }
 }
 
-async fn check_gateway(
-    client: &Http,
-    base: &str,
-    seq: u64,
-    expected: &[u8],
-    version: Version,
-) {
+async fn check_gateway(client: &Http, base: &str, seq: u64, expected: &[u8], version: Version) {
     let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
-    let req_id = format!("req-{seq}");
+    let mut req = build_request(&uri);
+    req.headers_mut().insert(
+        hyper::header::HeaderName::from_static("x-request-id"),
+        hyper::header::HeaderValue::from_str(&format!("req-{seq}")).expect("header value"),
+    );
     let (status, got, body) = match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(client, &uri, Some(&req_id)))
+        Some(limit) => tokio::time::timeout(limit, exchange(client, req, true))
             .await
             .expect("request timed out"),
-        None => exchange(client, &uri, Some(&req_id)).await,
+        None => exchange(client, req, true).await,
     };
     assert_eq!(status, 200);
     assert_eq!(got, version, "response HTTP version");
     assert!(&body[..] == expected, "response body mismatch");
 }
 
-async fn check(client: &Http, uri: &Uri, expected: &[u8], version: Version) {
-    let (status, got, body) = fetch(client, uri).await;
+async fn check(
+    client: &Http,
+    req: &hyper::Request<Empty<Bytes>>,
+    expected: &[u8],
+    version: Version,
+) {
+    let (status, got, body) = fetch(client, req.clone()).await;
     assert_eq!(status, 200);
     assert_eq!(got, version, "response HTTP version");
     assert!(&body[..] == expected, "response body mismatch");
@@ -257,9 +263,10 @@ async fn run() {
         .cloned()
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
     let uri: Uri = url.parse().expect("url");
+    let base_req = build_request(&uri);
 
     if args.get(2).map(|s| s.as_str()) == Some("equiv") {
-        let (status, _, body) = fetch(&build(ca.as_deref()), &uri).await;
+        let (status, _, body) = fetch(&build(ca.as_deref()), base_req.clone()).await;
         println!(
             "EQUIV hyper status={status} fnv={:016x} len={}",
             fnv1a(&body),
@@ -277,13 +284,14 @@ async fn run() {
         let connections = paced::connections();
         let clients: Vec<Http> = (0..connections).map(|_| build(ca.as_deref())).collect();
         for client in &clients {
-            check(client, &uri, &expected, version).await;
+            check(client, &base_req, &expected, version).await;
         }
         let clients = Arc::new(clients);
+        let base_req = Arc::new(base_req);
         let rows = paced_tokio::run_tasks(plan, move |worker| {
             let client = clients[worker % clients.len()].clone();
-            let (uri, expected) = (uri.clone(), Arc::clone(&expected));
-            async move { check(&client, &uri, &expected, version).await }
+            let (base_req, expected) = (Arc::clone(&base_req), Arc::clone(&expected));
+            async move { check(&client, &base_req, &expected, version).await }
         })
         .await;
         paced::report(&plan, rows);
@@ -307,7 +315,7 @@ async fn run() {
         .max(1);
     let clients: Vec<Http> = (0..connections).map(|_| build(ca.as_deref())).collect();
     for client in &clients {
-        check(client, &uri, &expected, version).await;
+        check(client, &base_req, &expected, version).await;
     }
     let client = clients[0].clone();
 
@@ -315,7 +323,7 @@ async fn run() {
     let start = Instant::now();
     for _ in 0..warm_n {
         let t0 = Instant::now();
-        check(&client, &uri, &expected, version).await;
+        check(&client, &base_req, &expected, version).await;
         warm_us.push(t0.elapsed().as_micros() as u32);
     }
     let warm_rps = warm_n as f64 / start.elapsed().as_secs_f64();
@@ -334,7 +342,7 @@ async fn run() {
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let c = clients[index % connections].clone();
-        let u = uri.clone();
+        let req = base_req.clone();
         let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
@@ -345,7 +353,7 @@ async fn run() {
                     let seq = (index * per + step) as u64;
                     check_gateway(&c, &base, seq, &expected, version).await;
                 } else {
-                    check(&c, &u, &expected, version).await;
+                    check(&c, &req, &expected, version).await;
                 }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
@@ -370,7 +378,7 @@ async fn run() {
     let start = Instant::now();
     for _ in 0..cold_n {
         let fresh = build(ca.as_deref());
-        check(&fresh, &uri, &expected, version).await;
+        check(&fresh, &base_req, &expected, version).await;
     }
     let cold_rps = cold_n as f64 / start.elapsed().as_secs_f64();
 

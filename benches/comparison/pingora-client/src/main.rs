@@ -83,6 +83,8 @@ fn target(url: &str, ca: Option<Vec<u8>>) -> Target {
     );
     peer.options.alpn = if h1() { ALPN::H1 } else { ALPN::H2 };
     peer.options.max_h2_streams = usize::MAX;
+    peer.options.h2_stream_window_size = Some(2 * 1024 * 1024);
+    peer.options.h2_connection_window_size = Some(5 * 1024 * 1024);
     match ca {
         Some(der) => {
             peer.options.ca = Some(Arc::from(vec![WrappedX509::new(der, |raw| {

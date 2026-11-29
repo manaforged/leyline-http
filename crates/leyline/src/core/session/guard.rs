@@ -58,7 +58,6 @@ impl Session {
             fut,
             timer,
             span,
-            coarse_fresh: true,
         }
     }
 
@@ -243,7 +242,6 @@ pin_project_lite::pin_project! {
         fut: AttemptInner,
         timer: Option<Timer>,
         span: tracing::Span,
-        coarse_fresh: bool,
     }
 }
 
@@ -276,14 +274,7 @@ impl std::future::Future for Guarded {
         } else {
             let timed_out = match this.timer.as_mut() {
                 Some(Timer::Exact(sleep)) => sleep.as_mut().poll(cx).is_ready(),
-                Some(Timer::Coarse(at)) => {
-                    if *this.coarse_fresh {
-                        *this.coarse_fresh = false;
-                        false
-                    } else {
-                        tokio::time::Instant::now() >= *at
-                    }
-                }
+                Some(Timer::Coarse(at)) => tokio::time::Instant::now() >= *at,
                 None => false,
             };
             if timed_out {
@@ -304,5 +295,38 @@ impl std::future::Future for Guarded {
             trace::done(out.as_ref().map(|_| ()));
         }
         std::task::Poll::Ready(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_coarse_timer_fails_on_first_poll() {
+        let session = Session::builder().build().unwrap();
+        let timeout = Timeout::new().total(Duration::from_secs(5));
+        let deadline = session.deadline(Some(&timeout));
+        let Some(Timer::Coarse(at)) = deadline.timer() else {
+            panic!("expected coarse timer for 5s deadline");
+        };
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let mut guarded = std::pin::pin!(Guarded {
+            session: session.clone(),
+            stop: WaitSlot::coarse(at),
+            fut: AttemptInner::Slow {
+                fut: Box::pin(std::future::pending()),
+            },
+            timer: Some(Timer::Coarse(at)),
+            span: tracing::Span::none(),
+        });
+        match futures_util::poll!(guarded.as_mut()) {
+            Poll::Ready(Err(err)) => assert_eq!(err.kind(), Kind::Timeout),
+            Poll::Ready(Ok(_)) => panic!("expected timeout, got Ok"),
+            Poll::Pending => panic!("expected first poll to fail with timeout, got Pending"),
+        }
     }
 }

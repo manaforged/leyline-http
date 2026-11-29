@@ -157,23 +157,23 @@ fn request_timeout() -> Option<Duration> {
     *LIMIT
 }
 
+fn build_request(uri: &Uri) -> Request<()> {
+    let mut req = Request::get(uri.clone()).body(()).expect("request");
+    if !header_map().is_empty() {
+        *req.headers_mut() = header_map().clone();
+    }
+    req
+}
+
 async fn exchange(
     send: SendRequest<Bytes>,
-    uri: &Uri,
-    req_id: Option<&str>,
+    req: Request<()>,
+    has_req_id: bool,
 ) -> (SendRequest<Bytes>, u16, Vec<u8>) {
     let mut send = send.ready().await.expect("ready");
-    let mut req = Request::get(uri.clone()).body(()).expect("request");
-    *req.headers_mut() = header_map().clone();
-    if let Some(id) = req_id {
-        req.headers_mut().insert(
-            http::header::HeaderName::from_static("x-request-id"),
-            http::HeaderValue::from_str(id).expect("header value"),
-        );
-    }
     let (resp, _) = send.send_request(req, true).expect("send request");
     let resp = resp.await.expect("response");
-    if req_id.is_some() {
+    if has_req_id {
         assert!(
             resp.headers()
                 .get("x-request-id")
@@ -198,12 +198,12 @@ async fn exchange(
     (send, status, buf)
 }
 
-async fn fetch(send: SendRequest<Bytes>, uri: &Uri) -> (SendRequest<Bytes>, u16, Vec<u8>) {
+async fn fetch(send: SendRequest<Bytes>, req: Request<()>) -> (SendRequest<Bytes>, u16, Vec<u8>) {
     match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(send, uri, None))
+        Some(limit) => tokio::time::timeout(limit, exchange(send, req, false))
             .await
             .expect("request timed out"),
-        None => exchange(send, uri, None).await,
+        None => exchange(send, req, false).await,
     }
 }
 
@@ -214,20 +214,24 @@ async fn check_gateway(
     expected: &[u8],
 ) -> SendRequest<Bytes> {
     let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
-    let req_id = format!("req-{seq}");
+    let mut req = build_request(&uri);
+    req.headers_mut().insert(
+        http::header::HeaderName::from_static("x-request-id"),
+        http::HeaderValue::from_str(&format!("req-{seq}")).expect("header value"),
+    );
     let (send, status, body) = match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(send, &uri, Some(&req_id)))
+        Some(limit) => tokio::time::timeout(limit, exchange(send, req, true))
             .await
             .expect("request timed out"),
-        None => exchange(send, &uri, Some(&req_id)).await,
+        None => exchange(send, req, true).await,
     };
     assert_eq!(status, 200);
     assert!(&body[..] == expected, "response body mismatch");
     send
 }
 
-async fn check(send: SendRequest<Bytes>, uri: &Uri, expected: &[u8]) -> SendRequest<Bytes> {
-    let (send, status, body) = fetch(send, uri).await;
+async fn check(send: SendRequest<Bytes>, req: &Request<()>, expected: &[u8]) -> SendRequest<Bytes> {
+    let (send, status, body) = fetch(send, req.clone()).await;
     assert_eq!(status, 200);
     assert!(&body[..] == expected, "response body mismatch");
     send
@@ -271,13 +275,14 @@ async fn run() {
         .cloned()
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
     let uri: Uri = url.parse().expect("url");
+    let base_req = build_request(&uri);
     let mut config = tls(ca.as_deref());
     config.alpn_protocols = vec![b"h2".to_vec()];
     let tls = TlsConnector::from(Arc::new(config));
 
     if args.get(2).map(|s| s.as_str()) == Some("equiv") {
         let conn = connect(&tls, &uri).await;
-        let (send, status, body) = fetch(conn.send.clone(), &uri).await;
+        let (send, status, body) = fetch(conn.send.clone(), base_req.clone()).await;
         drop(send);
         close(conn).await;
         println!(
@@ -292,14 +297,15 @@ async fn run() {
         let mut sends = Vec::new();
         for _ in 0..paced::connections() {
             let conn = connect(&tls, &uri).await;
-            sends.push(check(conn.send.clone(), &uri, &expected).await);
+            sends.push(check(conn.send.clone(), &base_req, &expected).await);
         }
         let sends = Arc::new(sends);
+        let base_req = Arc::new(base_req);
         let rows = paced_tokio::run_tasks(plan, move |worker| {
             let send = sends[worker % sends.len()].clone();
-            let (uri, expected) = (uri.clone(), Arc::clone(&expected));
+            let (base_req, expected) = (Arc::clone(&base_req), Arc::clone(&expected));
             async move {
-                check(send, &uri, &expected).await;
+                check(send, &base_req, &expected).await;
             }
         })
         .await;
@@ -320,7 +326,7 @@ async fn run() {
     let mut conns = Vec::with_capacity(connections);
     for _ in 0..connections {
         let conn = connect(&tls, &uri).await;
-        check(conn.send.clone(), &uri, &expected).await;
+        check(conn.send.clone(), &base_req, &expected).await;
         conns.push(conn);
     }
 
@@ -329,7 +335,7 @@ async fn run() {
     let start = Instant::now();
     for _ in 0..warm_n {
         let t0 = Instant::now();
-        send = check(send, &uri, &expected).await;
+        send = check(send, &base_req, &expected).await;
         warm_us.push(t0.elapsed().as_micros() as u32);
     }
     drop(send);
@@ -349,7 +355,7 @@ async fn run() {
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let mut send = conns[index % connections].send.clone();
-        let u = uri.clone();
+        let req = base_req.clone();
         let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
@@ -360,7 +366,7 @@ async fn run() {
                     let seq = (index * per + step) as u64;
                     send = check_gateway(send, &base, seq, &expected).await;
                 } else {
-                    send = check(send, &u, &expected).await;
+                    send = check(send, &req, &expected).await;
                 }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
@@ -385,7 +391,7 @@ async fn run() {
     let start = Instant::now();
     for _ in 0..cold_n {
         let conn = connect(&tls, &uri).await;
-        drop(check(conn.send.clone(), &uri, &expected).await);
+        drop(check(conn.send.clone(), &base_req, &expected).await);
         close(conn).await;
     }
     let cold_rps = cold_n as f64 / start.elapsed().as_secs_f64();

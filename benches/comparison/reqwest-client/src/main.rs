@@ -15,7 +15,11 @@ fn build(ca: Option<&[u8]>) -> Client {
     let mut b = if h1() {
         Client::builder().http1_only()
     } else {
-        Client::builder().http2_prior_knowledge()
+        Client::builder()
+            .http2_prior_knowledge()
+            .http2_initial_stream_window_size(2 * 1024 * 1024)
+            .http2_initial_connection_window_size(5 * 1024 * 1024)
+            .http2_max_frame_size(65_536)
     };
     if env::var_os("CMP_RECONNECT").is_some() {
         b = b.pool_max_idle_per_host(0);

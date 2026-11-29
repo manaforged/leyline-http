@@ -14,6 +14,10 @@ TAG_PREFIX=${TAG_PREFIX:-$(date -u +%F)-gateway}
 ROUNDS=${ROUNDS:-3}
 BUILD=${BUILD:-1}
 
+if [ -z "${CMP_CA:-}" ] && [ -f "$C/pki/ca.der" ]; then
+  export CMP_CA=$C/pki/ca.der CMP_CERT=$C/pki/server.der CMP_KEY=$C/pki/server-key.der
+fi
+
 echo "=== 1. True Gateway 8 KiB API (HTTP/2 8x256, unique path + x-request-id + header read) ==="
 CMP_GATEWAY=1 CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 TIMEOUT=30s BUILD="$BUILD" ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
   CELLS="gw8k:8:256:40000" LIBS="${LIBS_H2:-leyline pingora h2 hyper reqwest}" \
