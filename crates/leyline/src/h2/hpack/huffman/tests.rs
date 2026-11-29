@@ -115,6 +115,50 @@ fn rejects_bad_padding() {
     result.expect_err("expected Err");
 }
 
+fn reference_decode_rfc7541(src: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    let mut bits: u64 = 0;
+    let mut nbits: u8 = 0;
+    for &byte in src {
+        for shift in (0..8).rev() {
+            bits = (bits << 1) | u64::from((byte >> shift) & 1);
+            nbits += 1;
+            if let Some(sym) = HUFFMAN_TABLE
+                .iter()
+                .position(|&(code, len)| len == nbits && u64::from(code) == bits)
+            {
+                if sym == 256 {
+                    return Err(());
+                }
+                out.push(sym as u8);
+                bits = 0;
+                nbits = 0;
+            } else if nbits > 30 {
+                return Err(());
+            }
+        }
+    }
+    if nbits > 7 || (nbits > 0 && bits != (1u64 << nbits) - 1) {
+        return Err(());
+    }
+    Ok(out)
+}
+
+#[test]
+fn huffman_decode_matches_rfc7541_reference_exhaustively_for_all_1_and_2_byte_inputs() {
+    for b in 0u8..=255 {
+        let got = decode(&[b]).ok();
+        let want = reference_decode_rfc7541(&[b]).ok();
+        assert_eq!(got, want, "1-byte mismatch at {b:#04x}");
+    }
+    for word in 0u16..=u16::MAX {
+        let bytes = word.to_be_bytes();
+        let got = decode(&bytes).ok();
+        let want = reference_decode_rfc7541(&bytes).ok();
+        assert_eq!(got, want, "2-byte mismatch at {word:#06x}");
+    }
+}
+
 #[test]
 fn decode_table_covers_all_symbols() {
     let table = decode_table();

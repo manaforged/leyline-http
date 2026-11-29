@@ -468,6 +468,20 @@ struct PbufRing {
     storage: Vec<u8>,
 }
 
+#[inline]
+fn pbuf_slice_bounds(
+    entries: u16,
+    buf_size: usize,
+    bid: u16,
+    len: usize,
+) -> Option<(usize, usize)> {
+    if bid >= entries {
+        return None;
+    }
+    let start = usize::from(bid) * buf_size;
+    Some((start, start + len.min(buf_size)))
+}
+
 impl PbufRing {
     fn new(ring_fd: RawFd, bgid: u16, entries: u16, buf_size: usize) -> io::Result<Self> {
         if !entries.is_power_of_two() || buf_size == 0 || u32::try_from(buf_size).is_err() {
@@ -538,11 +552,8 @@ impl PbufRing {
 
     #[inline]
     pub(crate) fn slice(&self, bid: u16, len: usize) -> Option<&[u8]> {
-        if bid >= self.entries {
-            return None;
-        }
-        let start = usize::from(bid) * self.buf_size;
-        Some(&self.storage[start..start + len.min(self.buf_size)])
+        let (start, end) = pbuf_slice_bounds(self.entries, self.buf_size, bid, len)?;
+        Some(&self.storage[start..end])
     }
 
     #[inline]
@@ -585,6 +596,10 @@ impl Drop for PbufRing {
         }
     }
 }
+
+#[cfg(kani)]
+#[path = "uring_proofs.rs"]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

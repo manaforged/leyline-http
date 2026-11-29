@@ -213,6 +213,7 @@ where
     }
 }
 
+#[cfg(feature = "websocket")]
 pub(super) async fn read_h1_headers<S>(stream: &mut S, buf: &mut Vec<u8>) -> Result<usize, H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,

@@ -25,7 +25,6 @@ pub(crate) use h1::send_http1;
 pub(crate) use h1::upgrade_on_stream;
 pub(crate) use liveness::checkout_live_h2;
 pub use liveness::{DEFAULT_H2_PING_AFTER_IDLE, DEFAULT_H2_PING_TIMEOUT};
-#[cfg(feature = "http3")]
 pub(crate) use pool::OriginFlag;
 pub use pool::{
     DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_H1_CONNS_PER_HOST,

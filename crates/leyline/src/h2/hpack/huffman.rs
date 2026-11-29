@@ -33,6 +33,18 @@ pub fn decode(src: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(dst)
 }
 
+#[inline]
+fn refill_word(acc: u64, acc_bits: u8, word: u64) -> (u64, u8, usize) {
+    if acc_bits == 0 {
+        (word, 64, 8)
+    } else {
+        let loaded_bits = (64 - acc_bits) & !7;
+        let drop_bits = 64 - loaded_bits;
+        let next = acc | ((word >> drop_bits) << (drop_bits - acc_bits));
+        (next, acc_bits + loaded_bits, (loaded_bits >> 3) as usize)
+    }
+}
+
 pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
     let table = decode_table();
     dst.clear();
@@ -56,17 +68,10 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
                 src[i + 6],
                 src[i + 7],
             ]);
-            if acc_bits == 0 {
-                acc = word;
-                acc_bits = 64;
-                i += 8;
-            } else {
-                let loaded_bits = (64 - acc_bits) & !7;
-                let drop_bits = 64 - loaded_bits;
-                acc |= (word >> drop_bits) << (drop_bits - acc_bits);
-                acc_bits += loaded_bits;
-                i += (loaded_bits >> 3) as usize;
-            }
+            let (next_acc, next_bits, consumed) = refill_word(acc, acc_bits, word);
+            acc = next_acc;
+            acc_bits = next_bits;
+            i += consumed;
         } else {
             while i < src.len() && acc_bits <= 56 {
                 acc |= (src[i] as u64) << (56 - acc_bits);
@@ -230,6 +235,9 @@ pub fn encoded_len(src: &[u8]) -> usize {
     total_bits.div_ceil(8)
 }
 
+#[cfg(kani)]
+#[path = "huffman_proofs.rs"]
+mod proofs;
 #[cfg(test)]
 #[path = "huffman/rfc_tests.rs"]
 mod rfc_tests;

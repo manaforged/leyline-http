@@ -344,3 +344,7 @@ impl fmt::Debug for Fields {
         fmt::Debug::fmt(self.map(), f)
     }
 }
+
+#[cfg(kani)]
+#[path = "fields_proofs.rs"]
+mod proofs;
