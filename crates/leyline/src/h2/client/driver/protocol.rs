@@ -66,7 +66,12 @@ impl Head {
         headers: crate::wire::RequestHeaders,
         body_limit: crate::error::BodyLimit,
     ) -> Self {
-        Self::from_target(method, crate::core::into_url::TargetUrl::Full(url), headers, body_limit)
+        Self::from_target(
+            method,
+            crate::core::into_url::TargetUrl::Full(url),
+            headers,
+            body_limit,
+        )
     }
 
     pub(crate) fn from_target(

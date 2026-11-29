@@ -506,9 +506,7 @@ impl Session {
         if scheme == Scheme::Http && self.hsts_upgrade(&url.to_url()).scheme() != "http" {
             return Err(attempt);
         }
-        if !self.has_no_proxy_rules()
-            && !matches!(self.proxy_for(&url.to_url(), None), Ok(None))
-        {
+        if !self.has_no_proxy_rules() && !matches!(self.proxy_for(&url.to_url(), None), Ok(None)) {
             return Err(attempt);
         }
         let Ok((host, port)) = url.host_port() else {
@@ -546,8 +544,7 @@ impl Session {
                 attempt.carry.preset,
                 full,
                 &mut slot.inner.buf,
-            )
-        {
+            ) {
             close
         } else {
             let base = self.fast_headers_for_target(
@@ -557,7 +554,9 @@ impl Session {
                 attempt.carry.preset,
             );
             let start = slot.inner.buf.len();
-            let encoded = if !attempt.headers.is_empty() && self.can_append_extra(&base, &attempt.headers) {
+            let encoded = if !attempt.headers.is_empty()
+                && self.can_append_extra(&base, &attempt.headers)
+            {
                 encode_bare_h1_request(
                     &mut slot.inner.buf,
                     &attempt.method,

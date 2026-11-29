@@ -388,9 +388,7 @@ fn is_valid_ascii_header_bytes(value: &[u8]) -> bool {
     let (chunks, remainder) = value.as_chunks::<8>();
     for chunk in chunks {
         if !swar_all_vchar_or_space(chunk)
-            && !chunk
-                .iter()
-                .all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
+            && !chunk.iter().all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
         {
             return false;
         }

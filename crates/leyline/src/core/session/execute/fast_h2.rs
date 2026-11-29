@@ -269,8 +269,7 @@ impl Session {
                 attempt.carry.preset,
                 full,
                 max_body_size,
-            )
-        {
+            ) {
             hit.into()
         } else {
             let base = self.fast_headers_for_target(
@@ -285,20 +284,16 @@ impl Session {
                 && attempt.headers.iter().all(|(k, v)| {
                     *k != http::header::CONTENT_LENGTH
                         && *k != http::header::TRANSFER_ENCODING
-                        && v.to_str()
-                            .is_ok_and(|s| crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s))
+                        && v.to_str().is_ok_and(|s| {
+                            crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s)
+                        })
                 })
             {
                 let method = method_header(&attempt.method);
                 let extra = std::mem::take(&mut attempt.headers);
                 crate::h2::client::RequestHead::pooled(
-                    Head::from_target(
-                        method,
-                        url.clone(),
-                        base,
-                        BodyLimit::session(max_body_size),
-                    )
-                    .with_extra(extra),
+                    Head::from_target(method, url.clone(), base, BodyLimit::session(max_body_size))
+                        .with_extra(extra),
                 )
             } else {
                 let Some(headers) = self.fast_headers_with_extra(

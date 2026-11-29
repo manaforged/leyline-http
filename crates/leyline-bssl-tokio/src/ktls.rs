@@ -285,10 +285,9 @@ impl KtlsStream {
         let fd = self.stream.as_raw_fd();
         loop {
             std::task::ready!(self.stream.poll_write_ready(cx))?;
-            match self
-                .stream
-                .try_io(Interest::WRITABLE, || send_record(fd, HANDSHAKE, &KEY_UPDATE_REPLY))
-            {
+            match self.stream.try_io(Interest::WRITABLE, || {
+                send_record(fd, HANDSHAKE, &KEY_UPDATE_REPLY)
+            }) {
                 Ok(()) => {
                     let next_write = match self.keys.rekey_write() {
                         Ok(dir) => dir,
@@ -452,9 +451,9 @@ impl AsyncRead for KtlsStream {
                 }
                 Ok((n, HANDSHAKE)) => {
                     if this.pending_alert.is_some() {
-                        return Poll::Ready(Err(this.fail(protocol(
-                            "TLS handshake interleaved with fragmented alert",
-                        ))));
+                        return Poll::Ready(Err(
+                            this.fail(protocol("TLS handshake interleaved with fragmented alert"))
+                        ));
                     }
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     let payload = unsafe {
@@ -471,9 +470,9 @@ impl AsyncRead for KtlsStream {
                 }
                 Ok((n, ALERT)) => {
                     if !this.handshake.is_empty() {
-                        return Poll::Ready(Err(this.fail(protocol(
-                            "TLS alert interleaved with fragmented handshake",
-                        ))));
+                        return Poll::Ready(Err(
+                            this.fail(protocol("TLS alert interleaved with fragmented handshake"))
+                        ));
                     }
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     let payload = unsafe {

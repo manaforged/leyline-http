@@ -108,13 +108,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let stream_id = self.alloc_stream_id();
         let limit = self.header_list_limit();
         let cached_hit = head.extra.is_empty()
-            && head
-                .url_target()
-                .is_some_and(|(method, url)| {
-                    self.encoder
-                        .try_cached_request(method, url, &head.headers, limit)
-                        .is_some()
-                });
+            && head.url_target().is_some_and(|(method, url)| {
+                self.encoder
+                    .try_cached_request(method, url, &head.headers, limit)
+                    .is_some()
+            });
         let (pseudo_list, pseudo_len, list_size) = if cached_hit {
             (Default::default(), 0, 0)
         } else {

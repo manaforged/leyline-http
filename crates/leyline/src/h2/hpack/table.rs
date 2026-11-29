@@ -263,7 +263,10 @@ impl DynamicTable {
 
     #[inline]
     fn maybe_compact(&mut self) {
-        let limit = self.max_size.max(DEFAULT_HEADER_TABLE_SIZE as usize).saturating_mul(4);
+        let limit = self
+            .max_size
+            .max(DEFAULT_HEADER_TABLE_SIZE as usize)
+            .saturating_mul(4);
         if self.arena.len() > limit {
             self.compact();
         }
@@ -320,10 +323,14 @@ pub fn entry(index: usize, dynamic: &DynamicTable) -> Option<EntryRef<'_>> {
             let valid = is_valid_static_index(index);
             Some((name.as_bytes(), value.as_bytes(), valid, valid))
         }
-        None => dynamic
-            .entries
-            .get(index - STATIC_TABLE.len())
-            .map(|e| (e.name(&dynamic.arena), e.value(&dynamic.arena), e.name_valid, e.valid)),
+        None => dynamic.entries.get(index - STATIC_TABLE.len()).map(|e| {
+            (
+                e.name(&dynamic.arena),
+                e.value(&dynamic.arena),
+                e.name_valid,
+                e.valid,
+            )
+        }),
     }
 }
 

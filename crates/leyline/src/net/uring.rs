@@ -519,8 +519,9 @@ impl PbufRing {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
         // SAFETY: `total_bytes > 0` and `<= isize::MAX`, so `layout` has non-zero valid size.
         let raw_storage = unsafe { std::alloc::alloc_zeroed(layout) };
-        let storage = ptr::NonNull::new(raw_storage)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory, "pbuf storage allocation failed"))?;
+        let storage = ptr::NonNull::new(raw_storage).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::OutOfMemory, "pbuf storage allocation failed")
+        })?;
         let ring_len = (usize::from(entries) * std::mem::size_of::<IoUringBuf>()).max(4096);
         // SAFETY: anonymous page-aligned mapping owned by `PbufRing` for the kernel pbuf ring.
         let raw = unsafe {

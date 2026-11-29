@@ -321,9 +321,7 @@ async fn ktls_stream_direct_rekey_over_32_updates_and_ulp_verified() {
 
     let server_task = tokio::spawn(async move {
         let (sock, _) = listener.accept().await.expect("accept");
-        let mut tls = accept(&acceptor, sock)
-            .await
-            .expect("server handshake");
+        let mut tls = accept(&acceptor, sock).await.expect("server handshake");
         for i in 0..35u8 {
             leyline_bssl::records::request_key_update(tls.ssl_mut(), true)
                 .expect("queue KeyUpdate");

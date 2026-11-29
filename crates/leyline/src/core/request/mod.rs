@@ -156,7 +156,11 @@ fn default_preset(session: &Session, method: &Method) -> Option<RequestKind> {
 }
 
 impl Draft {
-    fn new(session: &Session, method: Method, url: Option<crate::core::into_url::TargetUrl>) -> Self {
+    fn new(
+        session: &Session,
+        method: Method,
+        url: Option<crate::core::into_url::TargetUrl>,
+    ) -> Self {
         let preset = default_preset(session, &method);
         Self {
             method,
@@ -205,7 +209,9 @@ impl Draft {
     }
 
     pub(crate) fn url(&self) -> Option<std::sync::Arc<url::Url>> {
-        self.url.as_ref().map(crate::core::into_url::TargetUrl::to_url)
+        self.url
+            .as_ref()
+            .map(crate::core::into_url::TargetUrl::to_url)
     }
 
     pub(crate) fn deadline(&self) -> &Deadline {

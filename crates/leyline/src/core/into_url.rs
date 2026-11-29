@@ -42,10 +42,8 @@ impl InlineTail {
     #[inline]
     pub(crate) fn as_str(&self) -> &str {
         match self {
-            Self::Inline { buf, len } => {
-                std::str::from_utf8(&buf[..usize::from(*len)])
-                    .expect("invariant: InlineTail stores valid UTF-8")
-            }
+            Self::Inline { buf, len } => std::str::from_utf8(&buf[..usize::from(*len)])
+                .expect("invariant: InlineTail stores valid UTF-8"),
             Self::Heap(s) => s,
         }
     }
@@ -240,7 +238,10 @@ fn build_fast_origin(url: &Arc<Url>) -> Option<FastOrigin> {
     }
     let s = url.as_str();
     let after_scheme = url.scheme().len() + 3;
-    let origin_len = s.get(after_scheme..)?.find('/').map(|off| after_scheme + off)?;
+    let origin_len = s
+        .get(after_scheme..)?
+        .find('/')
+        .map(|off| after_scheme + off)?;
     let (host, port) = crate::wire::host_port(url).ok()?;
     let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
     Some(FastOrigin {

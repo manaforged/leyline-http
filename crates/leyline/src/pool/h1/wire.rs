@@ -186,8 +186,7 @@ pub(crate) fn encode_bare_h1_request(
     let extra_close = extra.is_some_and(|e| {
         e.iter().any(|(k, v)| {
             k.as_str().eq_ignore_ascii_case("connection")
-                && v.to_str()
-                    .is_ok_and(|s| crate::util::has_token(s, "close"))
+                && v.to_str().is_ok_and(|s| crate::util::has_token(s, "close"))
         })
     });
     Ok(Some(
