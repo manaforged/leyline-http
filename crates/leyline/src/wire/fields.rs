@@ -295,6 +295,7 @@ impl Fields {
         }
     }
 
+    #[inline]
     pub(crate) fn get_str(&self, name: &str) -> Option<&str> {
         let wanted = name.as_bytes();
         match &self.0 {
@@ -302,13 +303,11 @@ impl Fields {
             Repr::Raw { head, map, .. } if map.get().is_none() => {
                 first_value(head, wanted).and_then(text)
             }
-            Repr::Packed { data, map, .. } if map.get().is_none() => iter_packed(data)
-                .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
-                .and_then(|(_, v)| text(v)),
+            Repr::Packed { data, map, .. } if map.get().is_none() => {
+                find_packed_value(data, name, wanted).and_then(text)
+            }
             Repr::Shared(shared) if shared.map.get().is_none() => match &shared.source {
-                SharedSource::Packed(data) => iter_packed(data)
-                    .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
-                    .and_then(|(_, v)| text(v)),
+                SharedSource::Packed(data) => find_packed_value(data, name, wanted).and_then(text),
                 SharedSource::Raw(raw) => first_value(raw, wanted).and_then(text),
             },
             _ => crate::util::header_str(self.map(), name),
@@ -335,12 +334,29 @@ fn build(head: &Bytes) -> HeaderMap {
     parse_head(head).map(|(_, map, _)| map).unwrap_or_default()
 }
 
+#[inline]
+fn find_packed_value<'a>(data: &'a [u8], name: &str, wanted: &[u8]) -> Option<&'a [u8]> {
+    if !crate::util::has_ascii_uppercase(name) {
+        iter_packed(data)
+            .find(|(k, _)| *k == wanted)
+            .map(|(_, v)| v)
+    } else {
+        iter_packed(data)
+            .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
+            .map(|(_, v)| v)
+    }
+}
+
 pub(crate) fn text(value: &[u8]) -> Option<&str> {
-    value
+    if value
         .iter()
-        .all(|&b| b == b'\t' || (32..127).contains(&b))
-        .then(|| std::str::from_utf8(value).ok())
-        .flatten()
+        .all(|&b| b.wrapping_sub(32) < 95 || b == b'\t')
+    {
+        // SAFETY: every byte is in `0x20..=0x7e` or `0x09`, which is valid ASCII and therefore valid UTF-8.
+        Some(unsafe { std::str::from_utf8_unchecked(value) })
+    } else {
+        None
+    }
 }
 
 impl Default for Fields {

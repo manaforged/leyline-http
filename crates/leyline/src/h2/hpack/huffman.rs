@@ -2,7 +2,13 @@ mod code;
 
 use code::HUFFMAN_TABLE;
 
+#[cfg(any(test, kani))]
 pub fn encode(src: &[u8], dst: &mut Vec<u8>) {
+    encode_with_len(src, encoded_len(src), dst);
+}
+
+pub fn encode_with_len(src: &[u8], huff_len: usize, dst: &mut Vec<u8>) {
+    dst.reserve(huff_len);
     let mut bits: u64 = 0;
     let mut bits_left: u8 = 0;
 
@@ -11,10 +17,15 @@ pub fn encode(src: &[u8], dst: &mut Vec<u8>) {
         bits = (bits << len) | code as u64;
         bits_left += len;
 
-        while bits_left >= 8 {
-            bits_left -= 8;
-            dst.push((bits >> bits_left) as u8);
+        if bits_left >= 32 {
+            bits_left -= 32;
+            dst.extend_from_slice(&((bits >> bits_left) as u32).to_be_bytes());
         }
+    }
+
+    while bits_left >= 8 {
+        bits_left -= 8;
+        dst.push((bits >> bits_left) as u8);
     }
 
     if bits_left > 0 {
@@ -50,7 +61,7 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
     dst.clear();
     let needed = src.len() * 8 / SHORTEST_CODE_BITS + 1;
     if dst.capacity() < needed {
-        dst.reserve(needed - dst.len());
+        dst.reserve(needed);
     }
     let mut acc: u64 = 0;
     let mut acc_bits: u8 = 0;
@@ -83,8 +94,7 @@ pub fn decode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), &'static str> {
             let top12 = (acc >> 52) as usize;
             let f = table.fast12[top12];
             if f.total > f.len0 {
-                dst.push(f.sym0);
-                dst.push(f.sym1);
+                dst.extend_from_slice(&[f.sym0, f.sym1]);
                 acc <<= f.total;
                 acc_bits -= f.total;
             } else if f.len0 != 0 {

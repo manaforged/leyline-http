@@ -325,7 +325,7 @@ fn encode_bytes(bytes: &[u8], dst: &mut Vec<u8>) {
 
     if huff_len < bytes.len() {
         integer::encode(huff_len, 7, 0x80, dst);
-        huffman::encode(bytes, dst);
+        huffman::encode_with_len(bytes, huff_len, dst);
     } else {
         integer::encode(bytes.len(), 7, 0x00, dst);
         dst.extend_from_slice(bytes);
