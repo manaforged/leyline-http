@@ -65,9 +65,11 @@ impl Future for SendFuture {
                     };
                     if let Ok(response) = &result {
                         let session = fut.session();
-                        session.observe_host(response.url(), response.status(), || {
-                            session.default_retry().server_wait(response)
-                        });
+                        if !session.has_no_host_limits() {
+                            session.observe_host(response.url(), response.status(), || {
+                                session.default_retry().server_wait(response)
+                            });
+                        }
                     }
                     return Poll::Ready(counted(result, 1));
                 }
@@ -140,7 +142,7 @@ impl RequestBuilder {
         Ok(())
     }
 
-    fn respond_prepared(mut self, url: Arc<url::Url>) -> SendFuture {
+    fn respond_prepared(mut self, url: crate::core::into_url::TargetUrl) -> SendFuture {
         let label = self
             .draft
             .carry
@@ -171,7 +173,12 @@ impl RequestBuilder {
             };
         }
         let retry_policy = self.draft.carry.take_retry_policy(&self.session);
-        let (session, attempt) = self.into_attempt(deadline, Arc::clone(&url));
+        let full_url = url.into_url();
+        let (session, attempt) = self.into_attempt(
+            deadline,
+            crate::core::into_url::TargetUrl::Full(Arc::clone(&full_url)),
+        );
+        let url = full_url;
         SendFuture::Slow {
             fut: Box::pin(async move {
                 let mut exhausted = false;
@@ -213,7 +220,11 @@ impl RequestBuilder {
         }
     }
 
-    fn into_attempt(self, deadline: Deadline, url: Arc<url::Url>) -> (Session, super::DraftBox) {
+    fn into_attempt(
+        self,
+        deadline: Deadline,
+        url: crate::core::into_url::TargetUrl,
+    ) -> (Session, super::DraftBox) {
         let Self { session, mut draft } = self;
         let carry = &draft.carry;
         draft.response = ResponseMode::new(
@@ -227,21 +238,23 @@ impl RequestBuilder {
         (session, draft)
     }
 
-    pub(super) fn resolve(&mut self) -> Result<Arc<url::Url>> {
+    pub(super) fn resolve(&mut self) -> Result<crate::core::into_url::TargetUrl> {
         if let Some(build) = self.draft.build.as_deref_mut()
             && let Some(err) = build.builder_error.take()
         {
             return Err(err);
         }
-        let Some(mut url) = self.draft.url.take() else {
+        let Some(url) = self.draft.url.take() else {
             return Err(Error::from(url::ParseError::EmptyHost));
         };
         if let Some(build) = self.draft.build.as_deref_mut() {
             let params = std::mem::take(&mut build.query_params);
             if !params.is_empty() {
-                Arc::make_mut(&mut url)
+                let mut full = url.into_url();
+                Arc::make_mut(&mut full)
                     .query_pairs_mut()
                     .extend_pairs(&params);
+                return Ok(crate::core::into_url::TargetUrl::Full(full));
             }
         }
         Ok(url)
@@ -253,9 +266,11 @@ impl RequestBuilder {
         Ok(())
     }
 
-    pub(super) fn prepare(&mut self) -> Result<Arc<url::Url>> {
+    pub(super) fn prepare(&mut self) -> Result<crate::core::into_url::TargetUrl> {
         let url = self.resolve()?;
-        http_scheme(&url)?;
+        if !url.is_http_or_https() {
+            http_scheme(url.origin_url())?;
+        }
         self.infer_from_content_type();
 
         if let Some(encoding) = self

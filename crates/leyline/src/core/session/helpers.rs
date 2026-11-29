@@ -130,6 +130,16 @@ impl Session {
             .admit_with(self.inner.extra_gates.as_ref(), url)
     }
 
+    #[inline]
+    pub(crate) fn has_no_host_limits(&self) -> bool {
+        self.inner.host_limits.is_unlimited()
+            && self
+                .inner
+                .extra_gates
+                .as_ref()
+                .is_none_or(crate::core::config::HostGates::is_unlimited)
+    }
+
     pub(crate) fn observe_host(
         &self,
         url: &url::Url,

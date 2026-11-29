@@ -91,7 +91,8 @@ impl Session {
                 let url = attempt
                     .url
                     .take()
-                    .expect("invariant: send stores the prepared URL before the attempt");
+                    .expect("invariant: send stores the prepared URL before the attempt")
+                    .into_url();
                 let extra_headers = std::mem::take(&mut attempt.headers);
                 let journey = Journey::begin(
                     self.hsts_upgrade(&url),

@@ -23,11 +23,13 @@ impl Session {
 
     pub(crate) fn attempt_owned(self, attempt: DraftBox) -> Guarded {
         let timer = attempt.deadline().timer();
+        let std_now = std::time::Instant::now();
         let span = if tracing::enabled!(tracing::Level::DEBUG) {
+            let url_arc = attempt.url();
             tracing::debug_span!(
                 "session.execute",
                 http.method = attempt.method().as_str(),
-                http.url = redact(attempt.url().map_or("", url::Url::as_str)),
+                http.url = redact(url_arc.as_deref().map_or("", url::Url::as_str)),
                 pool.hit = tracing::field::Empty,
             )
         } else {
@@ -37,9 +39,9 @@ impl Session {
             .carry
             .protocol
             .unwrap_or(self.inner.inputs.protocol_policy);
-        let fut = match self.try_fast_h2(attempt, effective_protocol) {
+        let fut = match self.try_fast_h2(attempt, effective_protocol, std_now) {
             Ok(fast) => AttemptInner::FastH2 { fut: fast },
-            Err(attempt) => match self.try_fast_h1(attempt, effective_protocol) {
+            Err(attempt) => match self.try_fast_h1(attempt, effective_protocol, std_now) {
                 Ok(fast) => AttemptInner::FastH1 { fut: fast },
                 Err(attempt) => AttemptInner::Slow {
                     fut: self.execute_fallback(attempt, effective_protocol, None),

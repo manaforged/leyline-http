@@ -7,6 +7,51 @@ pub fn encode(src: &[u8], dst: &mut Vec<u8>) {
     encode_with_len(src, encoded_len(src), dst);
 }
 
+#[inline]
+fn flush_tail(mut bits: u64, mut bits_left: u8, dst: &mut Vec<u8>) {
+    while bits_left >= 8 {
+        bits_left -= 8;
+        dst.push((bits >> bits_left) as u8);
+    }
+
+    if bits_left > 0 {
+        let pad = 8 - bits_left;
+        bits = (bits << pad) | ((1u64 << pad) - 1);
+        dst.push(bits as u8);
+    }
+}
+
+pub fn encode_if_shorter(src: &[u8], dst: &mut Vec<u8>) -> Option<usize> {
+    let start = dst.len();
+    let limit = src.len();
+    let mut bits: u64 = 0;
+    let mut bits_left: u8 = 0;
+
+    for &byte in src {
+        let (code, len) = HUFFMAN_TABLE[byte as usize];
+        bits = (bits << len) | code as u64;
+        bits_left += len;
+
+        if bits_left >= 32 {
+            if dst.len() - start + 4 >= limit {
+                dst.truncate(start);
+                return None;
+            }
+            bits_left -= 32;
+            dst.extend_from_slice(&((bits >> bits_left) as u32).to_be_bytes());
+        }
+    }
+
+    let rem_bytes = usize::from(bits_left).div_ceil(8);
+    if dst.len() - start + rem_bytes >= limit {
+        dst.truncate(start);
+        return None;
+    }
+
+    flush_tail(bits, bits_left, dst);
+    Some(dst.len() - start)
+}
+
 pub fn encode_with_len(src: &[u8], huff_len: usize, dst: &mut Vec<u8>) {
     dst.reserve(huff_len);
     let mut bits: u64 = 0;
@@ -23,16 +68,7 @@ pub fn encode_with_len(src: &[u8], huff_len: usize, dst: &mut Vec<u8>) {
         }
     }
 
-    while bits_left >= 8 {
-        bits_left -= 8;
-        dst.push((bits >> bits_left) as u8);
-    }
-
-    if bits_left > 0 {
-        let pad = 8 - bits_left;
-        bits = (bits << pad) | ((1u64 << pad) - 1);
-        dst.push(bits as u8);
-    }
+    flush_tail(bits, bits_left, dst);
 }
 
 const SHORTEST_CODE_BITS: usize = 5;

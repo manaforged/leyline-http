@@ -115,6 +115,17 @@ impl Session {
         }
     }
 
+    pub(super) fn record_response_headers_target(
+        &self,
+        leg: &TransportResponse,
+        target: &crate::core::into_url::TargetUrl,
+    ) {
+        let seen = leg.headers.seen();
+        if seen.cookies || seen.hsts || seen.alt_svc {
+            self.record_response_headers(leg, &target.to_url());
+        }
+    }
+
     pub(super) fn record_response_headers(&self, leg: &TransportResponse, url: &Url) {
         let seen = leg.headers.seen();
         if seen.cookies {
@@ -135,7 +146,7 @@ impl Session {
     pub(super) fn assemble_fast_response(
         &self,
         leg: TransportResponse,
-        url: Arc<Url>,
+        url: crate::core::into_url::TargetUrl,
         rules: BodyRules,
         deadline: &Deadline,
     ) -> Result<Response> {
@@ -162,6 +173,7 @@ impl Session {
             headers,
             body,
             url,
+            url_cache: std::sync::OnceLock::new(),
             version,
             tls,
             compression: rules,
@@ -282,7 +294,8 @@ impl Session {
             status,
             headers,
             body,
-            url: journey.url,
+            url: journey.url.into(),
+            url_cache: std::sync::OnceLock::new(),
             version,
             tls,
             compression: rules,

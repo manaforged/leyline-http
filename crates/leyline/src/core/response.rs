@@ -60,7 +60,8 @@ pub(crate) struct Parts {
     pub(crate) version: http::Version,
     pub(crate) headers: crate::wire::Fields,
     pub(crate) body: ResponseBody,
-    pub(crate) url: Arc<Url>,
+    pub(crate) url: crate::core::into_url::TargetUrl,
+    pub(crate) url_cache: OnceLock<Arc<Url>>,
     pub(crate) tls: Option<crate::wire::TlsInfo>,
     pub(crate) timing: ResponseTiming,
     pub(crate) compression: crate::core::BodyRules,
@@ -177,7 +178,10 @@ impl Response {
 
     /// Returns the final URL after redirects.
     pub fn url(&self) -> &Url {
-        &self.parts.url
+        match &self.parts.url {
+            crate::core::into_url::TargetUrl::Full(u) => u,
+            fast => self.parts.url_cache.get_or_init(|| fast.to_url()),
+        }
     }
 
     /// Returns the URLs of each redirect followed, in order.
@@ -205,7 +209,7 @@ impl Response {
 
     /// Parses each `Set-Cookie` header of the response into a cookie.
     pub fn cookies(&self) -> impl Iterator<Item = crate::cookie::Cookie> + '_ {
-        let url = &self.parts.url;
+        let url = self.url();
         self.parts
             .headers
             .map()
@@ -278,7 +282,7 @@ impl Response {
         Some(
             Error::new(Kind::Status)
                 .with_status(self.parts.status)
-                .with_url(Url::clone(&self.parts.url))
+                .with_url(self.url().clone())
                 .with_headers(self.parts.headers.map().clone())
                 .with_trail(self.parts.attempts, self.proxy().cloned()),
         )
@@ -319,7 +323,7 @@ impl fmt::Debug for Response {
         f.debug_struct("Response")
             .field("status", &self.parts.status)
             .field("version", &self.parts.version)
-            .field("url", &redact(self.parts.url.as_str()))
+            .field("url", &redact(self.url().as_str()))
             .field("redirect_chain", &chain)
             .field(
                 "headers",

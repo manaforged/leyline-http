@@ -33,7 +33,7 @@ pub(crate) fn checked_window_add(current: i64, delta: i64) -> Result<i64, i64> {
 enum RequestTarget {
     Url {
         method: HeaderStr,
-        url: Arc<url::Url>,
+        url: crate::core::into_url::TargetUrl,
     },
     #[cfg(any(test, feature = "bench-internals", feature = "websocket"))]
     Pseudo(Box<PseudoHeaders>),
@@ -66,6 +66,15 @@ impl Head {
         headers: crate::wire::RequestHeaders,
         body_limit: crate::error::BodyLimit,
     ) -> Self {
+        Self::from_target(method, crate::core::into_url::TargetUrl::Full(url), headers, body_limit)
+    }
+
+    pub(crate) fn from_target(
+        method: HeaderStr,
+        url: crate::core::into_url::TargetUrl,
+        headers: crate::wire::RequestHeaders,
+        body_limit: crate::error::BodyLimit,
+    ) -> Self {
         Self {
             target: RequestTarget::Url { method, url },
             headers,
@@ -87,7 +96,7 @@ impl Head {
 
     pub(crate) fn url_target(&self) -> Option<(&HeaderStr, &Arc<url::Url>)> {
         match &self.target {
-            RequestTarget::Url { method, url } => Some((method, url)),
+            RequestTarget::Url { method, url } => url.as_full().map(|u| (method, u)),
             #[cfg(any(test, feature = "bench-internals", feature = "websocket"))]
             RequestTarget::Pseudo(_) => None,
         }
@@ -109,8 +118,8 @@ impl Head {
             RequestTarget::Url { method, url } => build_pseudo_fields(
                 method.as_str(),
                 "https",
-                &url[url::Position::BeforeHost..url::Position::AfterPort],
-                crate::util::request_target(url),
+                url.authority(),
+                url.request_target(),
                 None,
                 pseudo_order,
             ),
@@ -128,74 +137,25 @@ pub(crate) struct OpenConnect {
     pub(crate) slot: Option<super::super::handle::Slot>,
 }
 
-const HEAD_POOL_SLOTS: usize = 16;
-
-static HEAD_POOL: [std::sync::Mutex<Option<Box<Option<Head>>>>; HEAD_POOL_SLOTS] =
-    [const { std::sync::Mutex::new(None) }; HEAD_POOL_SLOTS];
-static HEAD_POOL_TAKE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static HEAD_POOL_PUT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-pub(crate) struct PooledHead(Option<Box<Option<Head>>>);
-
-impl PooledHead {
-    pub(crate) fn new(head: Head) -> Self {
-        let slot = HEAD_POOL_TAKE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            & (HEAD_POOL_SLOTS - 1);
-        let mut boxed = HEAD_POOL[slot]
-            .try_lock()
-            .ok()
-            .and_then(|mut g| g.take())
-            .unwrap_or_else(|| Box::new(None));
-        *boxed = Some(head);
-        Self(Some(boxed))
-    }
-
-    pub(crate) fn into_inner(mut self) -> Head {
-        let mut boxed = self.0.take().expect("invariant: PooledHead holds a box");
-        let head = boxed.take().expect("invariant: PooledHead holds a Head");
-        recycle_head_box(boxed);
-        head
-    }
-}
-
-fn recycle_head_box(boxed: Box<Option<Head>>) {
-    let slot =
-        HEAD_POOL_PUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (HEAD_POOL_SLOTS - 1);
-    if let Ok(mut g) = HEAD_POOL[slot].try_lock() {
-        *g = Some(boxed);
-    }
-}
-
-impl std::ops::Deref for PooledHead {
-    type Target = Head;
-
-    #[inline]
-    fn deref(&self) -> &Head {
-        self.0
-            .as_deref()
-            .and_then(Option::as_ref)
-            .expect("invariant: PooledHead holds a live Head")
-    }
-}
-
-impl Drop for PooledHead {
-    fn drop(&mut self) {
-        if let Some(mut boxed) = self.0.take() {
-            *boxed = None;
-            recycle_head_box(boxed);
+impl crate::util::SlabItem for Head {
+    fn slab() -> &'static std::thread::LocalKey<std::cell::RefCell<crate::util::SlabPool<Self>>> {
+        thread_local! {
+            static HEAD_SLAB: std::cell::RefCell<crate::util::SlabPool<Head>> =
+                const { std::cell::RefCell::new(crate::util::SlabPool::new()) };
         }
+        &HEAD_SLAB
     }
 }
 
 pub(crate) enum RequestHead {
     Shared(Arc<Head>),
-    Pooled(PooledHead),
+    Pooled(crate::util::SlabBox<Head>),
 }
 
 impl RequestHead {
     #[inline]
     pub(crate) fn pooled(head: Head) -> Self {
-        Self::Pooled(PooledHead::new(head))
+        Self::Pooled(crate::util::SlabBox::new(head))
     }
 }
 

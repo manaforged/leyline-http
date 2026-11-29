@@ -137,7 +137,7 @@ async fn response_head(
 pub(crate) fn encode_bare_h1_request(
     buf: &mut bytes::BytesMut,
     method: &Method,
-    url: &url::Url,
+    url: &crate::core::into_url::TargetUrl,
     headers: &RequestHeaders,
     extra: Option<&crate::core::headers::HeaderList>,
 ) -> Result<Option<bool>, Error> {
@@ -150,21 +150,26 @@ pub(crate) fn encode_bare_h1_request(
     let mut extra_conn = false;
     if let Some(extra) = extra {
         for (name, value) in extra.iter() {
-            let n = name.as_str();
             let Ok(v) = value.to_str() else {
                 return Ok(None);
             };
-            if n.eq_ignore_ascii_case("content-length")
-                || n.eq_ignore_ascii_case("transfer-encoding")
+            if *name == http::header::CONTENT_LENGTH
+                || *name == http::header::TRANSFER_ENCODING
                 || !crate::wire::h1::is_valid_header_value(v)
             {
                 return Ok(None);
             }
-            extra_host |= n.eq_ignore_ascii_case("host");
-            extra_conn |= n.eq_ignore_ascii_case("connection");
+            extra_host |= *name == http::header::HOST;
+            extra_conn |= *name == http::header::CONNECTION;
         }
     }
-    let (request_target, authority) = head::target(url, H1Target::OriginForm)?;
+    let (request_target, authority) = match url.as_full() {
+        Some(full) => head::target(full, H1Target::OriginForm)?,
+        None => (
+            std::borrow::Cow::Borrowed(url.request_target()),
+            std::borrow::Cow::Borrowed(url.authority()),
+        ),
+    };
     let has_host = extra_host || contains_header(headers, "host");
     let has_conn = extra_conn || contains_header(headers, "connection");
     head::Head {

@@ -81,7 +81,7 @@ impl Draft {
         if parts.uri != sent {
             let url = absolute(&parts.uri)?;
             http_scheme(&url)?;
-            self.url = Some(url);
+            self.url = Some(url.into());
         }
         self.refresh_inferred_preset(session);
         Ok(())
@@ -138,8 +138,7 @@ impl Draft {
 
     fn as_http(&mut self) -> Result<http::Request<Body>> {
         let url = self
-            .url
-            .as_deref()
+            .url()
             .ok_or_else(|| Error::from(url::ParseError::EmptyHost))?;
         let uri = url.as_str().parse::<http::Uri>()?;
         let mut headers = take_hook_headers(
@@ -183,7 +182,11 @@ impl RequestBuilder {
     pub(crate) fn from_http(session: &Session, request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
         let url = absolute(&parts.uri);
-        let mut builder = Self::new(session, parts.method, url.as_ref().ok().cloned());
+        let mut builder = Self::new(
+            session,
+            parts.method,
+            url.as_ref().ok().cloned().map(Into::into),
+        );
         if let Err(err) = url {
             builder.fail(err);
         }

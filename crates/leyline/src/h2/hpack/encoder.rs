@@ -351,6 +351,18 @@ fn encode_string(s: &str, dst: &mut Vec<u8>) {
 }
 
 fn encode_bytes(bytes: &[u8], dst: &mut Vec<u8>) {
+    if bytes.len() < 127 {
+        let len_pos = dst.len();
+        dst.reserve(bytes.len() + 1);
+        dst.push(0);
+        if let Some(huff_len) = huffman::encode_if_shorter(bytes, dst) {
+            dst[len_pos] = 0x80 | huff_len as u8;
+        } else {
+            dst[len_pos] = bytes.len() as u8;
+            dst.extend_from_slice(bytes);
+        }
+        return;
+    }
     let huff_len = huffman::encoded_len(bytes);
 
     if huff_len < bytes.len() {

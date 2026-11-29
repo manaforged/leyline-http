@@ -66,7 +66,7 @@ impl crate::util::SlabItem for Draft {
 
 pub(crate) struct Draft {
     pub(crate) method: Method,
-    pub(crate) url: Option<std::sync::Arc<url::Url>>,
+    pub(crate) url: Option<crate::core::into_url::TargetUrl>,
     pub(crate) body: Body,
     pub(crate) headers: HeaderList,
     pub(crate) deadline: Deadline,
@@ -156,7 +156,7 @@ fn default_preset(session: &Session, method: &Method) -> Option<RequestKind> {
 }
 
 impl Draft {
-    fn new(session: &Session, method: Method, url: Option<std::sync::Arc<url::Url>>) -> Self {
+    fn new(session: &Session, method: Method, url: Option<crate::core::into_url::TargetUrl>) -> Self {
         let preset = default_preset(session, &method);
         Self {
             method,
@@ -204,8 +204,8 @@ impl Draft {
         &self.method
     }
 
-    pub(crate) fn url(&self) -> Option<&url::Url> {
-        self.url.as_deref()
+    pub(crate) fn url(&self) -> Option<std::sync::Arc<url::Url>> {
+        self.url.as_ref().map(crate::core::into_url::TargetUrl::to_url)
     }
 
     pub(crate) fn deadline(&self) -> &Deadline {
@@ -235,7 +235,7 @@ impl RequestBuilder {
     pub(crate) fn new(
         session: &Session,
         method: Method,
-        url: Option<std::sync::Arc<url::Url>>,
+        url: Option<crate::core::into_url::TargetUrl>,
     ) -> Self {
         Self {
             session: session.clone(),
@@ -251,7 +251,7 @@ impl RequestBuilder {
     }
 
     pub(crate) fn from_url(session: &Session, method: Method, url: impl IntoUrl) -> Self {
-        match crate::core::into_url::sealed::Sealed::shared_url(url, session.base_url()) {
+        match crate::core::into_url::sealed::Sealed::target_url(url, session.base_url()) {
             Ok(url) => Self::new(session, method, Some(url)),
             Err(err) => {
                 let mut builder = Self::new(session, method, None);

@@ -13,7 +13,7 @@ pub(crate) mod doh;
 mod fetch_site;
 pub(crate) mod headers;
 pub(crate) mod hsts;
-mod into_url;
+pub(crate) mod into_url;
 #[cfg(feature = "multipart")]
 pub mod multipart;
 mod proxy_pool;

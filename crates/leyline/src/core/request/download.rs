@@ -225,7 +225,7 @@ impl RequestBuilder {
             .draft
             .url()
             .expect("invariant: download prepares its URL");
-        self.session.download_keys(url, &self.draft.headers)
+        self.session.download_keys(&url, &self.draft.headers)
     }
 
     fn resume_headers(&mut self, metadata: Option<&Metadata>) -> Result<()> {

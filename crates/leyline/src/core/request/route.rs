@@ -89,7 +89,7 @@ impl<'a> Route<'a> {
         let Some((pool, url)) = self.pool.zip(this.url()) else {
             return Ok(None);
         };
-        let Some(leased) = pool.acquire_session(self.session, url, self.last)? else {
+        let Some(leased) = pool.acquire_session(self.session, &url, self.last)? else {
             return Ok(None);
         };
         this.carry.overrides_mut().proxy = Some(leased.lease.config().clone());
@@ -104,10 +104,10 @@ impl<'a> Route<'a> {
     }
 
     fn used_proxy(&self, this: &mut Draft) -> Result<Option<String>> {
-        let Some(url) = this.url.as_ref() else {
+        let Some(url) = this.url() else {
             return Ok(None);
         };
-        let upgraded = self.session.hsts_upgrade(url);
+        let upgraded = self.session.hsts_upgrade(&url);
         let carry = &mut this.carry;
         let used = self.session.proxy_for(&upgraded, carry.proxy())?;
         let name = used.as_deref().map(|proxy| proxy.as_str().to_owned());

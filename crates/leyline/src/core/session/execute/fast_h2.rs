@@ -20,7 +20,7 @@ use crate::pool::types::LegKind;
 use crate::pool::{Attempt, answered, h2_failure, method_header, try_checkout_warm_h2};
 use crate::profile::Carrier;
 use crate::trace;
-use crate::util::{is_redirect_status, redirect_target, request_target};
+use crate::util::{is_redirect_status, redirect_target};
 use crate::wire::{Body, BodyKind, ResponseMode, Scheme, TlsInfo, TransportResponse};
 
 pub(in crate::core::session) enum FastPoll {
@@ -90,7 +90,7 @@ impl FastH2 {
             .url
             .as_ref()
             .expect("invariant: send stores the prepared URL before the attempt");
-        let Ok((host, port)) = crate::wire::host_port(url) else {
+        let Ok((host, port)) = url.host_port() else {
             return FastPoll::Ready(Err(err.into()));
         };
         let mut key = session
@@ -214,12 +214,7 @@ impl Session {
             && self.proxy_pool().is_none()
             && attempt.carry.proxy().is_none()
             && self.inner.inputs.credential.is_none()
-            && self.inner.host_limits.is_unlimited()
-            && self
-                .inner
-                .extra_gates
-                .as_ref()
-                .is_none_or(crate::core::config::HostGates::is_unlimited)
+            && self.has_no_host_limits()
             && self.inner.audit_tls.is_none()
             && attempt.carry.overrides.is_none()
             && matches!(attempt.body.0, BodyKind::Empty)
@@ -235,24 +230,26 @@ impl Session {
         &self,
         mut attempt: DraftBox,
         protocol: Protocol,
+        now: Instant,
     ) -> std::result::Result<FastH2, DraftBox> {
         if !matches!(protocol, Protocol::Http2 | Protocol::Auto)
             || !self.can_use_fast_path(&attempt)
         {
             return Err(attempt);
         }
-        let Some(url) = attempt.url.as_ref().map(Arc::clone) else {
+        let Some(url) = attempt.url.as_ref().cloned() else {
             return Err(attempt);
         };
         let url = &url;
-        if Scheme::of(url) != Some(Scheme::Https) || !matches!(self.proxy_for(url, None), Ok(None))
+        if url.scheme() != Some(Scheme::Https)
+            || (!self.has_no_proxy_rules()
+                && !matches!(self.proxy_for(&url.to_url(), None), Ok(None)))
         {
             return Err(attempt);
         }
-        let Ok((host, port)) = crate::wire::host_port(url) else {
+        let Ok((host, port)) = url.host_port() else {
             return Err(attempt);
         };
-        let now = Instant::now();
         let mut key = self
             .inner
             .pool
@@ -264,19 +261,24 @@ impl Session {
         let is_head = attempt.method == Method::HEAD;
         let max_body_size = attempt.carry.body_rules.max_body_size;
         let head: crate::h2::client::RequestHead = if attempt.headers.is_empty()
+            && let Some(full) = url.as_full()
             && let Some(hit) = cached_head_lookup(
                 &self.inner.fast_h2_head,
                 header_id,
                 is_head,
                 attempt.carry.preset,
-                url,
+                full,
                 max_body_size,
             )
         {
             hit.into()
         } else {
-            let base =
-                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+            let base = self.fast_headers_for(
+                url.origin_url(),
+                &attempt.method,
+                &attempt.body,
+                attempt.carry.preset,
+            );
             if !attempt.headers.is_empty()
                 && base.is_h2_ready()
                 && self.can_append_extra(&base, &attempt.headers)
@@ -287,16 +289,20 @@ impl Session {
                             .is_ok_and(|s| crate::wire::sent_on(http::Version::HTTP_2, k.as_str(), s))
                 })
             {
-                let url_arc = Arc::clone(url);
                 let method = method_header(&attempt.method);
                 let extra = std::mem::take(&mut attempt.headers);
                 crate::h2::client::RequestHead::pooled(
-                    Head::from_url(method, url_arc, base, BodyLimit::session(max_body_size))
-                        .with_extra(extra),
+                    Head::from_target(
+                        method,
+                        url.clone(),
+                        base,
+                        BodyLimit::session(max_body_size),
+                    )
+                    .with_extra(extra),
                 )
             } else {
                 let Some(headers) = self.fast_headers_with_extra(
-                    url,
+                    url.origin_url(),
                     &attempt.method,
                     &attempt.body,
                     attempt.carry.preset,
@@ -308,10 +314,10 @@ impl Session {
                     return Err(attempt);
                 }
                 let can_cache = attempt.headers.is_empty() && headers.shared_block().is_some();
-                if can_cache {
+                if can_cache && let Some(full) = url.as_full() {
                     let head = Arc::new(Head::from_url(
                         method_header(&attempt.method),
-                        Arc::clone(url),
+                        Arc::clone(full),
                         headers,
                         BodyLimit::session(max_body_size),
                     ));
@@ -320,15 +326,15 @@ impl Session {
                         header_id,
                         is_head,
                         attempt.carry.preset,
-                        url,
+                        full,
                         max_body_size,
                         &head,
                     );
                     head.into()
                 } else {
-                    crate::h2::client::RequestHead::pooled(Head::from_url(
+                    crate::h2::client::RequestHead::pooled(Head::from_target(
                         method_header(&attempt.method),
-                        Arc::clone(url),
+                        url.clone(),
                         headers,
                         BodyLimit::session(max_body_size),
                     ))
@@ -356,7 +362,7 @@ impl Session {
         trace::sent(
             host,
             attempt.method.as_str(),
-            request_target(url),
+            url.request_target(),
             http::Version::HTTP_2,
         );
         Ok(FastH2 {
@@ -382,7 +388,7 @@ impl Session {
             .url
             .as_ref()
             .expect("invariant: send stores the prepared URL before the attempt");
-        self.record_response_headers(&leg, url);
+        self.record_response_headers_target(&leg, url);
         let code = leg.status.as_u16();
         let redirect_policy = attempt
             .carry
@@ -390,7 +396,7 @@ impl Session {
             .unwrap_or(&self.inner.inputs.redirect_policy);
         if is_redirect_status(code)
             && let Some(location) = redirect_target(code, leg.headers.map())
-            && let Some(hop) = redirect_policy.approved_hop(code, url, &location, &[])
+            && let Some(hop) = redirect_policy.approved_hop(code, &url.to_url(), &location, &[])
         {
             let location = location.into_owned();
             let session = self.clone();
@@ -423,8 +429,9 @@ impl Session {
     ) -> Result<Response> {
         let url = attempt
             .url
-            .clone()
-            .expect("invariant: send stores the prepared URL before the attempt");
+            .as_ref()
+            .expect("invariant: send stores the prepared URL before the attempt")
+            .to_url();
         let code = leg.status.as_u16();
         let mut journey = Journey::begin(
             url,

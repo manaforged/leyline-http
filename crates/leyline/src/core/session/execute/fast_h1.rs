@@ -22,7 +22,6 @@ use crate::pool::h1::{
 };
 use crate::pool::types::{Counter, H1Permit};
 use crate::trace;
-use crate::util::request_target;
 use crate::wire::h1::{BodyFraming, HeaderEnd, MAX_H1_HEADER_BYTES, malformed, scan_header_end};
 use crate::wire::{
     Fields, ResponseState, ResponseTiming, Scheme, TlsInfo, TransportBody, TransportResponse,
@@ -293,7 +292,7 @@ impl FastH1 {
                     .inner
                     .pool
                     .return_h1_entry(entry, slot, tls.clone(), now);
-            } else if let Ok((h, port)) = crate::wire::host_port(url) {
+            } else if let Ok((h, port)) = url.host_port() {
                 let key = h1_key(
                     &session.inner.pool,
                     self.scheme,
@@ -372,7 +371,7 @@ impl Session {
         let error = err.into_error();
         if is_conn {
             if let Some(url) = attempt.url.as_ref()
-                && let Ok((host, port)) = crate::wire::host_port(url)
+                && let Ok((host, port)) = url.host_port()
             {
                 let key = h1_key(
                     &self.inner.pool,
@@ -488,6 +487,7 @@ impl Session {
         &self,
         attempt: DraftBox,
         protocol: Protocol,
+        now: Instant,
     ) -> std::result::Result<FastH1, DraftBox> {
         if !matches!(protocol, Protocol::Http1 | Protocol::Auto)
             || !self.can_use_fast_path(&attempt)
@@ -497,19 +497,21 @@ impl Session {
         let Some(url) = attempt.url.as_ref() else {
             return Err(attempt);
         };
-        if self.check_https_only(url).is_err() {
+        if self.check_https_only(url.origin_url()).is_err() {
             return Err(attempt);
         }
-        let Some(scheme) = Scheme::of(url) else {
+        let Some(scheme) = url.scheme() else {
             return Err(attempt);
         };
-        if scheme == Scheme::Http && self.hsts_upgrade(url).scheme() != "http" {
+        if scheme == Scheme::Http && self.hsts_upgrade(&url.to_url()).scheme() != "http" {
             return Err(attempt);
         }
-        if !matches!(self.proxy_for(url, None), Ok(None)) {
+        if !self.has_no_proxy_rules()
+            && !matches!(self.proxy_for(&url.to_url(), None), Ok(None))
+        {
             return Err(attempt);
         }
-        let Ok((host, port)) = crate::wire::host_port(url) else {
+        let Ok((host, port)) = url.host_port() else {
             return Err(attempt);
         };
         let key = h1_key(
@@ -520,7 +522,6 @@ impl Session {
             None,
             protocol == Protocol::Http1,
         );
-        let now = Instant::now();
         self.inner.pool.evict_idle(now);
         let Some((permit, mut slot, tls, idle)) =
             self.inner.pool.checkout_h1_with_permit(&key, now)
@@ -537,19 +538,24 @@ impl Session {
         let header_id = self.inner.header_id.get();
         let is_head = attempt.method == http::Method::HEAD;
         let client_asked_close = if attempt.headers.is_empty()
+            && let Some(full) = url.as_full()
             && let Some(close) = cached_h1_head_lookup(
                 &self.inner.fast_h1_head,
                 header_id,
                 is_head,
                 attempt.carry.preset,
-                url,
+                full,
                 &mut slot.inner.buf,
             )
         {
             close
         } else {
-            let base =
-                self.fast_headers_for(url, &attempt.method, &attempt.body, attempt.carry.preset);
+            let base = self.fast_headers_for(
+                url.origin_url(),
+                &attempt.method,
+                &attempt.body,
+                attempt.carry.preset,
+            );
             let start = slot.inner.buf.len();
             let encoded = if !attempt.headers.is_empty() && self.can_append_extra(&base, &attempt.headers) {
                 encode_bare_h1_request(
@@ -561,7 +567,7 @@ impl Session {
                 )
             } else {
                 let Some(headers) = self.fast_headers_with_extra(
-                    url,
+                    url.origin_url(),
                     &attempt.method,
                     &attempt.body,
                     attempt.carry.preset,
@@ -584,13 +590,13 @@ impl Session {
                 return Err(attempt);
             };
             let can_cache = attempt.headers.is_empty() && base.shared_block().is_some();
-            if can_cache {
+            if can_cache && let Some(full) = url.as_full() {
                 cached_h1_head_store(
                     &self.inner.fast_h1_head,
                     header_id,
                     is_head,
                     attempt.carry.preset,
-                    url,
+                    full,
                     &slot.inner.buf[start..],
                     client_asked_close,
                 );
@@ -604,7 +610,7 @@ impl Session {
         trace::sent(
             host,
             attempt.method.as_str(),
-            request_target(url),
+            url.request_target(),
             http::Version::HTTP_11,
         );
         Ok(FastH1 {
@@ -662,7 +668,7 @@ impl Session {
             .expect("invariant: send stores the prepared URL before the attempt");
         if reusable
             && !excess
-            && let Ok((h, port)) = crate::wire::host_port(url)
+            && let Ok((h, port)) = url.host_port()
         {
             let key = h1_key(
                 &self.inner.pool,
