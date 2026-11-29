@@ -1,3 +1,5 @@
+#[path = "../../gateway.rs"]
+mod gateway;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
@@ -17,9 +19,9 @@ fn build(ca: Option<&[u8]>) -> Client {
     } else {
         Client::builder()
             .http2_prior_knowledge()
-            .http2_initial_stream_window_size(2 * 1024 * 1024)
-            .http2_initial_connection_window_size(5 * 1024 * 1024)
-            .http2_max_frame_size(65_536)
+            .http2_initial_stream_window_size(gateway::H2_STREAM_WINDOW)
+            .http2_initial_connection_window_size(gateway::H2_CONNECTION_WINDOW)
+            .http2_max_frame_size(gateway::H2_MAX_FRAME)
     };
     if env::var_os("CMP_RECONNECT").is_some() {
         b = b.pool_max_idle_per_host(0);
@@ -239,16 +241,16 @@ async fn main() {
                 let resp = if gateway {
                     let seq = (index * per + step) as u64;
                     let req_url = format!("{u}api/v1/items/{seq}");
-                    let req_id = format!("req-{seq}");
+                    let req_id = gateway::request_id(seq);
                     let resp = c
                         .get(req_url.as_str())
-                        .header("x-request-id", req_id.as_str())
+                        .header(gateway::REQUEST_ID, req_id.as_str())
                         .send()
                         .await
                         .expect("conc req");
                     assert!(
                         resp.headers()
-                            .get("x-request-id")
+                            .get(gateway::REQUEST_ID)
                             .is_some_and(|v| !v.is_empty()),
                         "missing x-request-id"
                     );

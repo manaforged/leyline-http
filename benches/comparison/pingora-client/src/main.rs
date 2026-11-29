@@ -1,3 +1,9 @@
+#[allow(
+    dead_code,
+    reason = "pingora fixes the HTTP/2 frame size at 64 KiB itself"
+)]
+#[path = "../../gateway.rs"]
+mod gateway;
 use std::env;
 use std::fs;
 use std::sync::Arc;
@@ -83,8 +89,8 @@ fn target(url: &str, ca: Option<Vec<u8>>) -> Target {
     );
     peer.options.alpn = if h1() { ALPN::H1 } else { ALPN::H2 };
     peer.options.max_h2_streams = usize::MAX;
-    peer.options.h2_stream_window_size = Some(2 * 1024 * 1024);
-    peer.options.h2_connection_window_size = Some(5 * 1024 * 1024);
+    peer.options.h2_stream_window_size = Some(gateway::H2_STREAM_WINDOW);
+    peer.options.h2_connection_window_size = Some(gateway::H2_CONNECTION_WINDOW);
     match ca {
         Some(der) => {
             peer.options.ca = Some(Arc::from(vec![WrappedX509::new(der, |raw| {
@@ -132,7 +138,7 @@ async fn exchange(
         let uri: http::Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
         request.set_uri(uri);
         request
-            .insert_header("x-request-id", format!("req-{seq}"))
+            .insert_header(gateway::REQUEST_ID, gateway::request_id(seq))
             .expect("x-request-id");
     }
     if let HttpSession::H2(h2) = &mut session {
@@ -152,7 +158,7 @@ async fn exchange(
     if gw.is_some() {
         assert!(
             head.headers
-                .get("x-request-id")
+                .get(gateway::REQUEST_ID)
                 .is_some_and(|v| !v.is_empty()),
             "missing x-request-id"
         );

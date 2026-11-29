@@ -1,5 +1,5 @@
 use super::HeaderPair;
-use super::strip_connection_specific_headers;
+use super::{HOP_BY_HOP, is_connection_specific, sent_on, strip_connection_specific_headers};
 
 fn pairs<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<HeaderPair> {
     rows.into_iter()
@@ -30,7 +30,7 @@ fn field_names_are_lowercased() {
         ("User-Agent".into(), "Agent/1.0".into()),
         ("x-thing".to_owned().into(), "MiXeD".to_owned().into()),
         ("X-Thing".into(), "second".into()),
-        ("TE".into(), "Trailers".into()),
+        ("TE".into(), "trailers".into()),
     ];
     strip_connection_specific_headers(&mut headers).unwrap();
     assert_eq!(
@@ -39,14 +39,18 @@ fn field_names_are_lowercased() {
             ("user-agent", "Agent/1.0"),
             ("x-thing", "MiXeD"),
             ("x-thing", "second"),
-            ("te", "Trailers"),
+            ("te", "trailers"),
         ])
     );
 }
 
 #[test]
 fn te_is_allowed_only_for_trailers() {
-    let mut headers = pairs([("te", "trailers"), ("te", "trailers, deflate")]);
+    let mut headers = pairs([
+        ("te", "trailers"),
+        ("te", "trailers, deflate"),
+        ("te", "Trailers"),
+    ]);
     strip_connection_specific_headers(&mut headers).unwrap();
     assert_eq!(headers.len(), 1);
     assert_eq!(headers[0].1, "trailers");
@@ -84,4 +88,20 @@ fn a_caller_host_header_is_not_sent_next_to_the_authority() {
     strip_connection_specific_headers(&mut headers).unwrap();
     let names: Vec<&str> = headers.iter().map(|(n, _)| n.as_ref()).collect();
     assert_eq!(names, ["user-agent"]);
+}
+
+#[test]
+fn send_and_receive_share_one_connection_specific_rule() {
+    for name in HOP_BY_HOP {
+        assert!(is_connection_specific(name.as_bytes(), b"close"), "{name}");
+        assert!(!sent_on(http::Version::HTTP_2, name, "close"), "{name}");
+    }
+    for value in ["trailers", "Trailers", "gzip"] {
+        assert_eq!(
+            sent_on(http::Version::HTTP_2, "te", value),
+            !is_connection_specific(b"te", value.as_bytes()),
+            "{value}"
+        );
+    }
+    assert!(!is_connection_specific(b"content-type", b"text/plain"));
 }

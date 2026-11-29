@@ -47,9 +47,11 @@ pub(crate) fn deliver_early_hints(status: StatusCode, headers: Fields, hook: Opt
         let map = headers.into_map();
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&map)))
         {
-            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drop(payload);
-            })));
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    drop(payload);
+                },
+            )));
             tracing::warn!(target: "leyline::early_hints", "early_hints callback panicked");
         }
     }
@@ -218,17 +220,26 @@ pub(crate) fn sent_on(version: http::Version, name: &str, value: &str) -> bool {
     if version == http::Version::HTTP_11 {
         return name.len() != 8 || !name.eq_ignore_ascii_case("priority");
     }
+    if is_connection_specific(name.as_bytes(), value.as_bytes()) {
+        return false;
+    }
     match name.len() {
-        2 if name.eq_ignore_ascii_case("te") => value.eq_ignore_ascii_case("trailers"),
-        4 if name.eq_ignore_ascii_case("host") => false,
-        7 if name.eq_ignore_ascii_case("upgrade") => false,
-        10 if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") => {
-            false
-        }
-        14 if name.eq_ignore_ascii_case("http2-settings") => false,
-        16 if name.eq_ignore_ascii_case("proxy-connection") => false,
-        17 if name.eq_ignore_ascii_case("transfer-encoding") => false,
+        4 => !name.eq_ignore_ascii_case("host"),
+        14 => !name.eq_ignore_ascii_case("http2-settings"),
         _ => true,
+    }
+}
+
+/// Whether a field is connection-specific under RFC 9113 section 8.2.2 and so never travels on HTTP/2 or HTTP/3.
+#[inline]
+pub(crate) fn is_connection_specific(name: &[u8], value: &[u8]) -> bool {
+    match name.len() {
+        2 => name.eq_ignore_ascii_case(b"te") && value != b"trailers",
+        7 => name.eq_ignore_ascii_case(b"upgrade"),
+        10 => name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive"),
+        16 => name.eq_ignore_ascii_case(b"proxy-connection"),
+        17 => name.eq_ignore_ascii_case(b"transfer-encoding"),
+        _ => false,
     }
 }
 

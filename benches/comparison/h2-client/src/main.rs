@@ -1,3 +1,5 @@
+#[path = "../../gateway.rs"]
+mod gateway;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
@@ -95,9 +97,9 @@ async fn connect(tls: &TlsConnector, uri: &Uri) -> Conn {
         "ALPN did not select h2"
     );
     let (send, connection) = h2::client::Builder::new()
-        .initial_window_size(2 * 1024 * 1024)
-        .initial_connection_window_size(5 * 1024 * 1024)
-        .max_frame_size(65_536)
+        .initial_window_size(gateway::H2_STREAM_WINDOW)
+        .initial_connection_window_size(gateway::H2_CONNECTION_WINDOW)
+        .max_frame_size(gateway::H2_MAX_FRAME)
         .handshake(stream)
         .await
         .expect("h2 handshake");
@@ -176,7 +178,7 @@ async fn exchange(
     if has_req_id {
         assert!(
             resp.headers()
-                .get("x-request-id")
+                .get(gateway::REQUEST_ID)
                 .is_some_and(|v| !v.is_empty()),
             "missing x-request-id"
         );
@@ -216,8 +218,8 @@ async fn check_gateway(
     let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
     let mut req = build_request(&uri);
     req.headers_mut().insert(
-        http::header::HeaderName::from_static("x-request-id"),
-        http::HeaderValue::from_str(&format!("req-{seq}")).expect("header value"),
+        http::header::HeaderName::from_static(gateway::REQUEST_ID),
+        http::HeaderValue::from_str(&gateway::request_id(seq)).expect("header value"),
     );
     let (send, status, body) = match request_timeout() {
         Some(limit) => tokio::time::timeout(limit, exchange(send, req, true))

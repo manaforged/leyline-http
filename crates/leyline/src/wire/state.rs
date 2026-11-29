@@ -258,18 +258,6 @@ pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
 }
 
 #[inline]
-fn is_forbidden_h2_connection_field(name: &[u8], value: &[u8]) -> bool {
-    match name.len() {
-        2 => name == b"te" && value != b"trailers",
-        7 => name[0] == b'u' && name == b"upgrade",
-        10 => matches!(name[0], b'c' | b'k') && (name == b"connection" || name == b"keep-alive"),
-        16 => name[0] == b'p' && name == b"proxy-connection",
-        17 => name[0] == b't' && name == b"transfer-encoding",
-        _ => false,
-    }
-}
-
-#[inline]
 fn validate_response_field(
     name: &[u8],
     value: &[u8],
@@ -278,7 +266,7 @@ fn validate_response_field(
     if !prevalidated && !is_valid_h2_field(name, value) {
         return Err("response contains malformed fields");
     }
-    if is_forbidden_h2_connection_field(name, value) {
+    if super::is_connection_specific(name, value) {
         return Err("response contains connection-specific fields");
     }
     Ok(())
@@ -326,78 +314,8 @@ impl ResponseHead<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn read_head(
-        fields: &[(&[u8], &[u8])],
-        prevalidated: bool,
-    ) -> Result<ResponseBlock, &'static str> {
-        let mut state = ResponseState::Initial(0);
-        let mut slab = BytesMut::new();
-        let mut block = BlockReader::new(state, &mut slab);
-        block.field(b":status", b"200", prevalidated);
-        for &(name, value) in fields {
-            block.field(name, value, prevalidated);
-        }
-        block.finish(&mut state)
-    }
-
-    #[test]
-    fn rejects_connection_specific_response_headers() {
-        for (name, value) in [
-            (&b"connection"[..], &b"close"[..]),
-            (&b"keep-alive"[..], &b"timeout=5"[..]),
-            (&b"proxy-connection"[..], &b"keep-alive"[..]),
-            (&b"transfer-encoding"[..], &b"chunked"[..]),
-            (&b"upgrade"[..], &b"websocket"[..]),
-        ] {
-            for prevalidated in [false, true] {
-                let err = read_head(&[(name, value)], prevalidated)
-                    .err()
-                    .expect("connection-specific header must be rejected");
-                assert_eq!(err, "response contains connection-specific fields");
-            }
-        }
-    }
-
-    #[test]
-    fn enforces_te_trailers_case_sensitively() {
-        for prevalidated in [false, true] {
-            let ok = read_head(
-                &[
-                    (b"content-type", b"text/plain"),
-                    (b"etag", b"\"v1\""),
-                    (b"x-request-id", b"req-1"),
-                    (b"te", b"trailers"),
-                ],
-                prevalidated,
-            );
-            assert!(ok.is_ok());
-
-            for bad in [
-                &b"Trailers"[..],
-                &b"trailers, deflate"[..],
-                &b"gzip"[..],
-                &b""[..],
-            ] {
-                let err = read_head(&[(b"te", bad)], prevalidated)
-                    .err()
-                    .expect("non-trailers te value must be rejected");
-                assert_eq!(err, "response contains connection-specific fields");
-            }
-        }
-    }
-
-    #[test]
-    fn rejects_connection_specific_headers_in_trailers() {
-        let mut state = ResponseState::Final;
-        let mut slab = BytesMut::new();
-        let mut block = BlockReader::new(state, &mut slab);
-        block.field(b"connection", b"close", true);
-        assert!(block.finish(&mut state).is_err());
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;
 
 #[cfg(kani)]
 #[path = "state_proofs.rs"]

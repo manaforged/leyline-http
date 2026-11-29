@@ -1,3 +1,5 @@
+#[path = "../../gateway.rs"]
+mod gateway;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
@@ -92,9 +94,9 @@ fn build(ca: Option<&[u8]>) -> Http {
     } else {
         Client::builder(TokioExecutor::new())
             .http2_only(true)
-            .http2_initial_stream_window_size(2 * 1024 * 1024)
-            .http2_initial_connection_window_size(5 * 1024 * 1024)
-            .http2_max_frame_size(65_536)
+            .http2_initial_stream_window_size(gateway::H2_STREAM_WINDOW)
+            .http2_initial_connection_window_size(gateway::H2_CONNECTION_WINDOW)
+            .http2_max_frame_size(gateway::H2_MAX_FRAME)
             .build(https.enable_http2().wrap_connector(http))
     }
 }
@@ -176,7 +178,7 @@ async fn exchange(
     if has_req_id {
         assert!(
             resp.headers()
-                .get("x-request-id")
+                .get(gateway::REQUEST_ID)
                 .is_some_and(|v| !v.is_empty()),
             "missing x-request-id"
         );
@@ -204,8 +206,8 @@ async fn check_gateway(client: &Http, base: &str, seq: u64, expected: &[u8], ver
     let uri: Uri = format!("{base}api/v1/items/{seq}").parse().expect("uri");
     let mut req = build_request(&uri);
     req.headers_mut().insert(
-        hyper::header::HeaderName::from_static("x-request-id"),
-        hyper::header::HeaderValue::from_str(&format!("req-{seq}")).expect("header value"),
+        hyper::header::HeaderName::from_static(gateway::REQUEST_ID),
+        hyper::header::HeaderValue::from_str(&gateway::request_id(seq)).expect("header value"),
     );
     let (status, got, body) = match request_timeout() {
         Some(limit) => tokio::time::timeout(limit, exchange(client, req, true))
