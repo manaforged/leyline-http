@@ -307,7 +307,12 @@ impl Ring {
         entries: u16,
         buf_size: usize,
     ) -> io::Result<()> {
-        self.pbuf = None;
+        if self.pbuf.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "pbuf ring is already registered on this ring",
+            ));
+        }
         self.pbuf = Some(PbufRing::new(self.fd, bgid, entries, buf_size)?);
         Ok(())
     }
@@ -473,8 +478,19 @@ struct PbufRing {
     mask: u16,
     tail: u16,
     buf_size: usize,
-    storage: Vec<u8>,
+    storage: ptr::NonNull<u8>,
+    storage_len: usize,
     user_owned: Vec<bool>,
+}
+
+#[inline]
+fn validate_pbuf_layout(entries: u16, buf_size: usize) -> Option<usize> {
+    if !entries.is_power_of_two() || buf_size == 0 || u32::try_from(buf_size).is_err() {
+        return None;
+    }
+    usize::from(entries)
+        .checked_mul(buf_size)
+        .filter(|&n| n <= isize::MAX as usize)
 }
 
 #[inline]
@@ -484,28 +500,27 @@ fn pbuf_slice_bounds(
     bid: u16,
     len: usize,
 ) -> Option<(usize, usize)> {
-    if bid >= entries {
+    if bid >= entries || len > buf_size {
         return None;
     }
     let start = usize::from(bid) * buf_size;
-    Some((start, start + len.min(buf_size)))
+    Some((start, start + len))
 }
 
 impl PbufRing {
     fn new(ring_fd: RawFd, bgid: u16, entries: u16, buf_size: usize) -> io::Result<Self> {
-        if !entries.is_power_of_two() || buf_size == 0 || u32::try_from(buf_size).is_err() {
-            return Err(io::Error::new(
+        let total_bytes = validate_pbuf_layout(entries, buf_size).ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "pbuf ring entries must be a power of two and 0 < buf_size <= u32::MAX",
-            ));
-        }
-        let total_bytes = usize::from(entries)
-            .checked_mul(buf_size)
-            .filter(|&n| n <= isize::MAX as usize)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "pbuf ring storage overflow")
-            })?;
-        let storage = vec![0u8; total_bytes];
+                "pbuf ring entries must be a power of two and 0 < buf_size <= u32::MAX without overflow",
+            )
+        })?;
+        let layout = std::alloc::Layout::from_size_align(total_bytes, 1)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        // SAFETY: `total_bytes > 0` and `<= isize::MAX`, so `layout` has non-zero valid size.
+        let raw_storage = unsafe { std::alloc::alloc_zeroed(layout) };
+        let storage = ptr::NonNull::new(raw_storage)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory, "pbuf storage allocation failed"))?;
         let ring_len = (usize::from(entries) * std::mem::size_of::<IoUringBuf>()).max(4096);
         // SAFETY: anonymous page-aligned mapping owned by `PbufRing` for the kernel pbuf ring.
         let raw = unsafe {
@@ -519,7 +534,10 @@ impl PbufRing {
             )
         };
         if raw == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            // SAFETY: `storage` was allocated with `layout` above and has not been shared with the kernel.
+            unsafe { std::alloc::dealloc(storage.as_ptr(), layout) };
+            return Err(err);
         }
         let ring_ptr = raw.cast::<IoUringBuf>();
         let reg = IoUringBufReg {
@@ -541,8 +559,11 @@ impl PbufRing {
         };
         if rc < 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: registration failed, so release the mapping immediately.
-            unsafe { libc::munmap(raw, ring_len) };
+            // SAFETY: registration failed, so release the mapping and storage immediately.
+            unsafe {
+                libc::munmap(raw, ring_len);
+                std::alloc::dealloc(storage.as_ptr(), layout);
+            }
             return Err(err);
         }
 
@@ -556,6 +577,7 @@ impl PbufRing {
             tail: 0,
             buf_size,
             storage,
+            storage_len: total_bytes,
             user_owned: vec![true; usize::from(entries)],
         };
         for bid in 0..entries {
@@ -577,7 +599,9 @@ impl PbufRing {
             return None;
         }
         let (start, end) = pbuf_slice_bounds(self.entries, self.buf_size, bid, len)?;
-        Some(&self.storage[start..end])
+        // SAFETY: `bid` is user-owned (not in the kernel pbuf ring), `start..end` is within `0..self.storage_len`,
+        // and the backing storage was zero-initialized at allocation and written by the kernel before completion.
+        Some(unsafe { std::slice::from_raw_parts(self.storage.as_ptr().add(start), end - start) })
     }
 
     #[inline]
@@ -611,7 +635,7 @@ impl Drop for PbufRing {
             bgid: self.bgid,
             ..IoUringBufReg::default()
         };
-        // SAFETY: unregisters `self.bgid` before unmapping `self.ring_ptr` and dropping `self.storage`.
+        // SAFETY: unregisters `self.bgid` before unmapping `self.ring_ptr` and freeing `self.storage`.
         unsafe {
             let _ = libc::syscall(
                 libc::SYS_io_uring_register,
@@ -621,6 +645,9 @@ impl Drop for PbufRing {
                 1u32,
             );
             libc::munmap(self.ring_ptr.cast(), self.ring_len);
+            if let Ok(layout) = std::alloc::Layout::from_size_align(self.storage_len, 1) {
+                std::alloc::dealloc(self.storage.as_ptr(), layout);
+            }
         }
     }
 }

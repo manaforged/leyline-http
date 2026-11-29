@@ -31,7 +31,7 @@ if [ "$BUILD" = "1" ]; then
   mkdir -p "$C/bin"
   (cd "$C/.." && cargo build --release -q --example origin && cp target/release/examples/origin "$C/bin/server")
   (cd "$C/leyline-client" && cargo build --release -q && cp target/release/leyline-cmp-client "$C/bin/leyline")
-  (cd "$C/../.." && { find crates -type f -not -path '*/target/*' -not -path '*/deps/boringssl/*'; echo Cargo.lock; echo benches/comparison/leyline-client/Cargo.toml; echo benches/comparison/leyline-client/Cargo.lock; } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256sum | cut -d' ' -f1 > "$C/bin/leyline.source_hash")
+  bash "$C/source-hash.sh" "$C/../.." > "$C/bin/leyline.source_hash"
   (cd "$C/reqwest-client" && cargo build --release -q && cp target/release/reqwest-cmp-client "$C/bin/reqwest")
   (cd "$C/h2-client" && cargo build --release -q && cp target/release/h2-cmp-client "$C/bin/h2")
   (cd "$C/hyper-client" && cargo build --release -q && cp target/release/hyper-cmp-client "$C/bin/hyper")
@@ -53,7 +53,7 @@ echo "=== netns $NS qdisc ==="
 sudo -n ip netns exec "$NS" tc qdisc show dev lo
 
 run_in_ns() {
-  local extra_env=("SERVER_NETNS=$NS")
+  local extra_env=()
   local var
   for var in CMP_CA CMP_CERT CMP_KEY CMP_KTLS CMP_TLS TIMEOUT SERVER_CPUS CLIENT_CPUS IDLE_GATE STOP_REF; do
     [ -n "${!var:-}" ] && extra_env+=("${var}=${!var}")

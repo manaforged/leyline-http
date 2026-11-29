@@ -16,7 +16,7 @@ else
 fi
 mkdir -p bin; R=${ROUNDS:-10}
 source_hash() {
-  (cd "$ROOT" && { find crates -type f -not -path '*/target/*' -not -path '*/deps/boringssl/*'; echo Cargo.lock; echo benches/comparison/leyline-client/Cargo.toml; echo benches/comparison/leyline-client/Cargo.lock; } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256sum | cut -d' ' -f1)
+  bash "$C/source-hash.sh" "$ROOT"
 }
 DOTNET=${DOTNET:-dotnet}
 PYTHON=${PYTHON:-python3}

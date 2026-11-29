@@ -5,12 +5,15 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use leyline_bssl::records::{
-    process_new_session_ticket, KtlsCipher, KtlsDirection, KtlsKeys, ALERT, APPLICATION_DATA,
-    HANDSHAKE, UNCLEAN_EOF_MESSAGE,
+    cleanse, next_handshake_frame, parse_post_handshake, process_new_session_ticket, KtlsCipher,
+    KtlsDirection, KtlsKeys, PostHandshakeMessage, ALERT, APPLICATION_DATA, CLOSE_NOTIFY,
+    HANDSHAKE, KEY_UPDATE_REPLY, UNCLEAN_EOF_MESSAGE, USER_CANCELED,
 };
 use leyline_bssl::ssl::Ssl;
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
+
+use crate::records::{failed_error, invalid, protocol};
 
 const TCP_ULP: libc::c_int = 31;
 const SOL_TLS: libc::c_int = 282;
@@ -23,9 +26,6 @@ const TLS_1_3_VERSION: u16 = 0x0304;
 const TLS_CIPHER_AES_GCM_128: u16 = 51;
 const TLS_CIPHER_AES_GCM_256: u16 = 52;
 const TLS_CIPHER_CHACHA20_POLY1305: u16 = 54;
-const MAX_HANDSHAKE: usize = 64 * 1024;
-const CLOSE_NOTIFY: [u8; 2] = [1, 0];
-const USER_CANCELED: u8 = 90;
 
 #[repr(C)]
 struct TlsCryptoInfo {
@@ -59,34 +59,26 @@ struct Tls12CryptoInfoChaCha20Poly1305 {
     rec_seq: [u8; 8],
 }
 
-fn zeroize_bytes(bytes: &mut [u8]) {
-    for b in bytes {
-        // SAFETY: `b` is a valid mutable reference to an initialized byte.
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-}
-
 impl Drop for Tls12CryptoInfoAesGcm128 {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.key);
-        zeroize_bytes(&mut self.iv);
-        zeroize_bytes(&mut self.salt);
+        cleanse(&mut self.key);
+        cleanse(&mut self.iv);
+        cleanse(&mut self.salt);
     }
 }
 
 impl Drop for Tls12CryptoInfoAesGcm256 {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.key);
-        zeroize_bytes(&mut self.iv);
-        zeroize_bytes(&mut self.salt);
+        cleanse(&mut self.key);
+        cleanse(&mut self.iv);
+        cleanse(&mut self.salt);
     }
 }
 
 impl Drop for Tls12CryptoInfoChaCha20Poly1305 {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.key);
-        zeroize_bytes(&mut self.iv);
+        cleanse(&mut self.key);
+        cleanse(&mut self.iv);
     }
 }
 
@@ -168,6 +160,9 @@ pub(crate) enum KtlsInstallError {
 }
 
 pub(crate) fn install_ktls(fd: RawFd, keys: &KtlsKeys) -> Result<(), KtlsInstallError> {
+    let (read, write) = keys
+        .initial_directions()
+        .map_err(|_| KtlsInstallError::BeforeTx)?;
     let ulp = b"tls\0";
     // SAFETY: `ulp` is a null-terminated 4-byte ASCII ULP name for `TCP_ULP`.
     let ret = unsafe {
@@ -182,9 +177,9 @@ pub(crate) fn install_ktls(fd: RawFd, keys: &KtlsKeys) -> Result<(), KtlsInstall
     if ret != 0 {
         return Err(KtlsInstallError::BeforeTx);
     }
-    set_tls_direction(fd, TLS_TX, keys.cipher, &keys.write)
-        .map_err(|_| KtlsInstallError::BeforeTx)?;
-    set_tls_direction(fd, TLS_RX, keys.cipher, &keys.read).map_err(KtlsInstallError::AfterTx)?;
+    let cipher = keys.cipher();
+    set_tls_direction(fd, TLS_TX, cipher, &write).map_err(|_| KtlsInstallError::BeforeTx)?;
+    set_tls_direction(fd, TLS_RX, cipher, &read).map_err(KtlsInstallError::AfterTx)?;
     let no_pad: u32 = 1;
     // SAFETY: `TLS_RX_EXPECT_NO_PAD` takes a `u32` flag; best-effort opportunistic zero-copy.
     let _ = unsafe {
@@ -206,6 +201,7 @@ pub struct KtlsStream {
     keys: KtlsKeys,
     handshake: Vec<u8>,
     pending_alert: Option<u8>,
+    pending_key_update: bool,
     eof: bool,
     failed: bool,
     closing: bool,
@@ -228,10 +224,16 @@ impl KtlsStream {
             keys,
             handshake: Vec::new(),
             pending_alert: None,
+            pending_key_update: false,
             eof: false,
             failed: false,
             closing: false,
         }
+    }
+
+    fn fail(&mut self, err: io::Error) -> io::Error {
+        self.failed = true;
+        err
     }
 
     /// Returns the SSL whose handshake this kTLS stream follows.
@@ -247,49 +249,68 @@ impl KtlsStream {
     }
 
     fn process_handshake(&mut self, fd: RawFd) -> io::Result<()> {
-        if self.handshake.len() > MAX_HANDSHAKE {
+        let res = self.process_handshake_inner(fd);
+        if res.is_err() {
             self.failed = true;
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "TLS post-handshake message exceeds 64 KiB",
-            ));
         }
-        while self.handshake.len() >= 4 {
-            let len = usize::from(self.handshake[1]) << 16
-                | usize::from(self.handshake[2]) << 8
-                | usize::from(self.handshake[3]);
-            if self.handshake.len() < 4 + len {
-                break;
-            }
-            let message: Vec<u8> = self.handshake.drain(..4 + len).collect();
-            match message.first().copied() {
-                Some(4) => {
-                    process_new_session_ticket(&mut self.ssl, &message)
-                        .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+        res
+    }
+
+    fn process_handshake_inner(&mut self, fd: RawFd) -> io::Result<()> {
+        while let Some(message) = next_handshake_frame(&mut self.handshake).map_err(protocol)? {
+            match parse_post_handshake(&message).map_err(protocol)? {
+                PostHandshakeMessage::NewSessionTicket(ticket) => {
+                    process_new_session_ticket(&mut self.ssl, ticket).map_err(invalid)?;
                 }
-                Some(24) if message.len() == 5 && message[1..4] == [0, 0, 1] && message[4] <= 1 => {
-                    self.keys
-                        .rekey_read()
-                        .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
-                    set_tls_direction(fd, TLS_RX, self.keys.cipher, &self.keys.read)?;
-                    if message[4] == 1 {
-                        send_record(fd, HANDSHAKE, &[24, 0, 0, 1, 0])?;
-                        self.keys
-                            .rekey_write()
-                            .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
-                        set_tls_direction(fd, TLS_TX, self.keys.cipher, &self.keys.write)?;
+                PostHandshakeMessage::KeyUpdate { update_requested } => {
+                    if !self.handshake.is_empty() {
+                        return Err(protocol("TLS KeyUpdate must end at a record boundary"));
                     }
-                }
-                _ => {
-                    self.failed = true;
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unexpected TLS post-handshake message",
-                    ));
+                    let next_read = self.keys.rekey_read().map_err(invalid)?;
+                    set_tls_direction(fd, TLS_RX, self.keys.cipher(), &next_read)
+                        .map_err(|err| protocol(format!("kTLS RX rekey failed: {err}")))?;
+                    if update_requested {
+                        self.pending_key_update = true;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    fn poll_pending_key_update(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.pending_key_update {
+            return Poll::Ready(Ok(()));
+        }
+        let fd = self.stream.as_raw_fd();
+        loop {
+            std::task::ready!(self.stream.poll_write_ready(cx))?;
+            match self
+                .stream
+                .try_io(Interest::WRITABLE, || send_record(fd, HANDSHAKE, &KEY_UPDATE_REPLY))
+            {
+                Ok(()) => {
+                    let next_write = match self.keys.rekey_write() {
+                        Ok(dir) => dir,
+                        Err(err) => return Poll::Ready(Err(self.fail(invalid(err)))),
+                    };
+                    if let Err(err) = set_tls_direction(fd, TLS_TX, self.keys.cipher(), &next_write)
+                    {
+                        return Poll::Ready(Err(
+                            self.fail(protocol(format!("kTLS TX rekey failed: {err}")))
+                        ));
+                    }
+                    self.pending_key_update = false;
+                    return Poll::Ready(Ok(()));
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(err) => {
+                    return Poll::Ready(Err(
+                        self.fail(protocol(format!("kTLS KeyUpdate reply failed: {err}")))
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -355,8 +376,22 @@ fn send_record(fd: RawFd, record_type: u8, payload: &[u8]) -> io::Result<()> {
     let rc = unsafe { libc::sendmsg(fd, &raw const msg, libc::MSG_NOSIGNAL) };
     if rc < 0 {
         Err(io::Error::last_os_error())
+    } else if rc as usize != payload.len() {
+        Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "short kTLS control record write",
+        ))
     } else {
         Ok(())
+    }
+}
+
+fn classify_recv_err(err: io::Error) -> io::Error {
+    match err.raw_os_error() {
+        Some(libc::EBADMSG | libc::EKEYEXPIRED | libc::EINVAL) => {
+            protocol(format!("kTLS decrypt error: {err}"))
+        }
+        _ => err,
     }
 }
 
@@ -368,10 +403,12 @@ impl AsyncRead for KtlsStream {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if this.failed {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "TLS connection failed after fatal error",
-            )));
+            return Poll::Ready(Err(failed_error()));
+        }
+        if this.pending_key_update {
+            if let Poll::Ready(res) = this.poll_pending_key_update(cx) {
+                res?;
+            }
         }
         if this.eof || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
@@ -386,21 +423,26 @@ impl AsyncRead for KtlsStream {
             });
             match res {
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(err) => return Poll::Ready(Err(err)),
+                Err(err) => return Poll::Ready(Err(this.fail(classify_recv_err(err)))),
                 Ok((0, _)) => {
+                    this.failed = true;
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         UNCLEAN_EOF_MESSAGE,
                     )));
                 }
                 Ok((n, APPLICATION_DATA)) => {
-                    if !this.handshake.is_empty() {
-                        this.failed = true;
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "TLS application data interleaved with fragmented handshake",
-                        )));
+                    if this.pending_alert.is_some() {
+                        return Poll::Ready(Err(this.fail(protocol(
+                            "TLS application data interleaved with fragmented alert",
+                        ))));
                     }
+                    if !this.handshake.is_empty() {
+                        return Poll::Ready(Err(this.fail(protocol(
+                            "TLS application data interleaved with fragmented handshake",
+                        ))));
+                    }
+                    this.keys.note_application_data();
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     unsafe {
                         buf.assume_init(n);
@@ -409,6 +451,11 @@ impl AsyncRead for KtlsStream {
                     return Poll::Ready(Ok(()));
                 }
                 Ok((n, HANDSHAKE)) => {
+                    if this.pending_alert.is_some() {
+                        return Poll::Ready(Err(this.fail(protocol(
+                            "TLS handshake interleaved with fragmented alert",
+                        ))));
+                    }
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     let payload = unsafe {
                         let out = buf.unfilled_mut();
@@ -416,8 +463,18 @@ impl AsyncRead for KtlsStream {
                     };
                     this.handshake.extend_from_slice(payload);
                     this.process_handshake(fd)?;
+                    if this.pending_key_update {
+                        if let Poll::Ready(res) = this.poll_pending_key_update(cx) {
+                            res?;
+                        }
+                    }
                 }
                 Ok((n, ALERT)) => {
+                    if !this.handshake.is_empty() {
+                        return Poll::Ready(Err(this.fail(protocol(
+                            "TLS alert interleaved with fragmented handshake",
+                        ))));
+                    }
                     // SAFETY: `recv_ktls` initialized the first `n` bytes of `buf.unfilled_mut()`.
                     let payload = unsafe {
                         let out = buf.unfilled_mut();
@@ -431,10 +488,9 @@ impl AsyncRead for KtlsStream {
                         }
                         (Some(level), [code]) => [level, *code],
                         _ => {
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "TLS alert record has the wrong length",
-                            )));
+                            return Poll::Ready(Err(
+                                this.fail(protocol("TLS alert record has the wrong length"))
+                            ));
                         }
                     };
                     match pair {
@@ -444,20 +500,16 @@ impl AsyncRead for KtlsStream {
                         }
                         [_, USER_CANCELED] => {}
                         [_, code] => {
-                            this.failed = true;
-                            return Poll::Ready(Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("TLS peer sent fatal alert {code}"),
-                            )));
+                            return Poll::Ready(Err(
+                                this.fail(protocol(format!("TLS peer sent fatal alert {code}")))
+                            ));
                         }
                     }
                 }
                 Ok((_, _)) => {
-                    this.failed = true;
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "TLS record has an unknown content type",
-                    )));
+                    return Poll::Ready(Err(
+                        this.fail(protocol("TLS record has an unknown content type"))
+                    ));
                 }
             }
         }
@@ -473,11 +525,9 @@ impl AsyncWrite for KtlsStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         if this.failed {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "TLS connection failed after fatal error",
-            )));
+            return Poll::Ready(Err(failed_error()));
         }
+        std::task::ready!(this.poll_pending_key_update(cx))?;
         Pin::new(&mut this.stream).poll_write(cx, buf)
     }
 
@@ -493,21 +543,31 @@ impl AsyncWrite for KtlsStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         if this.failed {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "TLS connection failed after fatal error",
-            )));
+            return Poll::Ready(Err(failed_error()));
         }
+        std::task::ready!(this.poll_pending_key_update(cx))?;
         Pin::new(&mut this.stream).poll_write_vectored(cx, bufs)
     }
 
     #[inline]
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_flush(cx)
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(failed_error()));
+        }
+        std::task::ready!(this.poll_pending_key_update(cx))?;
+        Pin::new(&mut this.stream).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        let mut alert_err = None;
+        if !this.closing && !this.failed {
+            if let Err(err) = std::task::ready!(this.poll_pending_key_update(cx)) {
+                alert_err = Some(err);
+                this.closing = true;
+            }
+        }
         if !this.closing && !this.failed {
             let fd = this.stream.as_raw_fd();
             loop {
@@ -521,13 +581,18 @@ impl AsyncWrite for KtlsStream {
                         break;
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(_) => {
+                    Err(err) => {
                         this.closing = true;
+                        alert_err = Some(err);
                         break;
                     }
                 }
             }
         }
-        Pin::new(&mut this.stream).poll_shutdown(cx)
+        let shutdown = std::task::ready!(Pin::new(&mut this.stream).poll_shutdown(cx));
+        Poll::Ready(match (alert_err, shutdown) {
+            (Some(err), _) => Err(err),
+            (None, res) => res,
+        })
     }
 }

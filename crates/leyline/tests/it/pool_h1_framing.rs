@@ -270,6 +270,47 @@ async fn request_early_hints_callback_fires_before_final_response() {
 }
 
 #[tokio::test]
+async fn early_hints_panic_is_isolated_and_final_response_arrives() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct PanickingDrop;
+    impl Drop for PanickingDrop {
+        fn drop(&mut self) {
+            panic!("payload drop panic");
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind listener");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut req = [0u8; 512];
+        let _ = sock.read(&mut req).await.expect("read req");
+        sock.write_all(
+            b"HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        )
+        .await
+        .expect("write 103+200");
+    });
+
+    let session = leyline::Session::new();
+    let resp = session
+        .get(format!("http://{addr}/"))
+        .early_hints(|_| std::panic::panic_any(PanickingDrop))
+        .send()
+        .await
+        .expect("request succeeds despite panicking early_hints hook");
+
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.text().await.expect("body"), "ok");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
 async fn multiple_content_length_headers_rejected() {
     let msg = run_against(
         b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 10\r\n\r\n1234567890",

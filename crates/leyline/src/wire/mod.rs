@@ -45,7 +45,11 @@ pub(crate) fn deliver_early_hints(status: StatusCode, headers: Fields, hook: Opt
         && let Some(hook) = hook
     {
         let map = headers.into_map();
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&map))).is_err() {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&map)))
+        {
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drop(payload);
+            })));
             tracing::warn!(target: "leyline::early_hints", "early_hints callback panicked");
         }
     }

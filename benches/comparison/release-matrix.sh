@@ -33,7 +33,7 @@ if [ "$BUILD" = 1 ]; then
     (cd "$lib-client" && cargo build --release -q && b=$lib-cmp-client && { [ -f "target/release/$b" ] || b=$lib; } && cp "target/release/$b" "../bin/$lib")
   done
   (cd go && go build -o ../bin/nethttp ./nethttp && go build -o ../bin/fasthttp ./fasthttp && go build -o ../bin/tlsclient ./tlsclient)
-  (cd "$ROOT" && { find crates -type f -not -path '*/target/*' -not -path '*/deps/boringssl/*'; echo Cargo.lock; echo benches/comparison/leyline-client/Cargo.toml; echo benches/comparison/leyline-client/Cargo.lock; } | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256sum | cut -d' ' -f1) > "$C/bin/leyline.source_hash"
+  bash "$C/source-hash.sh" "$ROOT" > "$C/bin/leyline.source_hash"
 fi
 
 run_suite() {

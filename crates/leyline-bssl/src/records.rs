@@ -21,6 +21,14 @@ pub const HEADER_LEN: usize = 5;
 pub const MAX_BODY: usize = MAX_PLAINTEXT + 256;
 /// The error message used when a TLS peer closes the transport without `close_notify`.
 pub const UNCLEAN_EOF_MESSAGE: &str = "TLS peer closed connection without close_notify";
+/// The two-byte TLS `close_notify` alert payload.
+pub const CLOSE_NOTIFY: [u8; 2] = [1, 0];
+/// The TLS `user_canceled` alert description code.
+pub const USER_CANCELED: u8 = 90;
+/// The largest buffered post-handshake message accepted from a peer.
+pub const MAX_HANDSHAKE: usize = 64 * 1024;
+/// The five-byte TLS 1.3 `KeyUpdate(update_not_requested)` handshake message.
+pub const KEY_UPDATE_REPLY: [u8; 5] = [KEY_UPDATE, 0, 0, 1, 0];
 
 /// The AEAD authentication tag length in bytes.
 pub const TAG_LEN: usize = 16;
@@ -28,6 +36,50 @@ const NONCE_LEN: usize = 12;
 const MAX_SECRET: usize = 48;
 const KEY_UPDATE: u8 = 24;
 const NEW_SESSION_TICKET: u8 = 4;
+
+/// A validated TLS 1.3 post-handshake handshake message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostHandshakeMessage<'a> {
+    /// A `NewSessionTicket` handshake message to feed back to BoringSSL.
+    NewSessionTicket(&'a [u8]),
+    /// A `KeyUpdate` handshake message, indicating whether the peer requested a reply.
+    KeyUpdate {
+        /// True when the peer sent `update_requested` (1).
+        update_requested: bool,
+    },
+}
+
+/// Pops one complete TLS handshake message frame from `buf`, enforcing `MAX_HANDSHAKE`.
+pub fn next_handshake_frame(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, &'static str> {
+    if buf.len() > MAX_HANDSHAKE {
+        return Err("TLS post-handshake message exceeds 64 KiB");
+    }
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    let len = usize::from(buf[1]) << 16 | usize::from(buf[2]) << 8 | usize::from(buf[3]);
+    let total = 4 + len;
+    if total > MAX_HANDSHAKE {
+        return Err("TLS post-handshake message exceeds 64 KiB");
+    }
+    if buf.len() < total {
+        return Ok(None);
+    }
+    Ok(Some(buf.drain(..total).collect()))
+}
+
+/// Parses one complete TLS 1.3 post-handshake message.
+pub fn parse_post_handshake(message: &[u8]) -> Result<PostHandshakeMessage<'_>, &'static str> {
+    match message.first().copied() {
+        Some(NEW_SESSION_TICKET) => Ok(PostHandshakeMessage::NewSessionTicket(message)),
+        Some(KEY_UPDATE) if message.len() == 5 && message[1..4] == [0, 0, 1] && message[4] <= 1 => {
+            Ok(PostHandshakeMessage::KeyUpdate {
+                update_requested: message[4] == 1,
+            })
+        }
+        _ => Err("unexpected TLS post-handshake message"),
+    }
+}
 
 /// TLS 1.3 cipher suite supported by record takeover and Linux kTLS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,17 +126,14 @@ impl Drop for KtlsDirection {
     }
 }
 
-/// Negotiated TLS 1.3 cipher suite and TX/RX key material for kernel TLS offload.
+/// Negotiated TLS 1.3 cipher suite and traffic secrets for kernel TLS offload.
 pub struct KtlsKeys {
-    /// Negotiated cipher suite.
-    pub cipher: KtlsCipher,
-    /// Receive (server -> client) key, IV, and sequence number.
-    pub read: KtlsDirection,
-    /// Transmit (client -> server) key, IV, and sequence number.
-    pub write: KtlsDirection,
+    cipher: KtlsCipher,
     suite: Suite,
     read_secret: Vec<u8>,
     write_secret: Vec<u8>,
+    read_seq: u64,
+    write_seq: u64,
     key_updates: u8,
 }
 
@@ -101,86 +150,63 @@ impl Drop for KtlsKeys {
 }
 
 impl KtlsKeys {
-    /// Extracts TLS 1.3 kTLS keys from a finished SSL handshake with no unread buffered data.
+    /// Extracts TLS 1.3 kTLS secrets from a finished SSL handshake with no unread buffered data.
     #[must_use]
     pub fn new(ssl: &SslRef) -> Option<Self> {
-        let (suite, cipher, mut read_secret, mut write_secret, read_seq, write_seq) =
+        let (suite, cipher, read_secret, write_secret, read_seq, write_seq) =
             extract_traffic_secrets(ssl)?;
-        let (mut read_key, mut read_iv) = match suite.expand_key_iv(&read_secret) {
-            Ok(pair) => pair,
-            Err(_) => {
-                cleanse(&mut read_secret);
-                cleanse(&mut write_secret);
-                return None;
-            }
-        };
-        let (write_key, write_iv) = match suite.expand_key_iv(&write_secret) {
-            Ok(pair) => pair,
-            Err(_) => {
-                cleanse(&mut read_key);
-                cleanse(&mut read_iv);
-                cleanse(&mut read_secret);
-                cleanse(&mut write_secret);
-                return None;
-            }
-        };
         Some(Self {
             cipher,
-            read: KtlsDirection {
-                key: read_key,
-                iv: read_iv,
-                seq: read_seq,
-            },
-            write: KtlsDirection {
-                key: write_key,
-                iv: write_iv,
-                seq: write_seq,
-            },
             suite,
             read_secret,
             write_secret,
+            read_seq,
+            write_seq,
             key_updates: 0,
         })
     }
 
-    /// Advances the receive traffic secret and key/IV for a TLS 1.3 `KeyUpdate`.
-    pub fn rekey_read(&mut self) -> Result<(), ErrorStack> {
+    /// Returns the negotiated TLS 1.3 cipher suite.
+    #[must_use]
+    pub fn cipher(&self) -> KtlsCipher {
+        self.cipher
+    }
+
+    /// Derives the initial `(read, write)` kTLS key material on demand.
+    pub fn initial_directions(&self) -> Result<(KtlsDirection, KtlsDirection), ErrorStack> {
+        let (read_key, read_iv) = self.suite.expand_key_iv(&self.read_secret)?;
+        let read = KtlsDirection {
+            key: read_key,
+            iv: read_iv,
+            seq: self.read_seq,
+        };
+        let (write_key, write_iv) = self.suite.expand_key_iv(&self.write_secret)?;
+        let write = KtlsDirection {
+            key: write_key,
+            iv: write_iv,
+            seq: self.write_seq,
+        };
+        Ok((read, write))
+    }
+
+    /// Resets the consecutive `KeyUpdate` counter after receiving application data.
+    pub fn note_application_data(&mut self) {
+        self.key_updates = 0;
+    }
+
+    /// Advances the receive traffic secret and returns the next kTLS key/IV.
+    pub fn rekey_read(&mut self) -> Result<KtlsDirection, ErrorStack> {
         if self.key_updates >= MAX_KEY_UPDATES {
             return Err(ErrorStack::internal_error_str("too many TLS key updates"));
         }
-        let mut next_secret =
-            self.suite
-                .expand(&self.read_secret, b"traffic upd", self.read_secret.len())?;
-        let (key, iv) = match self.suite.expand_key_iv(&next_secret) {
-            Ok(pair) => pair,
-            Err(err) => {
-                cleanse(&mut next_secret);
-                return Err(err);
-            }
-        };
+        let dir = self.suite.advance_ktls_secret(&mut self.read_secret)?;
         self.key_updates += 1;
-        cleanse(&mut self.read_secret);
-        self.read_secret = next_secret;
-        self.read = KtlsDirection { key, iv, seq: 0 };
-        Ok(())
+        Ok(dir)
     }
 
-    /// Advances the transmit traffic secret and key/IV for a TLS 1.3 `KeyUpdate`.
-    pub fn rekey_write(&mut self) -> Result<(), ErrorStack> {
-        let mut next_secret =
-            self.suite
-                .expand(&self.write_secret, b"traffic upd", self.write_secret.len())?;
-        let (key, iv) = match self.suite.expand_key_iv(&next_secret) {
-            Ok(pair) => pair,
-            Err(err) => {
-                cleanse(&mut next_secret);
-                return Err(err);
-            }
-        };
-        cleanse(&mut self.write_secret);
-        self.write_secret = next_secret;
-        self.write = KtlsDirection { key, iv, seq: 0 };
-        Ok(())
+    /// Advances the transmit traffic secret and returns the next kTLS key/IV.
+    pub fn rekey_write(&mut self) -> Result<KtlsDirection, ErrorStack> {
+        self.suite.advance_ktls_secret(&mut self.write_secret)
     }
 }
 
@@ -191,6 +217,17 @@ pub fn process_new_session_ticket(ssl: &mut SslRef, message: &[u8]) -> Result<()
     }
     // SAFETY: `ssl` is exclusively borrowed and live, and `message` covers its length.
     cvt(unsafe { ffi::SSL_process_post_handshake(ssl.as_ptr(), message.as_ptr(), message.len()) })
+}
+
+/// Queues a TLS 1.3 `KeyUpdate` handshake message on `ssl`.
+pub fn request_key_update(ssl: &mut SslRef, update_requested: bool) -> Result<(), ErrorStack> {
+    let flag = if update_requested {
+        ffi::SSL_KEY_UPDATE_REQUESTED
+    } else {
+        ffi::SSL_KEY_UPDATE_NOT_REQUESTED
+    };
+    // SAFETY: `ssl` is exclusively borrowed and live.
+    cvt(unsafe { ffi::SSL_key_update(ssl.as_ptr(), flag) })
 }
 
 struct Suite {
@@ -271,9 +308,28 @@ impl Suite {
         })?;
         Ok(out)
     }
+
+    fn next_traffic_secret(&self, secret: &[u8]) -> Result<Vec<u8>, ErrorStack> {
+        self.expand(secret, b"traffic upd", secret.len())
+    }
+
+    fn advance_ktls_secret(&self, secret: &mut Vec<u8>) -> Result<KtlsDirection, ErrorStack> {
+        let mut next_secret = self.next_traffic_secret(secret)?;
+        let (key, iv) = match self.expand_key_iv(&next_secret) {
+            Ok(pair) => pair,
+            Err(err) => {
+                cleanse(&mut next_secret);
+                return Err(err);
+            }
+        };
+        cleanse(secret);
+        *secret = next_secret;
+        Ok(KtlsDirection { key, iv, seq: 0 })
+    }
 }
 
-fn cleanse(buf: &mut [u8]) {
+/// Securely overwrites sensitive key material in place via `OPENSSL_cleanse`.
+pub fn cleanse(buf: &mut [u8]) {
     if !buf.is_empty() {
         // SAFETY: `buf` is valid for `buf.len()` writable bytes.
         unsafe { ffi::OPENSSL_cleanse(buf.as_mut_ptr().cast(), buf.len()) }
@@ -327,7 +383,7 @@ impl Direction {
     }
 
     fn next(&self, suite: &Suite) -> Result<Self, ErrorStack> {
-        let secret = suite.expand(&self.secret, b"traffic upd", self.secret.len())?;
+        let secret = suite.next_traffic_secret(&self.secret)?;
         Self::new(suite, secret, 0)
     }
 
@@ -619,20 +675,17 @@ impl Records {
         ssl: &mut SslRef,
         message: &[u8],
     ) -> Result<PostHandshake, ErrorStack> {
-        match message.first().copied() {
-            Some(NEW_SESSION_TICKET) => {
-                process_new_session_ticket(ssl, message)?;
+        match parse_post_handshake(message) {
+            Ok(PostHandshakeMessage::NewSessionTicket(ticket)) => {
+                process_new_session_ticket(ssl, ticket)?;
                 Ok(PostHandshake::Done)
             }
-            Some(KEY_UPDATE)
-                if message.len() == 5
-                    && message[1..4] == [0, 0, 1]
-                    && message[4] <= 1
-                    && self.key_updates < MAX_KEY_UPDATES =>
+            Ok(PostHandshakeMessage::KeyUpdate { update_requested })
+                if self.key_updates < MAX_KEY_UPDATES =>
             {
                 self.key_updates += 1;
                 self.read = self.read.next(&self.suite)?;
-                Ok(if message[4] == 1 {
+                Ok(if update_requested {
                     PostHandshake::UpdateRequested
                 } else {
                     PostHandshake::Done
@@ -644,7 +697,7 @@ impl Records {
 
     /// Appends a KeyUpdate record to `out` and moves the write side to the next key.
     pub fn update_write(&mut self, out: &mut Vec<u8>) -> Result<(), ErrorStack> {
-        self.seal(HANDSHAKE, &[KEY_UPDATE, 0, 0, 1, 0], out)?;
+        self.seal(HANDSHAKE, &KEY_UPDATE_REPLY, out)?;
         self.write = self.write.next(&self.suite)?;
         Ok(())
     }
