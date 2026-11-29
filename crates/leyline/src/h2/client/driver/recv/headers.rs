@@ -164,12 +164,20 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Ok(());
         };
         match block.finish(&mut actor.response) {
-            Ok(ResponseBlock::Informational) if !end_stream => {
+            Ok(ResponseBlock::Informational { status, headers }) if !end_stream => {
                 if let Err(error) = actor
                     .state
                     .transition(StreamEvent::RecvHeaders { end_stream: false })
                 {
                     return self.reset_state_err(stream_id, error);
+                }
+                if status == http::StatusCode::EARLY_HINTS
+                    && let Some(hook) = actor
+                        .extras
+                        .as_deref()
+                        .and_then(|extras| extras.early_hints.as_ref())
+                {
+                    hook(&headers.into_map());
                 }
                 Ok(())
             }

@@ -134,6 +134,27 @@ pub(crate) fn connect(host: &str, port: u16, reused: bool, addr: Option<std::net
     });
 }
 
+pub(crate) fn tcp_fd(fd: Option<i32>) {
+    #[cfg(target_os = "linux")]
+    if on()
+        && let Some(fd) = fd
+        && let Some(metrics) = crate::net::tcp_info(fd)
+    {
+        with(|ctx| {
+            ctx.hook.event(&Event::Tcp {
+                id: ctx.id,
+                rtt: metrics.rtt,
+                rtt_var: metrics.rtt_var,
+                cwnd: metrics.cwnd,
+                retransmits: metrics.retransmits,
+                elapsed: ctx.start.elapsed(),
+            });
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = fd;
+}
+
 pub(crate) fn tls(host: &str, version: Option<&str>, cipher: Option<&str>, alpn: Option<&str>) {
     with(|ctx| {
         ctx.hook.event(&Event::Tls {
@@ -208,6 +229,16 @@ impl Trace for Log {
                 elapsed,
             } => {
                 tracing::debug!(target: "leyline::trace", id, host, port, reused, addr = ?addr, elapsed_ms = ResponseTiming::span(elapsed), "connect");
+            }
+            Event::Tcp {
+                id,
+                rtt,
+                rtt_var,
+                cwnd,
+                retransmits,
+                elapsed,
+            } => {
+                tracing::debug!(target: "leyline::trace", id, rtt_us = rtt.as_micros(), rtt_var_us = rtt_var.as_micros(), cwnd, retransmits, elapsed_ms = ResponseTiming::span(elapsed), "tcp");
             }
             Event::Tls {
                 id,

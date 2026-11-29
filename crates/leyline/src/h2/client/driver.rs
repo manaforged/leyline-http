@@ -161,6 +161,7 @@ struct StreamExtras {
     send_body_input: SendBodyInput,
     upload: Option<Upload>,
     stalled: VecDeque<Bytes>,
+    early_hints: Option<crate::wire::EarlyHints>,
 }
 
 #[derive(Default)]

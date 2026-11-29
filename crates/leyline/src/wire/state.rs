@@ -68,7 +68,10 @@ impl ResponseState {
 
 /// One response header block as h2 and h3 deliver it.
 pub(crate) enum ResponseBlock {
-    Informational,
+    Informational {
+        status: StatusCode,
+        headers: Fields,
+    },
     Final {
         status: StatusCode,
         headers: Fields,
@@ -153,8 +156,11 @@ impl<'a> BlockReader<'a> {
                     return Err(err);
                 }
                 if status.is_informational() {
-                    head.slab.clear();
-                    return Ok(ResponseBlock::Informational);
+                    let data = head.slab.split().freeze();
+                    return Ok(ResponseBlock::Informational {
+                        status,
+                        headers: Fields::packed(data, head.seen),
+                    });
                 }
                 let data = head.slab.split().freeze();
                 Ok(ResponseBlock::Final {

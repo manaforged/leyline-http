@@ -65,6 +65,7 @@ pub(super) fn start_pending(
                     mode,
                     head_request,
                     body_limit,
+                    early_hints,
                     resp_tx,
                     ..
                 }) = pending.pop_front()
@@ -80,6 +81,7 @@ pub(super) fn start_pending(
                     head_request,
                     body_limit,
                 );
+                stream.early_hints = early_hints;
                 stream.upload =
                     body_stream.map(|body| Upload::start(stream_id, body, body_chunk_tx.clone()));
                 if !write_request_body(h3, conn, stream_id, &mut stream) {

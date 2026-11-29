@@ -73,6 +73,8 @@ fn box_plain_io(
     io: Io,
     quickack: bool,
 ) -> std::io::Result<Box<dyn H1Io>> {
+    use crate::pool::connect::QuickAckFd;
+    crate::trace::tcp_fd(stream.quickack_fd());
     match io {
         Io::Blocking(wait) => Ok(crate::pool::connect::box_h1_io(
             BlockingTcp::new(stream, wait)?,
@@ -114,6 +116,8 @@ pub(super) async fn dial_plain(
             (box_plain_io(tcp, Io::Async, quickack)?, addr)
         }
         Tunnel::Tls(io) => {
+            use crate::pool::connect::QuickAckFd;
+            crate::trace::tcp_fd(io.quickack_fd());
             let addr = remote_addr(&io);
             (crate::pool::connect::box_h1_io(io, quickack), addr)
         }

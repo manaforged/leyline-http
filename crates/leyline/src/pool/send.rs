@@ -72,6 +72,7 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
         response,
         body_limit,
         stale_resend,
+        early_hints,
     } = req;
     if Scheme::of(url) != Some(Scheme::Https) {
         return Err(Error::config("HTTP/2 requires an https:// URL"));
@@ -88,12 +89,10 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
     };
     let (host, port) = crate::wire::host_port(url)?;
     let path = request_target(url);
-    let head = Arc::new(Head::from_url(
-        method_header(method),
-        Arc::clone(url),
-        headers,
-        body_limit,
-    ));
+    let head = Arc::new(
+        Head::from_url(method_header(method), Arc::clone(url), headers, body_limit)
+            .with_early_hints(early_hints),
+    );
     Ok(H2Parts {
         host,
         port,

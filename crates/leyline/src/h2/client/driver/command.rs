@@ -147,6 +147,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 error: None,
             };
         }
+        if let Some(hook) = head.early_hints.as_ref() {
+            actor.extras_mut().early_hints = Some(Arc::clone(hook));
+        }
         if let Err(e) = actor
             .state
             .transition(StreamEvent::SendHeaders { end_stream })

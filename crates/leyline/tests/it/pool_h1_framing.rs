@@ -214,6 +214,62 @@ async fn split_informational_and_final_streaming_response_preserves_final_bytes(
 }
 
 #[tokio::test]
+async fn request_early_hints_callback_fires_before_final_response() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local listener");
+    let addr = listener.local_addr().expect("listener local addr");
+    let (hint_seen_tx, hint_seen_rx) = tokio::sync::oneshot::channel();
+    let hint_seen_tx = Arc::new(Mutex::new(Some(hint_seen_tx)));
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut req_buf = [0u8; 4096];
+        let _ = sock.read(&mut req_buf).await.expect("read request");
+        sock.write_all(b"HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\n")
+            .await
+            .expect("write 103");
+        sock.flush().await.expect("flush 103");
+        hint_seen_rx
+            .await
+            .expect("early_hints callback must fire before final response is sent");
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .expect("write 200");
+    });
+
+    let seen_links = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = Arc::clone(&seen_links);
+    let tx_clone = Arc::clone(&hint_seen_tx);
+    let session = leyline::Session::new();
+    let resp = session
+        .get(format!("http://{addr}/"))
+        .early_hints(move |headers| {
+            if let Some(link) = headers.get("link").and_then(|v| v.to_str().ok()) {
+                seen_clone.lock().expect("lock").push(link.to_string());
+            }
+            if let Some(tx) = tx_clone.lock().expect("lock").take() {
+                tx.send(()).expect("notify server");
+            }
+        })
+        .send()
+        .await
+        .expect("request succeeds");
+
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.text().await.expect("body"), "ok");
+    assert_eq!(
+        *seen_links.lock().expect("lock"),
+        vec!["</app.css>; rel=preload".to_string()]
+    );
+    server.await.expect("server task");
+}
+
+#[tokio::test]
 async fn multiple_content_length_headers_rejected() {
     let msg = run_against(
         b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 10\r\n\r\n1234567890",

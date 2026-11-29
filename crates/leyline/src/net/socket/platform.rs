@@ -101,6 +101,43 @@ pub(super) fn pin_to_cpu(cpu: usize) {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TcpMetrics {
+    pub(crate) rtt: std::time::Duration,
+    pub(crate) rtt_var: std::time::Duration,
+    pub(crate) cwnd: u32,
+    pub(crate) retransmits: u32,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn tcp_info(fd: std::os::fd::RawFd) -> Option<TcpMetrics> {
+    // SAFETY: `libc::tcp_info` is a plain C struct of integer fields where all-zero is valid.
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: `fd` belongs to a live socket borrowed by the caller, and `info` is valid for `len` bytes.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            (&mut info as *mut libc::tcp_info).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    let min_len =
+        std::mem::offset_of!(libc::tcp_info, tcpi_total_retrans) + std::mem::size_of::<u32>();
+    if rc != 0 || (len as usize) < min_len {
+        return None;
+    }
+    Some(TcpMetrics {
+        rtt: std::time::Duration::from_micros(u64::from(info.tcpi_rtt)),
+        rtt_var: std::time::Duration::from_micros(u64::from(info.tcpi_rttvar)),
+        cwnd: info.tcpi_snd_cwnd,
+        retransmits: info.tcpi_total_retrans,
+    })
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn rearm_quickack(fd: std::os::fd::RawFd) {
     let val: libc::c_int = 1;
     // SAFETY: `fd` belongs to the live socket owned by the caller's stream for this call, and `val` is a stack-local `c_int` with its exact size passed.

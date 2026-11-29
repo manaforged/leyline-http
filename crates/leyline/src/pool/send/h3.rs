@@ -35,6 +35,7 @@ struct H3Send<'a> {
     mode: ResponseMode,
     body_limit: BodyLimit,
     stale_resend: bool,
+    early_hints: Option<&'a crate::wire::EarlyHints>,
     started: Instant,
 }
 
@@ -58,6 +59,7 @@ pub(crate) async fn send_h3(
         proxy,
         body_limit,
         stale_resend,
+        early_hints,
     } = req;
     let mut headers = headers.into_vec();
     let (host, port) = crate::wire::host_port(url)?;
@@ -83,6 +85,7 @@ pub(crate) async fn send_h3(
         mode: response,
         body_limit,
         stale_resend,
+        early_hints,
         started,
     };
     let trace = LegTrace {
@@ -134,6 +137,7 @@ async fn send_on(
             stream,
             ctx.mode,
             ctx.body_limit,
+            ctx.early_hints,
         )
         .await
     {

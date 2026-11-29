@@ -99,6 +99,7 @@ pub(crate) struct Overrides {
     pub(crate) initiator: Option<url::Url>,
     pub(crate) trusted_origin: Option<url::Url>,
     pub(crate) label: Option<String>,
+    pub(crate) early_hints: Option<crate::wire::EarlyHints>,
 }
 
 impl Carry {
@@ -124,6 +125,10 @@ impl Carry {
 
     pub(crate) fn redirect(&self) -> Option<&Redirect> {
         self.overrides().and_then(|o| o.redirect.as_ref())
+    }
+
+    pub(crate) fn early_hints(&self) -> Option<&crate::wire::EarlyHints> {
+        self.overrides().and_then(|o| o.early_hints.as_ref())
     }
 
     pub(crate) fn retry_policy<'a>(&'a self, session: &'a Session) -> &'a Retry {
@@ -465,6 +470,15 @@ impl RequestBuilder {
             http::header::AUTHORIZATION,
             crate::util::basic_credentials(username.as_ref(), password.as_ref()),
         );
+        self
+    }
+
+    /// Registers a callback invoked when the server sends a `103 Early Hints` response before the final response.
+    pub fn early_hints<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&http::HeaderMap) + Send + Sync + 'static,
+    {
+        self.draft.carry.overrides_mut().early_hints = Some(std::sync::Arc::new(hook));
         self
     }
 

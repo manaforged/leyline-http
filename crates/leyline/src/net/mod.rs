@@ -24,6 +24,6 @@ pub(crate) use socket::SocketOptions;
 #[cfg(feature = "http3")]
 pub(crate) use socket::{MAX_UDP_BATCH, bind_udp};
 #[cfg(target_os = "linux")]
-pub(crate) use socket::{QuickAckStream, allowed_cpus, pin_to_cpu};
+pub(crate) use socket::{QuickAckStream, allowed_cpus, pin_to_cpu, tcp_info};
 #[cfg(all(feature = "http3", target_os = "linux"))]
 pub(crate) use socket::{try_recv_udp_batch, try_send_udp_batch, try_send_udp_gso};

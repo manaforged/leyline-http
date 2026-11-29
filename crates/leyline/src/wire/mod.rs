@@ -38,6 +38,8 @@ pub(crate) use upload::Upload;
 /// One request header field as a name and a value.
 pub type HeaderPair = (std::borrow::Cow<'static, str>, crate::header_str::HeaderStr);
 
+pub(crate) type EarlyHints = std::sync::Arc<dyn Fn(&HeaderMap) + Send + Sync>;
+
 pub(crate) const DEFAULT_MAX_BODY_SIZE: usize = 100 * 1024 * 1024;
 pub(crate) const NO_SIZE_CAP: usize = usize::MAX;
 pub(crate) const DEFAULT_MAX_HEADER_LIST_BYTES: usize = 256 * 1024;

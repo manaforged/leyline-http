@@ -39,6 +39,7 @@ enum H3Command {
         mode: ResponseMode,
         head_request: bool,
         body_limit: BodyLimit,
+        early_hints: Option<crate::wire::EarlyHints>,
         resp_tx: oneshot::Sender<Result<TransportResponse, H3SendError>>,
     },
 }
@@ -136,6 +137,7 @@ impl H3Client {
         body_stream: Option<BoxedStream>,
         mode: ResponseMode,
         body_limit: BodyLimit,
+        early_hints: Option<&crate::wire::EarlyHints>,
     ) -> Result<TransportResponse, H3SendError> {
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(H3SendError::NotSent("h3 connection closed".into()));
@@ -158,6 +160,7 @@ impl H3Client {
                 mode,
                 head_request: *method == http::Method::HEAD,
                 body_limit,
+                early_hints: early_hints.cloned(),
                 resp_tx,
             })
             .await
@@ -221,6 +224,7 @@ struct H3Stream {
     body_eof: bool,
     fin_sent: bool,
     upload: Option<Upload>,
+    early_hints: Option<crate::wire::EarlyHints>,
 }
 
 struct H3Driver {

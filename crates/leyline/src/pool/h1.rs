@@ -162,6 +162,7 @@ pub async fn send_request_h1_pooled(
         response: ResponseMode::from(stream),
         body_limit: BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
         stale_resend: true,
+        early_hints: None,
     };
     send_http1(pool, connector, req).await
 }
@@ -178,6 +179,7 @@ struct H1Request<'a> {
     response: ResponseMode,
     body_limit: BodyLimit,
     stale_resend: bool,
+    early_hints: Option<&'a crate::wire::EarlyHints>,
 }
 
 impl<'a> H1Request<'a> {
@@ -191,6 +193,7 @@ impl<'a> H1Request<'a> {
             response,
             body_limit,
             stale_resend,
+            early_hints,
         } = req;
         check_framing(&headers)?;
         let (host, port) = crate::wire::host_port(url)?;
@@ -213,6 +216,7 @@ impl<'a> H1Request<'a> {
             response,
             body_limit,
             stale_resend,
+            early_hints,
         };
         Ok((request, body))
     }

@@ -43,6 +43,7 @@ pub struct Head {
     target: RequestTarget,
     pub(crate) headers: crate::wire::RequestHeaders,
     pub(crate) body_limit: crate::error::BodyLimit,
+    pub(crate) early_hints: Option<crate::wire::EarlyHints>,
 }
 
 impl Head {
@@ -53,6 +54,7 @@ impl Head {
             target: RequestTarget::Pseudo(Box::new(pseudo)),
             headers: headers.into(),
             body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+            early_hints: None,
         }
     }
 
@@ -66,7 +68,13 @@ impl Head {
             target: RequestTarget::Url { method, url },
             headers,
             body_limit,
+            early_hints: None,
         }
+    }
+
+    pub(crate) fn with_early_hints(mut self, hook: Option<&crate::wire::EarlyHints>) -> Self {
+        self.early_hints = hook.cloned();
+        self
     }
 
     pub(crate) fn url_target(&self) -> Option<(&HeaderStr, &Arc<url::Url>)> {

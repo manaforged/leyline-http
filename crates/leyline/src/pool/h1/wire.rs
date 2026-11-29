@@ -118,8 +118,9 @@ async fn response_head(
     stream: &mut dyn H1Io,
     method: &Method,
     sent: Upload,
+    early_hints: Option<&crate::wire::EarlyHints>,
 ) -> Result<(H1Head, bool), H1Error> {
-    let head = read_h1_head(stream, method, sent.received).await;
+    let head = read_h1_head(stream, method, sent.received, early_hints).await;
     match sent.sent {
         Sent::Complete => Ok((head?, true)),
         Sent::Answered => Ok((head?, false)),
@@ -169,6 +170,10 @@ pub(crate) fn compute_reusable(
         seen.keep_alive
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal H1 head exchange threads wire request fields flat"
+)]
 pub(super) async fn exchange_head_on_stream(
     stream: &mut dyn H1Io,
     method: &Method,
@@ -177,11 +182,12 @@ pub(super) async fn exchange_head_on_stream(
     body: Body,
     target: H1Target,
     buf: bytes::BytesMut,
+    early_hints: Option<&crate::wire::EarlyHints>,
 ) -> Result<(H1Head, bool), H1Error> {
     let host = url.host_str().unwrap_or("");
     let (client_asked_close, sent) =
         send_h1_request(stream, method, url, fields, body, target, buf).await?;
-    let (head, complete) = response_head(stream, method, sent).await?;
+    let (head, complete) = response_head(stream, method, sent, early_hints).await?;
     trace::head(host, head.status, http::Version::HTTP_11, &head.headers);
     let reusable = compute_reusable(client_asked_close, head.headers.seen(), head.minor)
         && !matches!(head.framing, BodyFraming::ToClose)

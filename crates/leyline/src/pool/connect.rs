@@ -252,6 +252,7 @@ pub(crate) fn h1_io(
 }
 
 pub(crate) fn tls_info(tls_stream: &TlsStream) -> TlsInfo {
+    trace::tcp_fd(tls_stream.stream.quickack_fd());
     TlsInfo::from(TlsFacts {
         peer_cert_der: tls_stream.peer_cert_der.clone(),
         version: tls_stream.tls_version.clone(),

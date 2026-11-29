@@ -11,6 +11,7 @@ pub(super) async fn read_h1_head<S>(
     stream: &mut S,
     method: &Method,
     mut buf: BytesMut,
+    early_hints: Option<&crate::wire::EarlyHints>,
 ) -> Result<H1Head, H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
@@ -24,12 +25,19 @@ where
         if head_bytes > MAX_H1_HEADER_BYTES {
             return Err(headers_too_large());
         }
-        let Some((status, minor, framing, seen)) =
-            final_head(&buf[..header_end], method, &mut state)?
-        else {
+        let (status, minor, scanned) = classify(&buf[..header_end], &mut state)?;
+        if state != ResponseState::Final {
+            if status == http::StatusCode::EARLY_HINTS.as_u16()
+                && let Some(hook) = early_hints
+            {
+                let seen = scanned.seen();
+                let headers = Fields::raw(Bytes::copy_from_slice(&buf[..header_end]), seen);
+                hook(&headers.into_map());
+            }
             buf.advance(body_start);
             continue;
-        };
+        }
+        let (framing, seen) = finish_final_head(status, method, &scanned)?;
         let headers = Fields::raw(buf.split_to(header_end).freeze(), seen);
         buf.advance(4);
         return Ok(H1Head {
@@ -42,6 +50,20 @@ where
     }
 }
 
+fn finish_final_head(
+    status: u16,
+    method: &Method,
+    scanned: &Scanned<'_>,
+) -> Result<(BodyFraming, Seen), Error> {
+    scanned.body.validate()?;
+    let framing = if has_body(*method == Method::HEAD, status) {
+        scanned.body.framing()
+    } else {
+        BodyFraming::None
+    };
+    Ok((framing, scanned.seen()))
+}
+
 pub(crate) fn final_head(
     head: &[u8],
     method: &Method,
@@ -51,13 +73,8 @@ pub(crate) fn final_head(
     if *state != ResponseState::Final {
         return Ok(None);
     }
-    scanned.body.validate()?;
-    let framing = if has_body(*method == Method::HEAD, status) {
-        scanned.body.framing()
-    } else {
-        BodyFraming::None
-    };
-    Ok(Some((status, minor, framing, scanned.seen())))
+    let (framing, seen) = finish_final_head(status, method, &scanned)?;
+    Ok(Some((status, minor, framing, seen)))
 }
 
 pub(super) fn classify<'h>(

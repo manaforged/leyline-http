@@ -302,6 +302,7 @@ fn fail_all_drains_streams_and_pending_and_marks_closed() {
         mode: crate::wire::ResponseMode::Buffered,
         head_request: false,
         body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+        early_hints: None,
         resp_tx: tx2,
     });
 
@@ -341,6 +342,7 @@ fn fail_all_answers_queued_commands_as_not_sent() {
             mode: crate::wire::ResponseMode::Buffered,
             head_request: false,
             body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+            early_hints: None,
             resp_tx,
         })
         .unwrap();
@@ -366,6 +368,7 @@ fn a_queued_request_whose_caller_left_is_cancelled() {
         mode: crate::wire::ResponseMode::Buffered,
         head_request: false,
         body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+        early_hints: None,
         resp_tx,
     };
     assert!(!command_is_cancelled(&cmd));
@@ -380,7 +383,7 @@ fn endless_informational_responses_fail_the_stream() {
     for _ in 0..16 {
         assert!(matches!(
             response_block(&mut state, &early),
-            Ok(ResponseBlock::Informational)
+            Ok(ResponseBlock::Informational { .. })
         ));
     }
     let Err(_) = response_block(&mut state, &early) else {

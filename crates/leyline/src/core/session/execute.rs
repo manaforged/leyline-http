@@ -197,6 +197,7 @@ impl Session {
                         attempt.carry.body_rules.max_body_size,
                     ),
                     stale_resend: !attempt.carry.retrying,
+                    early_hints: attempt.carry.early_hints(),
                 };
                 let send = std::pin::pin!(M::send(leg_session, prepared, protocol));
                 attempt.deadline.response_header(send).await

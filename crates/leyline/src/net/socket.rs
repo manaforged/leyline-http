@@ -44,6 +44,9 @@ pub(crate) fn try_recv_udp_batch(
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use platform::tcp_info;
+
+#[cfg(target_os = "linux")]
 pub(crate) fn allowed_cpus() -> Vec<usize> {
     platform::allowed_cpus()
 }

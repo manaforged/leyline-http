@@ -277,6 +277,7 @@ impl Exchange<'_> {
             body,
             req.target,
             buf,
+            req.early_hints,
         )
         .await?;
         let leg = HeadLeg {
