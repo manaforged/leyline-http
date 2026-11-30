@@ -33,6 +33,8 @@ for path in args:
             continue
         if len(p)!=11: continue
         r,cell,lib,m,ia,ca,wa,m2,ib,cb,wb=p; dn=int(m2)-int(m)
+        if int(wb)<=int(wa) or float(cb)<=float(ca):
+            print(f"{path}: round {r} {cell} {lib}: 2m run not slower than m run; window too short, left out",file=sys.stderr); continue
         run[(cell,lib)][r]=(dn*1e9/(int(wb)-int(wa)),(float(ib)-float(ia))/dn,(float(cb)-float(ca))*1000/dn)
     if paced: paced_runs.append(paced)
     if run or paced: runs.append(run); dirs.append(path)

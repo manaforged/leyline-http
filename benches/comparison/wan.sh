@@ -21,6 +21,7 @@ DELAY=${DELAY:-10ms}
 JITTER=${JITTER:-2ms}
 LOSS=${LOSS:-0.5%}
 NETEM_LIMIT=${NETEM_LIMIT:-10000}
+TARGET_MS=${TARGET_MS:-10000}
 
 if [ -z "${CMP_CA:-}" ] && [ -f "$C/pki/ca.der" ]; then
   export CMP_CA=$C/pki/ca.der CMP_CERT=$C/pki/server.der CMP_KEY=$C/pki/server-key.der
@@ -64,16 +65,16 @@ run_in_ns() {
 }
 
 echo "=== 1. WAN (20ms RTT, ~1% RT loss) Dynamic-header 8 KiB API (HTTP/2 8x256) ==="
-run_in_ns env CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
-  CELLS="wan20m:8:256:8000" LIBS="${LIBS_H2:-leyline pingora h2 hyper reqwest}" \
+run_in_ns env TARGET_MS="$TARGET_MS" CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
+  CELLS="wan20m:8:256:800000" LIBS="${LIBS_H2:-leyline pingora h2 hyper reqwest}" \
   TAG="${TAG_PREFIX}-h2-wan20m" bash "$C/libs.sh"
 
 echo "=== 2. WAN (20ms RTT, ~1% RT loss) Dynamic-header 8 KiB API (HTTP/1.1 64par) ==="
-run_in_ns env CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h1 \
-  CELLS="wan20m:1:64:4000" LIBS="${LIBS_H1:-leyline fasthttp pingora hyper reqwest}" \
+run_in_ns env TARGET_MS="$TARGET_MS" CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h1 \
+  CELLS="wan20m:1:64:200000" LIBS="${LIBS_H1:-leyline fasthttp pingora hyper reqwest}" \
   TAG="${TAG_PREFIX}-h1-wan20m" bash "$C/libs.sh"
 
 echo "=== 3. WAN (20ms RTT, ~1% RT loss) Open-loop paced Dynamic-header 8 KiB API (HTTP/2 2k/s) ==="
-run_in_ns env CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 MODE=paced PACED_SECONDS=5 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
+run_in_ns env TARGET_MS="$TARGET_MS" CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 MODE=paced PACED_SECONDS=5 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
   CELLS="cwan20m:8:256:2000" LIBS="${LIBS_PACED_H2:-leyline h2 hyper reqwest}" \
   TAG="${TAG_PREFIX}-paced-h2-wan20m" bash "$C/libs.sh"
