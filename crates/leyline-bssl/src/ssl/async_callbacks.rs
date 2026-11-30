@@ -74,6 +74,9 @@ impl SslContextBuilder {
         self.set_private_key_method(AsyncPrivateKeyMethodBridge(Box::new(method)));
     }
 
+    /// # Safety
+    ///
+    /// Every session the callback returns must belong to this context, or to a context that shares its session cache.
     pub unsafe fn set_async_get_session_callback<F>(&mut self, callback: F)
     where
         F: Fn(&mut SslRef, &[u8]) -> Option<BoxGetSessionFuture> + Send + Sync + 'static,
@@ -94,6 +97,7 @@ impl SslContextBuilder {
             }
         };
 
+        // SAFETY: this function is `unsafe` with the same contract as `set_get_session_callback` (returned sessions must belong to this context), which the caller upholds.
         unsafe {
             self.set_get_session_callback(async_callback);
         }

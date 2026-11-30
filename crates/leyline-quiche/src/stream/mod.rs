@@ -397,6 +397,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the readable link was checked above, and that
+            // link is only ever inserted into self.readable, so ptr is in this tree.
             unsafe { self.readable.cursor_mut_from_ptr(ptr) }
         };
 
@@ -426,6 +428,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the writable link was checked above, and that
+            // link is only ever inserted into self.writable, so ptr is in this tree.
             unsafe { self.writable.cursor_mut_from_ptr(ptr) }
         };
 
@@ -449,6 +453,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the flushable link was checked above, and that
+            // link is only ever inserted into self.flushable, so ptr is in this tree.
             unsafe { self.flushable.cursor_mut_from_ptr(ptr) }
         };
 

@@ -106,7 +106,9 @@ enum Data {
     Static(&'static str),
 }
 
+// SAFETY: `file` points at a static `__FILE__` string or `BORING_INTERNAL`, never written; the other fields are owned `Sync` data.
 unsafe impl Sync for Error {}
+// SAFETY: `file` points at a static `__FILE__` string or `BORING_INTERNAL`, valid on every thread; the other fields are owned `Send` data.
 unsafe impl Send for Error {}
 
 static BORING_INTERNAL: &CStr = c"boring-rust";
@@ -115,6 +117,7 @@ impl Error {
     #[must_use = "Use ErrorStack::clear() to drop the error stack"]
     #[corresponds(ERR_get_error_line_data)]
     pub fn get() -> Option<Error> {
+        // SAFETY: out-pointers are live locals; `data` is owned by the error queue and valid until the next queue call, so it is copied at once when `ERR_FLAG_STRING` marks it NUL-terminated.
         unsafe {
             ffi::init();
 
@@ -143,6 +146,7 @@ impl Error {
 
     #[corresponds(ERR_put_error)]
     pub fn put(&self) {
+        // SAFETY: `self.file` is a static string; `ERR_add_error_data` copies the NUL-terminated `cstr`, which is borrowed from `self` for the call.
         unsafe {
             ffi::ERR_put_error(
                 ffi::ERR_GET_LIB(self.code),
@@ -168,6 +172,7 @@ impl Error {
         if self.is_internal() {
             return None;
         }
+        // SAFETY: `ERR_lib_error_string` returns null (checked) or a static NUL-terminated string, so `'static` holds.
         unsafe {
             let cstr = ffi::ERR_lib_error_string(self.code);
             if cstr.is_null() {
@@ -194,6 +199,7 @@ impl Error {
         if self.is_internal() {
             return self.data();
         }
+        // SAFETY: `ERR_reason_error_string` returns null (checked) or a static NUL-terminated string that outlives `&self`.
         unsafe {
             let cstr = ffi::ERR_reason_error_string(self.code);
             if cstr.is_null() {
@@ -210,6 +216,7 @@ impl Error {
 
     #[must_use]
     pub fn file(&self) -> &'static str {
+        // SAFETY: a non-null `self.file` is a static NUL-terminated `__FILE__` string or `BORING_INTERNAL`, so `'static` holds.
         unsafe {
             if self.file.is_null() {
                 return "";

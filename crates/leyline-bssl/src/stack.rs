@@ -24,7 +24,9 @@ pub trait Stackable: ForeignType {
 
 pub struct Stack<T: Stackable>(*mut T::StackType);
 
+// SAFETY: the stack owns its `T` elements, so sending it sends them, which `T: Send` permits.
 unsafe impl<T: Stackable + Send> Send for Stack<T> {}
+// SAFETY: shared access only reads the stack and hands out `&T::Ref`, which `T: Sync` permits.
 unsafe impl<T: Stackable + Sync> Sync for Stack<T> {}
 
 impl<T> fmt::Debug for Stack<T>
@@ -38,6 +40,8 @@ where
 }
 impl<T: Stackable> Drop for Stack<T> {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the live stack this value owns; popping drops every element, then the
+        // empty stack is freed exactly once.
         unsafe {
             while self.pop().is_some() {}
             OPENSSL_sk_free(self.0.cast());
@@ -47,6 +51,8 @@ impl<T: Stackable> Drop for Stack<T> {
 
 impl<T: Stackable> Stack<T> {
     pub fn new() -> Result<Stack<T>, ErrorStack> {
+        // SAFETY: `sk_new_null` returns a new owned empty stack or null, which `cvt_p` rejects; every
+        // typed STACK_OF shares the untyped `_STACK` layout.
         unsafe {
             ffi::init();
             let ptr = cvt_p(OPENSSL_sk_new_null())?;
@@ -81,6 +87,8 @@ impl<T: Stackable> Borrow<StackRef<T>> for Stack<T> {
     }
 }
 
+// SAFETY: `Stack<T>` wraps an owned `T::StackType` pointer, `from_ptr` rejects null, and
+// `StackRef<T>` is the matching borrowed type.
 unsafe impl<T: Stackable> ForeignType for Stack<T> {
     type CType = T::StackType;
     type Ref = StackRef<T>;
@@ -105,12 +113,15 @@ impl<T: Stackable> Deref for Stack<T> {
     type Target = StackRef<T>;
 
     fn deref(&self) -> &StackRef<T> {
+        // SAFETY: `self.0` is a live stack owned by `self`, and the returned reference borrows `self`.
         unsafe { StackRef::from_ptr(self.0) }
     }
 }
 
 impl<T: Stackable> DerefMut for Stack<T> {
     fn deref_mut(&mut self) -> &mut StackRef<T> {
+        // SAFETY: `self.0` is a live stack owned by `self`, and `&mut self` makes the returned
+        // reference exclusive.
         unsafe { StackRef::from_ptr_mut(self.0) }
     }
 }
@@ -122,6 +133,8 @@ pub struct IntoIter<T: Stackable> {
 
 impl<T: Stackable> Drop for IntoIter<T> {
     fn drop(&mut self) {
+        // SAFETY: `into_iter` forgot the owning `Stack`, so this iterator owns the stack; draining it
+        // takes every remaining element, so `sk_free` frees only the array.
         unsafe {
             for _ in &mut *self {}
             OPENSSL_sk_free(self.stack.cast());
@@ -133,6 +146,8 @@ impl<T: Stackable> Iterator for IntoIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
+        // SAFETY: `idxs` yields each index below the original length once, so each element is a live
+        // `T::CType` taken into ownership exactly once.
         unsafe {
             self.idxs
                 .next()
@@ -147,6 +162,8 @@ impl<T: Stackable> Iterator for IntoIter<T> {
 
 impl<T: Stackable> DoubleEndedIterator for IntoIter<T> {
     fn next_back(&mut self) -> Option<T> {
+        // SAFETY: `idxs` yields each index below the original length once, so each element is a live
+        // `T::CType` taken into ownership exactly once.
         unsafe {
             self.idxs
                 .next_back()
@@ -159,9 +176,13 @@ impl<T: Stackable> ExactSizeIterator for IntoIter<T> {}
 
 pub struct StackRef<T: Stackable>(Opaque, PhantomData<T>);
 
+// SAFETY: the stack owns its `T` elements, so sending access to it sends them, which `T: Send` permits.
 unsafe impl<T: Stackable + Send> Send for StackRef<T> {}
+// SAFETY: shared access only reads the stack and hands out `&T::Ref`, which `T: Sync` permits.
 unsafe impl<T: Stackable + Sync> Sync for StackRef<T> {}
 
+// SAFETY: `StackRef<T>` is a zero-sized opaque type used only behind references to a live
+// `T::StackType`.
 unsafe impl<T: Stackable> ForeignTypeRef for StackRef<T> {
     type CType = T::StackType;
 }
@@ -173,6 +194,7 @@ impl<T: Stackable> StackRef<T> {
 
     #[must_use]
     pub fn len(&self) -> usize {
+        // SAFETY: `self.as_stack()` is a live stack for the borrow of `self`.
         unsafe { OPENSSL_sk_num(self.as_stack()) }
     }
 
@@ -198,6 +220,8 @@ impl<T: Stackable> StackRef<T> {
 
     #[must_use]
     pub fn get(&self, idx: usize) -> Option<&T::Ref> {
+        // SAFETY: `idx` is checked against the length, so `_get` returns a live `T::CType` element
+        // borrowed for the lifetime of `&self`.
         unsafe {
             if idx >= self.len() {
                 return None;
@@ -208,6 +232,8 @@ impl<T: Stackable> StackRef<T> {
     }
 
     pub fn get_mut(&mut self, idx: usize) -> Option<&mut T::Ref> {
+        // SAFETY: `idx` is checked against the length, so `_get` returns a live `T::CType` element,
+        // exclusively borrowed through `&mut self`.
         unsafe {
             if idx >= self.len() {
                 return None;
@@ -218,6 +244,8 @@ impl<T: Stackable> StackRef<T> {
     }
 
     pub fn push(&mut self, data: T) -> Result<(), ErrorStack> {
+        // SAFETY: `data` is a live owned element of the stack's type; on success the stack owns it and
+        // `mem::forget` prevents a double free.
         unsafe {
             cvt_0(OPENSSL_sk_push(self.as_stack(), data.as_ptr().cast()))?;
             mem::forget(data);
@@ -226,6 +254,8 @@ impl<T: Stackable> StackRef<T> {
     }
 
     pub fn pop(&mut self) -> Option<T> {
+        // SAFETY: `sk_pop` removes the last element and hands its ownership to the caller; null means
+        // the stack is empty.
         unsafe {
             let ptr = OPENSSL_sk_pop(self.as_stack());
             if ptr.is_null() {
@@ -237,6 +267,8 @@ impl<T: Stackable> StackRef<T> {
     }
 
     unsafe fn _get(&self, idx: usize) -> *mut T::CType {
+        // SAFETY: the caller guarantees `idx < self.len()`, and a `T::StackType` stack holds only
+        // `T::CType` elements.
         unsafe { OPENSSL_sk_value(self.as_stack(), idx).cast() }
     }
 }
@@ -303,6 +335,8 @@ impl<'a, T: Stackable> Iterator for Iter<'a, T> {
     type Item = &'a T::Ref;
 
     fn next(&mut self) -> Option<&'a T::Ref> {
+        // SAFETY: `idxs` stays below the length read at creation and `self.stack` is shared-borrowed
+        // for `'a`, so each element is a live `T::CType` for `'a`.
         unsafe {
             self.idxs
                 .next()
@@ -317,6 +351,8 @@ impl<'a, T: Stackable> Iterator for Iter<'a, T> {
 
 impl<'a, T: Stackable> DoubleEndedIterator for Iter<'a, T> {
     fn next_back(&mut self) -> Option<&'a T::Ref> {
+        // SAFETY: `idxs` stays below the length read at creation and `self.stack` is shared-borrowed
+        // for `'a`, so each element is a live `T::CType` for `'a`.
         unsafe {
             self.idxs
                 .next_back()
@@ -336,6 +372,8 @@ impl<'a, T: Stackable> Iterator for IterMut<'a, T> {
     type Item = &'a mut T::Ref;
 
     fn next(&mut self) -> Option<&'a mut T::Ref> {
+        // SAFETY: `idxs` yields each in-bounds index once and `self.stack` is exclusively borrowed for
+        // `'a`, so the mutable element references never alias.
         unsafe {
             self.idxs
                 .next()
@@ -350,6 +388,8 @@ impl<'a, T: Stackable> Iterator for IterMut<'a, T> {
 
 impl<'a, T: Stackable> DoubleEndedIterator for IterMut<'a, T> {
     fn next_back(&mut self) -> Option<&'a mut T::Ref> {
+        // SAFETY: `idxs` yields each in-bounds index once and `self.stack` is exclusively borrowed for
+        // `'a`, so the mutable element references never alias.
         unsafe {
             self.idxs
                 .next_back()

@@ -125,6 +125,8 @@ enum ssl_private_key_result_t {
 }
 
 /// BoringSSL ex_data index for quiche connections.
+// SAFETY: SSL_get_ex_new_index takes no pointers we own; null argp, new_func,
+// dup_func and free_func are allowed and mean no per-slot callbacks.
 pub static QUICHE_EX_DATA_INDEX: LazyLock<c_int> = LazyLock::new(|| unsafe {
     SSL_get_ex_new_index(0, ptr::null(), ptr::null(), ptr::null(), ptr::null())
 });
@@ -135,6 +137,8 @@ impl Context {
     // Note: some vendor-specific methods are implemented in the boringssl
     // submodule.
     pub fn new() -> Result<Context> {
+        // SAFETY: TLS_method returns a static method table; SSL_CTX_new returns
+        // an owned SSL_CTX (checked non-null) whose ownership moves into Context.
         unsafe {
             let ctx_raw = NonNull::new(SSL_CTX_new(TLS_method())).ok_or(Error::TlsFail)?;
 
@@ -162,6 +166,8 @@ impl Context {
     }
 
     pub fn new_handshake(&mut self) -> Result<Handshake> {
+        // SAFETY: self.0 is a live SSL_CTX owned by Context; SSL_new returns an
+        // owned SSL (checked non-null) that holds its own ref on the SSL_CTX.
         unsafe {
             let ssl = NonNull::new(SSL_new(self.as_mut_ptr())).ok_or(Error::TlsFail)?;
 
@@ -171,6 +177,8 @@ impl Context {
 
     pub fn load_verify_locations_from_file(&mut self, file: &str) -> Result<()> {
         let file = ffi::CString::new(file).map_err(|_| Error::TlsFail)?;
+        // SAFETY: the SSL_CTX is live for &mut self; `file` is a NUL-terminated
+        // CString that outlives the call, and a null path is allowed.
         map_result(unsafe {
             SSL_CTX_load_verify_locations(self.as_mut_ptr(), file.as_ptr(), ptr::null())
         })
@@ -178,6 +186,8 @@ impl Context {
 
     pub fn load_verify_locations_from_directory(&mut self, path: &str) -> Result<()> {
         let path = ffi::CString::new(path).map_err(|_| Error::TlsFail)?;
+        // SAFETY: the SSL_CTX is live for &mut self; `path` is a NUL-terminated
+        // CString that outlives the call, and a null file is allowed.
         map_result(unsafe {
             SSL_CTX_load_verify_locations(self.as_mut_ptr(), ptr::null(), path.as_ptr())
         })
@@ -185,21 +195,29 @@ impl Context {
 
     pub fn use_certificate_chain_file(&mut self, file: &str) -> Result<()> {
         let cstr = ffi::CString::new(file).map_err(|_| Error::TlsFail)?;
+        // SAFETY: the SSL_CTX is live for &mut self; `cstr` is a NUL-terminated
+        // CString that outlives the call.
         map_result(unsafe { SSL_CTX_use_certificate_chain_file(self.as_mut_ptr(), cstr.as_ptr()) })
     }
 
     pub fn use_privkey_file(&mut self, file: &str) -> Result<()> {
         let cstr = ffi::CString::new(file).map_err(|_| Error::TlsFail)?;
+        // SAFETY: the SSL_CTX is live for &mut self; `cstr` is a NUL-terminated
+        // CString that outlives the call; 1 is SSL_FILETYPE_PEM.
         map_result(unsafe { SSL_CTX_use_PrivateKey_file(self.as_mut_ptr(), cstr.as_ptr(), 1) })
     }
 
     #[cfg(not(windows))]
     fn load_ca_certs(&mut self) -> Result<()> {
+        // SAFETY: the SSL_CTX pointer is live and exclusively borrowed for &mut self.
         unsafe { map_result(SSL_CTX_set_default_verify_paths(self.as_mut_ptr())) }
     }
 
     #[cfg(windows)]
     fn load_ca_certs(&mut self) -> Result<()> {
+        // SAFETY: sys_store and ctx_store are null-checked; get_cert_store is a
+        // borrowed (get0) store; each d2i_X509 result is owned and freed after
+        // X509_STORE_add_cert takes its own ref; ctx_p is valid until the next enum call.
         unsafe {
             let cstr = ffi::CString::new("Root").map_err(|_| Error::TlsFail)?;
             let sys_store = windows_sys::Win32::Security::Cryptography::CertOpenSystemStoreA(
@@ -221,9 +239,9 @@ impl Context {
             );
 
             while !ctx_p.is_null() {
-                let in_p = (*ctx_p).pbCertEncoded as *const u8;
+                let mut in_p = (*ctx_p).pbCertEncoded as *const u8;
 
-                let cert = d2i_X509(ptr::null_mut(), &in_p, (*ctx_p).cbCertEncoded as i32);
+                let cert = d2i_X509(ptr::null_mut(), &mut in_p, (*ctx_p).cbCertEncoded as i32);
                 if !cert.is_null() {
                     X509_STORE_add_cert(ctx_store, cert);
                 }
@@ -244,6 +262,8 @@ impl Context {
     }
 
     fn set_session_callback(&mut self) {
+        // SAFETY: the SSL_CTX is live for &mut self; new_session is an
+        // `extern "C"` fn matching the new-session callback signature.
         unsafe {
             // This is needed to enable the session callback on the client. On
             // the server it doesn't do anything.
@@ -263,12 +283,15 @@ impl Context {
 
         // The two modes above work for both BoringSSL and OpenSSL. This may
         // need adjustment if modes must be combined.
+        // SAFETY: the SSL_CTX is live for &mut self; a None callback is allowed.
         unsafe {
             SSL_CTX_set_verify(self.as_mut_ptr(), mode, None);
         }
     }
 
     pub fn enable_keylog(&mut self) {
+        // SAFETY: the SSL_CTX is live for &mut self; keylog is an `extern "C"`
+        // fn matching the keylog callback signature.
         unsafe {
             SSL_CTX_set_keylog_callback(self.as_mut_ptr(), Some(keylog));
         }
@@ -283,17 +306,23 @@ impl Context {
         }
 
         // Configure ALPN for servers.
+        // SAFETY: the SSL_CTX is live for &mut self; select_alpn matches the
+        // ALPN select callback signature and ignores its null `arg`.
         unsafe {
             SSL_CTX_set_alpn_select_cb(self.as_mut_ptr(), Some(select_alpn), ptr::null_mut());
         }
 
         // Configure ALPN for clients.
+        // SAFETY: the SSL_CTX is live for &mut self; ptr/len come from `protos`,
+        // which BoringSSL copies before returning.
         map_result_zero_is_success(unsafe {
             SSL_CTX_set_alpn_protos(self.as_mut_ptr(), protos.as_ptr(), protos.len())
         })
     }
 
     pub fn set_ticket_key(&mut self, key: &[u8]) -> Result<()> {
+        // SAFETY: the SSL_CTX is live for &mut self; ptr/len come from `key`,
+        // and BoringSSL copies the keys (rejecting any length other than 48).
         map_result(unsafe {
             SSL_CTX_set_tlsext_ticket_keys(self.as_mut_ptr(), key.as_ptr(), key.len())
         })
@@ -306,6 +335,8 @@ impl Context {
         // `SSL_CTX_set1_groups_list` shim in the per-vendor module so this
         // call site can be backend-agnostic.
         let cstr = ffi::CString::new(curves).map_err(|_| Error::TlsFail)?;
+        // SAFETY: the SSL_CTX is live for &mut self; `cstr` is a NUL-terminated
+        // CString that outlives the call.
         map_result(unsafe { SSL_CTX_set1_groups_list(self.as_mut_ptr(), cstr.as_ptr()) })
     }
 
@@ -317,11 +348,16 @@ impl Context {
 // These traits are not automatically implemented because NonNull does not
 // convey ownership. Context uniquely owns the underlying data, and its API
 // preserves Rust's borrowing guarantees.
+// SAFETY: Context uniquely owns its SSL_CTX reference, and BoringSSL's SSL_CTX
+// reference count and freeing are thread-safe, so it can move between threads.
 unsafe impl Send for Context {}
+// SAFETY: every mutating method takes &mut self; BoringSSL locks the SSL_CTX
+// state that concurrent SSL objects touch, so shared access is sound.
 unsafe impl Sync for Context {}
 
 impl Drop for Context {
     fn drop(&mut self) {
+        // SAFETY: Context owns one reference to the SSL_CTX and drops it once here.
         unsafe { SSL_CTX_free(self.as_mut_ptr()) }
     }
 }
@@ -351,6 +387,8 @@ impl Handshake {
     }
 
     pub fn get_error(&self, ret_code: c_int) -> c_int {
+        // SAFETY: self.ptr is the SSL owned (or borrowed for the view's scope)
+        // by this Handshake and stays live for &self.
         unsafe { SSL_get_error(self.as_ptr(), ret_code) }
     }
 
@@ -372,12 +410,14 @@ impl Handshake {
     }
 
     pub fn use_legacy_codepoint(&mut self, use_legacy: bool) {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         unsafe {
             SSL_set_quic_use_legacy_codepoint(self.as_mut_ptr(), use_legacy as c_int);
         }
     }
 
     pub fn set_state(&mut self, is_server: bool) {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         unsafe {
             if is_server {
                 SSL_set_accept_state(self.as_mut_ptr());
@@ -387,36 +427,49 @@ impl Handshake {
         }
     }
 
-    pub fn set_ex_data<T>(&mut self, idx: c_int, data: *const T) -> Result<()> {
+    pub fn set_ex_data<T>(&mut self, idx: c_int, data: *mut T) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL for &mut self; BoringSSL only stores the
+        // pointer, and readers of `idx` must cast it back to the same `T`.
         map_result(unsafe {
-            let ptr = data as *mut c_void;
+            let ptr = data.cast::<c_void>();
             SSL_set_ex_data(self.as_mut_ptr(), idx, ptr)
         })
     }
 
     pub fn set_quic_method(&mut self) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL for &mut self; QUICHE_STREAM_METHOD is a
+        // static, so it outlives the SSL as SSL_set_quic_method requires.
         map_result(unsafe { SSL_set_quic_method(self.as_mut_ptr(), &QUICHE_STREAM_METHOD) })
     }
 
     pub fn set_min_proto_version(&mut self, version: u16) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         map_result(unsafe { SSL_set_min_proto_version(self.as_mut_ptr(), version) })
     }
 
     pub fn set_max_proto_version(&mut self, version: u16) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         map_result(unsafe { SSL_set_max_proto_version(self.as_mut_ptr(), version) })
     }
 
     pub fn set_quiet_shutdown(&mut self, mode: bool) {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         unsafe { SSL_set_quiet_shutdown(self.as_mut_ptr(), i32::from(mode)) }
     }
 
     pub fn set_host_name(&mut self, name: &str) -> Result<()> {
         let cstr = ffi::CString::new(name).map_err(|_| Error::TlsFail)?;
+        // SAFETY: self.ptr is a live SSL for &mut self; BoringSSL copies the
+        // NUL-terminated `cstr` before returning.
         let rc = unsafe { SSL_set_tlsext_host_name(self.as_mut_ptr(), cstr.as_ptr()) };
         self.map_result_ssl(rc)?;
 
+        // SAFETY: self.ptr is a live SSL; get0 returns a param borrowed from it
+        // that stays valid while the SSL lives and must not be freed.
         let param = unsafe { SSL_get0_param(self.as_mut_ptr()) };
 
+        // SAFETY: `param` is borrowed from the live SSL above; `cstr` holds
+        // name.len() bytes before its NUL, and set1 copies them.
         map_result(unsafe { X509_VERIFY_PARAM_set1_host(param, cstr.as_ptr(), name.len()) })
     }
 
@@ -435,6 +488,8 @@ impl Handshake {
             _ => crate::TransportParams::encode(params, is_server, &mut raw_params)?,
         };
 
+        // SAFETY: self.ptr is a live SSL for &mut self; ptr/len come from the
+        // encoded slice, which only needs to stay valid for this call.
         let rc = unsafe {
             SSL_set_quic_transport_params(self.as_mut_ptr(), raw_params.as_ptr(), raw_params.len())
         };
@@ -445,6 +500,8 @@ impl Handshake {
         let mut ptr: *const u8 = ptr::null();
         let mut len: usize = 0;
 
+        // SAFETY: self.ptr is a live SSL for &self; the out-pointers are valid
+        // locals that BoringSSL writes.
         unsafe {
             SSL_get_peer_quic_transport_params(self.as_ptr(), &mut ptr, &mut len);
         }
@@ -453,6 +510,8 @@ impl Handshake {
             return &mut [];
         }
 
+        // SAFETY: len > 0, so `ptr` points to `len` bytes owned by the SSL and
+        // valid for its lifetime, which the returned borrow of &self bounds.
         unsafe { slice::from_raw_parts(ptr, len) }
     }
 
@@ -460,6 +519,8 @@ impl Handshake {
         let mut ptr: *const u8 = ptr::null();
         let mut len: u32 = 0;
 
+        // SAFETY: self.ptr is a live SSL for &self; the out-pointers are valid
+        // locals that BoringSSL writes.
         unsafe {
             SSL_get0_alpn_selected(self.as_ptr(), &mut ptr, &mut len);
         }
@@ -468,10 +529,14 @@ impl Handshake {
             return &mut [];
         }
 
+        // SAFETY: len > 0, so `ptr` is a get0 borrow of `len` bytes owned by the
+        // SSL; the returned slice borrows &self, so the SSL outlives it.
         unsafe { slice::from_raw_parts(ptr, len as usize) }
     }
 
     pub fn server_name(&self) -> Option<&str> {
+        // SAFETY: self.ptr is a live SSL for &self; a non-null result is a
+        // NUL-terminated string owned by the SSL, and the CStr borrows &self.
         let s = unsafe {
             let ptr = SSL_get_servername(
                 self.as_ptr(),
@@ -490,15 +555,19 @@ impl Handshake {
 
     pub fn provide_data(&mut self, level: crypto::Level, buf: &[u8]) -> Result<()> {
         self.provided_data_outstanding = true;
+        // SAFETY: self.ptr is a live SSL for &mut self; ptr/len come from `buf`,
+        // which BoringSSL appends to its own buffer before returning.
         let rc =
             unsafe { SSL_provide_quic_data(self.as_mut_ptr(), level, buf.as_ptr(), buf.len()) };
         self.map_result_ssl(rc)
     }
 
     pub fn do_handshake(&mut self, ex_data: &mut ExData) -> Result<()> {
-        self.set_ex_data(*QUICHE_EX_DATA_INDEX, ex_data)?;
+        self.set_ex_data(*QUICHE_EX_DATA_INDEX, ptr::from_mut(ex_data))?;
+        // SAFETY: self.ptr is a live SSL for &mut self; callbacks run inside this
+        // call and read the ExData slot, which points at `ex_data` until reset below.
         let rc = unsafe { SSL_do_handshake(self.as_mut_ptr()) };
-        self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null())?;
+        self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null_mut())?;
 
         self.set_transport_error(ex_data, rc);
         self.map_result_ssl(rc)
@@ -512,19 +581,25 @@ impl Handshake {
         }
         self.provided_data_outstanding = false;
 
-        self.set_ex_data(*QUICHE_EX_DATA_INDEX, ex_data)?;
+        self.set_ex_data(*QUICHE_EX_DATA_INDEX, ptr::from_mut(ex_data))?;
+        // SAFETY: self.ptr is a live SSL for &mut self; callbacks run inside this
+        // call and read the ExData slot, which points at `ex_data` until reset below.
         let rc = unsafe { SSL_process_quic_post_handshake(self.as_mut_ptr()) };
-        self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null())?;
+        self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null_mut())?;
 
         self.set_transport_error(ex_data, rc);
         self.map_result_ssl(rc)
     }
 
     pub fn write_level(&self) -> crypto::Level {
+        // SAFETY: self.ptr is a live SSL for &self; crypto::Level is a #[repr(C)]
+        // enum mirroring ssl_encryption_level_t, the C return type.
         unsafe { SSL_quic_write_level(self.as_ptr()) }
     }
 
     pub fn cipher(&self) -> Option<crypto::Algorithm> {
+        // SAFETY: self.ptr is a live SSL for &self; the result is null or a
+        // pointer into BoringSSL's static cipher table.
         let cipher = map_result_ptr(unsafe { SSL_get_current_cipher(self.as_ptr()) });
 
         get_cipher_from_ptr(cipher.ok()?).ok()
@@ -532,20 +607,24 @@ impl Handshake {
 
     #[cfg(test)]
     pub fn set_options(&mut self, opts: u32) {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         unsafe {
             SSL_set_options(self.as_mut_ptr(), opts);
         }
     }
 
     pub fn is_completed(&self) -> bool {
+        // SAFETY: self.ptr is a live SSL for &self; SSL_in_init only reads it.
         unsafe { SSL_in_init(self.as_ptr()) == 0 }
     }
 
     pub fn is_resumed(&self) -> bool {
+        // SAFETY: self.ptr is a live SSL for &self; SSL_session_reused only reads it.
         unsafe { SSL_session_reused(self.as_ptr()) == 1 }
     }
 
     pub fn clear(&mut self) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         let rc = unsafe { SSL_clear(self.as_mut_ptr()) };
         self.map_result_ssl(rc)
     }
@@ -631,6 +710,8 @@ impl Handshake {
     pub(crate) fn ssl_mut(&mut self) -> &mut leyline_bssl::ssl::SslRef {
         use foreign_types_shared::ForeignTypeRef;
 
+        // SAFETY: self.ptr is a live SSL; the SslRef borrow is tied to &mut self,
+        // so it cannot outlive the Handshake or alias another mutable borrow.
         unsafe { leyline_bssl::ssl::SslRef::from_ptr_mut(self.as_mut_ptr() as _) }
     }
 }
@@ -638,11 +719,17 @@ impl Handshake {
 // These traits are not automatically implemented because NonNull does not
 // convey ownership. Handshake uniquely owns the underlying data, and its API
 // preserves Rust's borrowing guarantees.
+// SAFETY: Handshake uniquely owns its SSL and BoringSSL keeps no thread-local
+// state in it, so the SSL can be used from whichever thread owns the Handshake.
 unsafe impl Send for Handshake {}
+// SAFETY: every mutating method takes &mut self; &self methods only read SSL
+// state, so concurrent shared access never races with a write.
 unsafe impl Sync for Handshake {}
 
 impl Drop for Handshake {
     fn drop(&mut self) {
+        // SAFETY: Handshake owns the SSL and frees it once; borrowed views are
+        // wrapped in ManuallyDrop so they never reach this Drop.
         unsafe { SSL_free(self.as_mut_ptr()) }
     }
 }
@@ -693,6 +780,8 @@ impl<'a> ExData<'a> {
 }
 
 fn get_ex_data_from_ptr<'a, T>(ptr: *const SSL, idx: c_int) -> Option<&'a mut T> {
+    // SAFETY: callers pass a live SSL from a BoringSSL callback and the `T`
+    // that set_ex_data stored at `idx`; the slot is null outside the handshake calls.
     unsafe {
         let data = SSL_get_ex_data(ptr, idx) as *mut T;
         data.as_mut()
@@ -700,6 +789,8 @@ fn get_ex_data_from_ptr<'a, T>(ptr: *const SSL, idx: c_int) -> Option<&'a mut T>
 }
 
 fn get_cipher_from_ptr(cipher: *const SSL_CIPHER) -> Result<crypto::Algorithm> {
+    // SAFETY: callers pass a non-null SSL_CIPHER from BoringSSL's static cipher
+    // table (from map_result_ptr or a secret callback argument).
     let cipher_id = unsafe { SSL_CIPHER_get_id(cipher) };
 
     let alg = match cipher_id {
@@ -742,6 +833,8 @@ extern "C" fn set_read_secret(
 
     // 0-RTT read secrets are present only on the server.
     if level != crypto::Level::ZeroRTT || ex_data.is_server {
+        // SAFETY: BoringSSL passes `secret_len` readable bytes at `secret`,
+        // valid for the duration of this callback.
         let secret = unsafe { slice::from_raw_parts(secret, secret_len) };
 
         let open = match crypto::Open::from_secret(aead, ex_data.version, secret) {
@@ -791,6 +884,8 @@ extern "C" fn set_write_secret(
 
     // 0-RTT write secrets are present only on the client.
     if level != crypto::Level::ZeroRTT || !ex_data.is_server {
+        // SAFETY: BoringSSL passes `secret_len` readable bytes at `secret`,
+        // valid for the duration of this callback.
         let secret = unsafe { slice::from_raw_parts(secret, secret_len) };
 
         let seal = match crypto::Seal::from_secret(aead, ex_data.version, secret) {
@@ -822,6 +917,8 @@ extern "C" fn add_handshake_data(
         ex_data.trace_id, level, len
     );
 
+    // SAFETY: BoringSSL passes `len` readable bytes at `data`, valid for the
+    // duration of this callback; they are copied into the crypto stream.
     let buf = unsafe { slice::from_raw_parts(data, len) };
 
     let space = match level {
@@ -875,6 +972,8 @@ extern "C" fn keylog(ssl: *const SSL, line: *const c_char) {
     };
 
     if let Some(keylog) = &mut ex_data.keylog {
+        // SAFETY: BoringSSL passes a NUL-terminated `line` valid for the
+        // duration of this callback, and `data` is not kept past it.
         let data = unsafe { ffi::CStr::from_ptr(line).to_bytes() };
 
         let mut full_line = Vec::with_capacity(data.len() + 1);
@@ -912,6 +1011,8 @@ extern "C" fn select_alpn(
         return TLS_ERROR;
     }
 
+    // SAFETY: BoringSSL passes `in_len` readable bytes of the client's ALPN
+    // list at `inp`, valid for the duration of this callback.
     let mut protos =
         octets::Octets::with_slice(unsafe { slice::from_raw_parts(inp, in_len as usize) });
 
@@ -924,6 +1025,9 @@ extern "C" fn select_alpn(
             );
 
             if expected.len() == proto.len() && expected.as_slice() == proto.as_ref() {
+                // SAFETY: `out`/`out_len` are valid out-pointers from BoringSSL;
+                // `expected` lives in the config's ALPN list, which outlives the
+                // callback, and BoringSSL copies it into alpn_selected on return.
                 unsafe {
                     *out = expected.as_slice().as_ptr();
                     *out_len = expected.len() as u8;
@@ -1009,6 +1113,8 @@ pub fn map_result_zero_is_success(bssl_result: c_int) -> Result<()> {
 }
 
 pub fn map_result_ptr<'a, T>(bssl_result: *const T) -> Result<&'a T> {
+    // SAFETY: callers pass a null or valid aligned pointer from BoringSSL that
+    // stays live for the caller-chosen 'a (static objects such as SSL_CIPHER).
     match unsafe { bssl_result.as_ref() } {
         Some(v) => Ok(v),
         None => Err(Error::TlsFail),
@@ -1018,6 +1124,8 @@ pub fn map_result_ptr<'a, T>(bssl_result: *const T) -> Result<&'a T> {
 fn log_ssl_error() {
     let mut err = [0u8; 1024];
 
+    // SAFETY: ERR_peek_error reads this thread's error queue; the buffer
+    // pointer and err.len() describe the same writable array.
     unsafe {
         let e = ERR_peek_error();
         ERR_error_string_n(e, err.as_mut_ptr() as *mut c_char, err.len());
@@ -1220,7 +1328,7 @@ unsafe extern "C" {
     fn X509_free(x: *mut X509);
     #[cfg(windows)]
     #[link_name = "LEYLINE_d2i_X509"]
-    fn d2i_X509(px: *mut X509, input: *const *const u8, len: c_int) -> *mut X509;
+    fn d2i_X509(px: *mut X509, input: *mut *const u8, len: c_int) -> *mut X509;
 
     // ERR
     #[link_name = "LEYLINE_ERR_peek_error"]

@@ -51,6 +51,7 @@ pub unsafe extern "C" fn invoke_passwd_cb<F>(
 where
     F: FnOnce(&mut [u8]) -> Result<usize, ErrorStack>,
 {
+    // SAFETY: the caller registers `cb_state` as a live `CallbackState<F>` for this call, and BoringSSL passes `buf` writable for `size` bytes.
     unsafe {
         let callback = &mut *cb_state.cast::<CallbackState<F>>();
 
@@ -79,6 +80,7 @@ pub trait ForeignTypeExt: ForeignType {
         if ptr.is_null() {
             None
         } else {
+            // SAFETY: `ptr` is non-null here, and the caller guarantees it is an owned, valid `Self::CType`.
             Some(unsafe { Self::from_ptr(ptr) })
         }
     }
@@ -87,6 +89,7 @@ impl<FT: ForeignType> ForeignTypeExt for FT {}
 
 pub trait ForeignTypeRefExt: ForeignTypeRef {
     unsafe fn from_const_ptr<'a>(ptr: *const Self::CType) -> &'a Self {
+        // SAFETY: the caller guarantees `ptr` is valid for `'a`; the returned shared reference never writes through the cast-away const.
         unsafe { Self::from_ptr(ptr.cast_mut()) }
     }
 
@@ -94,6 +97,7 @@ pub trait ForeignTypeRefExt: ForeignTypeRef {
         if ptr.is_null() {
             None
         } else {
+            // SAFETY: `ptr` is non-null here, and the caller guarantees it is valid for `'a`.
             Some(unsafe { Self::from_const_ptr(ptr.cast_mut()) })
         }
     }

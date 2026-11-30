@@ -2835,6 +2835,8 @@ impl<F: BufFactory> Connection<F> {
         // Wrap the temporary `Handshake` in `ManuallyDrop` because this is only
         // a borrowed view of `ssl`. The caller retains ownership of the
         // underlying BoringSSL object.
+        // SAFETY: `ssl` is a live SslRef borrowed mutably for this call, so the
+        // pointer is a valid SSL; ManuallyDrop keeps the view from freeing it.
         let mut handshake =
             ManuallyDrop::new(unsafe { tls::Handshake::from_ptr(ssl.as_ptr() as _)? });
 

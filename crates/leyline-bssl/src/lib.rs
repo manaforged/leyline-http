@@ -114,6 +114,7 @@ unsafe extern "C" fn free_data_box<T>(
     _argp: *mut c_void,
 ) {
     if !ptr.is_null() {
+        // SAFETY: ex-data slots registered with this free callback for `T` store only `Box::<T>::into_raw` pointers, and BoringSSL calls it once per non-null slot.
         unsafe {
             drop(Box::<T>::from_raw(ptr.cast::<T>()));
         }

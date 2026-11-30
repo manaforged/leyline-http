@@ -30,6 +30,9 @@ brotli = "8.0.2"
 name = "leyline_bssl"
 path = "src/lib.rs"
 
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [package.metadata.upstream]
 repo = "cloudflare/boring"
 crate = "boring"

@@ -44,11 +44,14 @@ foreign_type_and_impl_send_sync! {
 impl X509StoreContext {
     #[corresponds(SSL_get_ex_data_X509_STORE_CTX_idx)]
     pub fn ssl_idx() -> Result<Index<X509StoreContext, SslRef>, ErrorStack> {
+        // SAFETY: the call takes no arguments and returns the process-wide ex_data index where
+        // BoringSSL stores the context's `SSL*`.
         unsafe { cvt_n(ffi::SSL_get_ex_data_X509_STORE_CTX_idx()).map(|idx| Index::from_raw(idx)) }
     }
 
     #[corresponds(X509_STORE_CTX_new)]
     pub fn new() -> Result<X509StoreContext, ErrorStack> {
+        // SAFETY: `X509_STORE_CTX_new` returns a new owned context or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
             cvt_p(ffi::X509_STORE_CTX_new()).map(|p| X509StoreContext::from_ptr(p))
@@ -60,6 +63,8 @@ impl X509StoreContext {
     where
         T: 'static + Sync + Send,
     {
+        // SAFETY: the registered `free_data_box::<T>` frees values stored as `Box<T>`, which is how
+        // `set_ex_data` stores them for this index.
         unsafe {
             ffi::init();
             let idx = cvt_n(get_new_x509_store_ctx_idx(Some(free_data_box::<T>)))?;
@@ -72,6 +77,8 @@ impl X509StoreContextRef {
     #[corresponds(X509_STORE_CTX_get_ex_data)]
     #[must_use]
     pub fn ex_data<T>(&self, index: Index<X509StoreContext, T>) -> Option<&T> {
+        // SAFETY: the `Index<_, T>` type ties the slot to values of type `T`, so the pointer is null
+        // or a live `T` owned by the context, borrowed for `&self`.
         unsafe {
             ffi::X509_STORE_CTX_get_ex_data(self.as_ptr(), index.as_raw())
                 .cast::<T>()
@@ -81,6 +88,8 @@ impl X509StoreContextRef {
 
     #[corresponds(X509_STORE_CTX_get_ex_data)]
     pub fn ex_data_mut<T>(&mut self, index: Index<X509StoreContext, T>) -> Option<&mut T> {
+        // SAFETY: the `Index<_, T>` type ties the slot to values of type `T`, so the pointer is null
+        // or a live `T` owned by the context, exclusively borrowed through `&mut self`.
         unsafe {
             ffi::X509_STORE_CTX_get_ex_data(self.as_ptr(), index.as_raw())
                 .cast::<T>()
@@ -96,6 +105,8 @@ impl X509StoreContextRef {
             return;
         }
 
+        // SAFETY: the slot is empty, so the boxed `T` moves into the context and the index's
+        // `free_data_box::<T>` callback frees it.
         unsafe {
             let data = Box::new(data);
 
@@ -109,6 +120,7 @@ impl X509StoreContextRef {
 
     #[corresponds(X509_STORE_CTX_get_error)]
     pub fn verify_result(&self) -> X509VerifyResult {
+        // SAFETY: `self.as_ptr()` is live for the borrow, and `from_raw` only wraps the error code.
         unsafe { X509VerifyError::from_raw(ffi::X509_STORE_CTX_get_error(self.as_ptr())) }
     }
 
@@ -127,12 +139,16 @@ impl X509StoreContextRef {
 
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
+                // SAFETY: `self.0` is a live context, and cleanup releases what `X509_STORE_CTX_init`
+                // set so the context can be reused.
                 unsafe {
                     ffi::X509_STORE_CTX_cleanup(self.0.as_ptr());
                 }
             }
         }
 
+        // SAFETY: `trust`, `cert` and `cert_chain` are borrowed for the call and the closure, and
+        // `Cleanup` drops the context's pointers to them before those borrows end.
         unsafe {
             let cleanup = Cleanup(self);
 
@@ -149,12 +165,14 @@ impl X509StoreContextRef {
 
     #[corresponds(X509_verify_cert)]
     pub fn verify_cert(&mut self) -> Result<bool, ErrorStack> {
+        // SAFETY: `self.as_ptr()` is a live context exclusively borrowed through `&mut self`.
         unsafe { cvt_n(ffi::X509_verify_cert(self.as_ptr())).map(|n| n != 0) }
     }
 
     #[corresponds(X509_STORE_CTX_get0_chain)]
     #[must_use]
     pub fn chain(&self) -> Option<&StackRef<X509>> {
+        // SAFETY: `get0` returns null or a stack owned by the context, borrowed for `&self`.
         unsafe {
             let chain = X509_STORE_CTX_get0_chain(self.as_ptr());
 
@@ -169,6 +187,7 @@ impl X509StoreContextRef {
     #[corresponds(X509_STORE_CTX_get0_untrusted)]
     #[must_use]
     pub fn untrusted(&self) -> Option<&StackRef<X509>> {
+        // SAFETY: `get0` returns null or a stack owned by the context, borrowed for `&self`.
         unsafe {
             let certs = ffi::X509_STORE_CTX_get0_untrusted(self.as_ptr());
 
@@ -183,6 +202,7 @@ impl X509StoreContextRef {
     #[corresponds(X509_STORE_CTX_get0_cert)]
     #[must_use]
     pub fn cert(&self) -> Option<&X509Ref> {
+        // SAFETY: `get0` returns null or a certificate owned by the context, borrowed for `&self`.
         unsafe {
             let ptr = ffi::X509_STORE_CTX_get0_cert(self.as_ptr());
             if ptr.is_null() {
@@ -199,6 +219,7 @@ pub struct X509Builder(X509);
 impl X509Builder {
     #[corresponds(X509_new)]
     pub fn new() -> Result<X509Builder, ErrorStack> {
+        // SAFETY: `X509_new` returns a new owned certificate or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
             cvt_p(ffi::X509_new()).map(|p| X509Builder(X509::from_ptr(p)))
@@ -207,21 +228,25 @@ impl X509Builder {
 
     #[corresponds(X509_set1_notAfter)]
     pub fn set_not_after(&mut self, not_after: &Asn1TimeRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and `set1` copies the time.
         unsafe { cvt(X509_set1_notAfter(self.0.as_ptr(), not_after.as_ptr())) }
     }
 
     #[corresponds(X509_set1_notBefore)]
     pub fn set_not_before(&mut self, not_before: &Asn1TimeRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and `set1` copies the time.
         unsafe { cvt(X509_set1_notBefore(self.0.as_ptr(), not_before.as_ptr())) }
     }
 
     #[corresponds(X509_set_version)]
     pub fn set_version(&mut self, version: i32) -> Result<(), ErrorStack> {
+        // SAFETY: `self.0` is a live certificate exclusively borrowed through `&mut self`.
         unsafe { cvt(ffi::X509_set_version(self.0.as_ptr(), version.into())) }
     }
 
     #[corresponds(X509_set_serialNumber)]
     pub fn set_serial_number(&mut self, serial_number: &Asn1IntegerRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and BoringSSL copies the serial number.
         unsafe {
             cvt(ffi::X509_set_serialNumber(
                 self.0.as_ptr(),
@@ -232,6 +257,7 @@ impl X509Builder {
 
     #[corresponds(X509_set_issuer_name)]
     pub fn set_issuer_name(&mut self, issuer_name: &X509NameRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and BoringSSL copies the name.
         unsafe {
             cvt(ffi::X509_set_issuer_name(
                 self.0.as_ptr(),
@@ -242,6 +268,7 @@ impl X509Builder {
 
     #[corresponds(X509_set_subject_name)]
     pub fn set_subject_name(&mut self, subject_name: &X509NameRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and BoringSSL copies the name.
         unsafe {
             cvt(ffi::X509_set_subject_name(
                 self.0.as_ptr(),
@@ -255,6 +282,7 @@ impl X509Builder {
     where
         T: HasPublic,
     {
+        // SAFETY: both pointers are live for the call, and BoringSSL does not take ownership of `key`.
         unsafe { cvt(ffi::X509_set_pubkey(self.0.as_ptr(), key.as_ptr())) }
     }
 
@@ -265,6 +293,8 @@ impl X509Builder {
         issuer: Option<&'a X509Ref>,
         conf: Option<&'a ConfRef>,
     ) -> X509v3Context<'a> {
+        // SAFETY: all-zero is a valid X509V3_CTX before `X509V3_set_ctx` fills it, and the issuer,
+        // subject and conf pointers live for `'a`, which `X509v3Context<'a>` carries.
         unsafe {
             let mut ctx = mem::zeroed();
 
@@ -292,6 +322,7 @@ impl X509Builder {
 
     #[corresponds(X509_add_ext)]
     pub fn append_extension(&mut self, extension: &X509ExtensionRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and `X509_add_ext` copies the extension.
         unsafe {
             cvt(ffi::X509_add_ext(self.0.as_ptr(), extension.as_ptr(), -1))?;
             Ok(())
@@ -303,6 +334,8 @@ impl X509Builder {
     where
         T: HasPrivate,
     {
+        // SAFETY: `self.0`, `key` and `hash` are live for the call, and signing writes only into the
+        // certificate borrowed through `&mut self`.
         unsafe { cvt(ffi::X509_sign(self.0.as_ptr(), key.as_ptr(), hash.as_ptr())) }
     }
 
@@ -323,6 +356,7 @@ impl X509Ref {
     #[corresponds(X509_get_subject_name)]
     #[must_use]
     pub fn subject_name(&self) -> &X509NameRef {
+        // SAFETY: the name is owned by the certificate and borrowed for `&self`; null panics before use.
         unsafe {
             let name = ffi::X509_get_subject_name(self.as_ptr());
             X509NameRef::from_const_ptr_opt(name).expect("issuer name must not be null")
@@ -332,6 +366,8 @@ impl X509Ref {
     #[corresponds(X509_get_ext_d2i)]
     #[must_use]
     pub fn subject_alt_names(&self) -> Option<Stack<GeneralName>> {
+        // SAFETY: `X509_get_ext_d2i` returns null or a new owned GENERAL_NAMES, which is a
+        // STACK_OF(GENERAL_NAME) as `Stack<GeneralName>` expects.
         unsafe {
             let stack = ffi::X509_get_ext_d2i(
                 self.as_ptr(),
@@ -350,6 +386,7 @@ impl X509Ref {
     #[corresponds(X509_get_issuer_name)]
     #[must_use]
     pub fn issuer_name(&self) -> &X509NameRef {
+        // SAFETY: the name is owned by the certificate and borrowed for `&self`; null panics before use.
         unsafe {
             let name = ffi::X509_get_issuer_name(self.as_ptr());
             X509NameRef::from_const_ptr_opt(name).expect("issuer name must not be null")
@@ -358,6 +395,8 @@ impl X509Ref {
 
     #[corresponds(X509_get_pubkey)]
     pub fn public_key(&self) -> Result<PKey<Public>, ErrorStack> {
+        // SAFETY: `X509_get_pubkey` returns null or a new reference to the key, and `PKey` takes
+        // ownership of that reference.
         unsafe {
             let pkey = cvt_p(ffi::X509_get_pubkey(self.as_ptr()))?;
             Ok(PKey::from_ptr(pkey))
@@ -366,6 +405,8 @@ impl X509Ref {
 
     #[corresponds(X509_digest)]
     pub fn digest(&self, hash_type: MessageDigest) -> Result<DigestBytes, ErrorStack> {
+        // SAFETY: `digest.buf` holds EVP_MAX_MD_SIZE bytes, the bound on any digest `X509_digest`
+        // writes, and `len` receives the written length.
         unsafe {
             let mut digest = DigestBytes {
                 buf: [0; ffi::EVP_MAX_MD_SIZE as usize],
@@ -392,6 +433,8 @@ impl X509Ref {
     #[corresponds(X509_getm_notAfter)]
     #[must_use]
     pub fn not_after(&self) -> &Asn1TimeRef {
+        // SAFETY: the time is owned by the certificate and borrowed for `&self`; the null check runs
+        // before use, and the result is only read.
         unsafe {
             let date = X509_getm_notAfter(self.as_ptr());
             assert!(!date.is_null());
@@ -402,6 +445,8 @@ impl X509Ref {
     #[corresponds(X509_getm_notBefore)]
     #[must_use]
     pub fn not_before(&self) -> &Asn1TimeRef {
+        // SAFETY: the time is owned by the certificate and borrowed for `&self`; the null check runs
+        // before use, and the result is only read.
         unsafe {
             let date = X509_getm_notBefore(self.as_ptr());
             assert!(!date.is_null());
@@ -412,6 +457,8 @@ impl X509Ref {
     #[corresponds(X509_get0_signature)]
     #[must_use]
     pub fn signature(&self) -> &Asn1BitStringRef {
+        // SAFETY: `get0` stores a pointer owned by the certificate, borrowed for `&self`; the null
+        // check runs before use.
         unsafe {
             let mut signature = ptr::null();
             X509_get0_signature(&mut signature, ptr::null_mut(), self.as_ptr());
@@ -423,6 +470,8 @@ impl X509Ref {
     #[corresponds(X509_get0_signature)]
     #[must_use]
     pub fn signature_algorithm(&self) -> &X509AlgorithmRef {
+        // SAFETY: `get0` stores a pointer owned by the certificate, borrowed for `&self`; the null
+        // check runs before use.
         unsafe {
             let mut algor = ptr::null();
             X509_get0_signature(ptr::null_mut(), &mut algor, self.as_ptr());
@@ -433,6 +482,7 @@ impl X509Ref {
 
     #[corresponds(X509_check_issued)]
     pub fn issued(&self, subject: &X509Ref) -> X509VerifyResult {
+        // SAFETY: both certificates are live for the call, which only reads them.
         unsafe {
             let r = ffi::X509_check_issued(self.as_ptr(), subject.as_ptr());
             X509VerifyError::from_raw(r)
@@ -444,12 +494,15 @@ impl X509Ref {
     where
         T: HasPublic,
     {
+        // SAFETY: `self` and `key` are live for the call, which only reads them.
         unsafe { cvt_n(ffi::X509_verify(self.as_ptr(), key.as_ptr())).map(|n| n != 0) }
     }
 
     #[corresponds(X509_get_serialNumber)]
     #[must_use]
     pub fn serial_number(&self) -> &Asn1IntegerRef {
+        // SAFETY: the serial number is owned by the certificate and borrowed for `&self`; the null
+        // check runs before use.
         unsafe {
             let r = ffi::X509_get_serialNumber(self.as_ptr());
             assert!(!r.is_null());
@@ -458,6 +511,8 @@ impl X509Ref {
     }
 
     pub fn check_host(&self, host: &str) -> Result<bool, ErrorStack> {
+        // SAFETY: the host pointer and `host.len()` describe the same `&str`, and a null peername
+        // output is allowed.
         unsafe {
             cvt_n(ffi::X509_check_host(
                 self.as_ptr(),
@@ -474,6 +529,7 @@ impl X509Ref {
     pub fn check_ip_asc(&self, address: &str) -> Result<bool, ErrorStack> {
         let c_str = CString::new(address).map_err(ErrorStack::internal_error)?;
 
+        // SAFETY: `c_str` is a NUL-terminated copy of `address` that outlives the call.
         unsafe { cvt_n(ffi::X509_check_ip_asc(self.as_ptr(), c_str.as_ptr(), 0)).map(|n| n == 1) }
     }
 
@@ -494,6 +550,7 @@ impl ToOwned for X509Ref {
     type Owned = X509;
 
     fn to_owned(&self) -> X509 {
+        // SAFETY: `X509_up_ref` adds the reference that the new owned `X509` releases on drop.
         unsafe {
             X509_up_ref(self.as_ptr());
             X509::from_ptr(self.as_ptr())
@@ -596,6 +653,9 @@ impl X509Extension {
         let name = CString::new(name).map_err(ErrorStack::internal_error)?;
         let value = CString::new(value).map_err(ErrorStack::internal_error)?;
         let mut ctx;
+        // SAFETY: `ctx` is zeroed and filled by `X509V3_set_ctx` before use and lives to the end of the
+        // function; `conf`, `context`, `name` and `value` outlive the call, which returns a new owned
+        // extension or null.
         unsafe {
             ffi::init();
             let conf = conf.map_or(ptr::null_mut(), ConfRef::as_ptr);
@@ -631,6 +691,9 @@ impl X509Extension {
     ) -> Result<X509Extension, ErrorStack> {
         let value = CString::new(value).map_err(ErrorStack::internal_error)?;
         let mut ctx;
+        // SAFETY: `ctx` is zeroed and filled by `X509V3_set_ctx` before use and lives to the end of the
+        // function; `conf`, `context` and `value` outlive the call, which returns a new owned extension
+        // or null.
         unsafe {
             ffi::init();
             let conf = conf.map_or(ptr::null_mut(), ConfRef::as_ptr);
@@ -664,6 +727,8 @@ impl X509Extension {
         value: *mut c_void,
     ) -> Result<X509Extension, ErrorStack> {
         ffi::init();
+        // SAFETY: the caller guarantees `value` points to the structure that `nid` names;
+        // `X509V3_EXT_i2d` encodes it without taking ownership and returns a new owned extension or null.
         unsafe {
             cvt_p(ffi::X509V3_EXT_i2d(nid.as_raw(), critical as _, value))
                 .map(|p| X509Extension::from_ptr(p))
@@ -682,6 +747,7 @@ pub struct X509NameBuilder(X509Name);
 
 impl X509NameBuilder {
     pub fn new() -> Result<X509NameBuilder, ErrorStack> {
+        // SAFETY: `X509_NAME_new` returns a new owned name or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
             cvt_p(ffi::X509_NAME_new()).map(|p| X509NameBuilder(X509Name::from_ptr(p)))
@@ -690,6 +756,8 @@ impl X509NameBuilder {
 
     #[corresponds(X509_NAME_add_entry_by_txt)]
     pub fn append_entry_by_text(&mut self, field: &str, value: &str) -> Result<(), ErrorStack> {
+        // SAFETY: `field` is a NUL-terminated CString alive for the call, and the value pointer and
+        // `try_int(value.len())` describe the same slice, which BoringSSL copies.
         unsafe {
             let field = CString::new(field).map_err(ErrorStack::internal_error)?;
             cvt(ffi::X509_NAME_add_entry_by_txt(
@@ -768,6 +836,8 @@ impl<'a> Iterator for X509NameEntries<'a> {
     type Item = &'a X509NameEntryRef;
 
     fn next(&mut self) -> Option<&'a X509NameEntryRef> {
+        // SAFETY: `self.loc` is below the entry count or an index returned by
+        // `X509_NAME_get_index_by_NID`, so the entry is owned by the name and lives for `'a`.
         unsafe {
             match self.nid {
                 Some(nid) => {
@@ -804,6 +874,7 @@ impl X509NameEntryRef {
     #[corresponds(X509_NAME_ENTRY_get_data)]
     #[must_use]
     pub fn data(&self) -> &Asn1StringRef {
+        // SAFETY: the data is owned by the entry and borrowed for `&self`.
         unsafe {
             let data = ffi::X509_NAME_ENTRY_get_data(self.as_ptr());
             Asn1StringRef::from_ptr(data)
@@ -813,6 +884,7 @@ impl X509NameEntryRef {
     #[corresponds(X509_NAME_ENTRY_get_object)]
     #[must_use]
     pub fn object(&self) -> &Asn1ObjectRef {
+        // SAFETY: the object is owned by the entry and borrowed for `&self`.
         unsafe {
             let object = ffi::X509_NAME_ENTRY_get_object(self.as_ptr());
             Asn1ObjectRef::from_ptr(object)
@@ -831,6 +903,7 @@ pub struct X509ReqBuilder(X509Req);
 impl X509ReqBuilder {
     #[corresponds(X509_REQ_new)]
     pub fn new() -> Result<X509ReqBuilder, ErrorStack> {
+        // SAFETY: `X509_REQ_new` returns a new owned request or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
             cvt_p(ffi::X509_REQ_new()).map(|p| X509ReqBuilder(X509Req::from_ptr(p)))
@@ -839,11 +912,13 @@ impl X509ReqBuilder {
 
     #[corresponds(X509_REQ_set_version)]
     pub fn set_version(&mut self, version: i32) -> Result<(), ErrorStack> {
+        // SAFETY: `self.0` is a live request exclusively borrowed through `&mut self`.
         unsafe { cvt(ffi::X509_REQ_set_version(self.0.as_ptr(), version.into())) }
     }
 
     #[corresponds(X509_REQ_set_subject_name)]
     pub fn set_subject_name(&mut self, subject_name: &X509NameRef) -> Result<(), ErrorStack> {
+        // SAFETY: both pointers are live for the call, and BoringSSL copies the name.
         unsafe {
             cvt(ffi::X509_REQ_set_subject_name(
                 self.0.as_ptr(),
@@ -857,11 +932,14 @@ impl X509ReqBuilder {
     where
         T: HasPublic,
     {
+        // SAFETY: both pointers are live for the call, and BoringSSL does not take ownership of `key`.
         unsafe { cvt(ffi::X509_REQ_set_pubkey(self.0.as_ptr(), key.as_ptr())) }
     }
 
     #[must_use]
     pub fn x509v3_context<'a>(&'a self, conf: Option<&'a ConfRef>) -> X509v3Context<'a> {
+        // SAFETY: all-zero is a valid X509V3_CTX before `X509V3_set_ctx` fills it, and the request and
+        // conf pointers live for `'a`, which `X509v3Context<'a>` carries.
         unsafe {
             let mut ctx = mem::zeroed();
 
@@ -887,6 +965,8 @@ impl X509ReqBuilder {
     where
         T: HasPrivate,
     {
+        // SAFETY: `self.0`, `key` and `hash` are live for the call, and signing writes only into the
+        // request borrowed through `&mut self`.
         unsafe {
             cvt(ffi::X509_REQ_sign(
                 self.0.as_ptr(),
@@ -946,12 +1026,15 @@ impl X509ReqRef {
     #[corresponds(X509_REQ_get_version)]
     #[must_use]
     pub fn version(&self) -> i32 {
+        // SAFETY: `self.as_ptr()` is a live request for the call, which only reads it.
         unsafe { X509_REQ_get_version(self.as_ptr()) as i32 }
     }
 
     #[corresponds(X509_REQ_get_subject_name)]
     #[must_use]
     pub fn subject_name(&self) -> &X509NameRef {
+        // SAFETY: the name is owned by the request and borrowed for `&self`; the null check runs
+        // before use.
         unsafe {
             let name = X509_REQ_get_subject_name(self.as_ptr());
             assert!(!name.is_null());
@@ -964,11 +1047,14 @@ impl X509ReqRef {
     where
         T: HasPublic,
     {
+        // SAFETY: `self` and `key` are live for the call, which only reads them.
         unsafe { cvt_n(ffi::X509_REQ_verify(self.as_ptr(), key.as_ptr())).map(|n| n != 0) }
     }
 
     #[corresponds(X509_REQ_get_extensions)]
     pub fn extensions(&self) -> Result<Stack<X509Extension>, ErrorStack> {
+        // SAFETY: `X509_REQ_get_extensions` returns null or a new owned STACK_OF(X509_EXTENSION),
+        // matching `Stack<X509Extension>`.
         unsafe {
             let extensions = cvt_p(ffi::X509_REQ_get_extensions(self.as_ptr()))?;
             Ok(Stack::from_ptr(extensions))
@@ -999,6 +1085,9 @@ impl fmt::Display for X509VerifyError {
 impl Error for X509VerifyError {}
 
 impl X509VerifyError {
+    /// # Safety
+    ///
+    /// `err` must be an `X509_V_*` verification result code from BoringSSL.
     pub unsafe fn from_raw(err: c_int) -> X509VerifyResult {
         if err == ffi::X509_V_OK {
             Ok(())
@@ -1019,6 +1108,7 @@ impl X509VerifyError {
     pub fn error_string(&self) -> &'static str {
         ffi::init();
 
+        // SAFETY: `X509_verify_cert_error_string` returns a static NUL-terminated string for every code.
         unsafe {
             let s = ffi::X509_verify_cert_error_string(c_long::from(self.0));
             CStr::from_ptr(s).to_str().unwrap_or_default()
@@ -1048,6 +1138,8 @@ impl GeneralName {
         value: &[u8],
     ) -> Result<GeneralName, ErrorStack> {
         ffi::init();
+        // SAFETY: `gn` and `s` are new owned objects; `s` copies `value` with its own length and moves
+        // into the `d` union of `gn`, which frees it; the caller matches `asn1_type` to `type_`.
         unsafe {
             let gn = GeneralName::from_ptr(cvt_p(ffi::GENERAL_NAME_new())?);
             (*gn.as_ptr()).type_ = type_;
@@ -1061,22 +1153,27 @@ impl GeneralName {
     }
 
     pub(crate) fn new_email(email: &[u8]) -> Result<GeneralName, ErrorStack> {
+        // SAFETY: GEN_EMAIL holds an IA5String, matching `Asn1Type::IA5STRING`.
         unsafe { GeneralName::new(ffi::GEN_EMAIL, Asn1Type::IA5STRING, email) }
     }
 
     pub(crate) fn new_dns(dns: &[u8]) -> Result<GeneralName, ErrorStack> {
+        // SAFETY: GEN_DNS holds an IA5String, matching `Asn1Type::IA5STRING`.
         unsafe { GeneralName::new(ffi::GEN_DNS, Asn1Type::IA5STRING, dns) }
     }
 
     pub(crate) fn new_uri(uri: &[u8]) -> Result<GeneralName, ErrorStack> {
+        // SAFETY: GEN_URI holds an IA5String, matching `Asn1Type::IA5STRING`.
         unsafe { GeneralName::new(ffi::GEN_URI, Asn1Type::IA5STRING, uri) }
     }
 
     pub(crate) fn new_ip(ip: IpAddr) -> Result<GeneralName, ErrorStack> {
         match ip {
+            // SAFETY: GEN_IPADD holds an OCTET STRING of address bytes, matching `Asn1Type::OCTET_STRING`.
             IpAddr::V4(addr) => unsafe {
                 GeneralName::new(ffi::GEN_IPADD, Asn1Type::OCTET_STRING, &addr.octets())
             },
+            // SAFETY: GEN_IPADD holds an OCTET STRING of address bytes, matching `Asn1Type::OCTET_STRING`.
             IpAddr::V6(addr) => unsafe {
                 GeneralName::new(ffi::GEN_IPADD, Asn1Type::OCTET_STRING, &addr.octets())
             },
@@ -1086,6 +1183,8 @@ impl GeneralName {
 
 impl GeneralNameRef {
     fn ia5_string(&self, ffi_type: c_int) -> Option<&str> {
+        // SAFETY: the `d.ia5` union field is read only after `type_` matches the requested IA5String
+        // variant; the string is owned by `self` and borrowed for `&self`.
         unsafe {
             if (*self.as_ptr()).type_ != ffi_type {
                 return None;
@@ -1114,6 +1213,8 @@ impl GeneralNameRef {
 
     #[must_use]
     pub fn ipaddress(&self) -> Option<&[u8]> {
+        // SAFETY: the `d.ip` union field is read only after `type_` is GEN_IPADD; the string is owned
+        // by `self` and borrowed for `&self`.
         unsafe {
             if (*self.as_ptr()).type_ != ffi::GEN_IPADD {
                 return None;
@@ -1155,6 +1256,8 @@ foreign_type_and_impl_send_sync! {
 impl X509AlgorithmRef {
     #[must_use]
     pub fn object(&self) -> &Asn1ObjectRef {
+        // SAFETY: `X509_ALGOR_get0` stores a pointer owned by the algorithm, borrowed for `&self`; the
+        // null check runs before use.
         unsafe {
             let mut oid = ptr::null();
             X509_ALGOR_get0(&mut oid, ptr::null_mut(), ptr::null_mut(), self.as_ptr());
@@ -1174,6 +1277,8 @@ foreign_type_and_impl_send_sync! {
 impl X509ObjectRef {
     #[must_use]
     pub fn x509(&self) -> Option<&X509Ref> {
+        // SAFETY: `get0` returns null when the object is not a certificate, or a certificate owned by
+        // the object, borrowed for `&self`.
         unsafe {
             let ptr = X509_OBJECT_get0_X509(self.as_ptr());
             if ptr.is_null() {
@@ -1200,6 +1305,8 @@ use crate::ffi::X509_OBJECT_get0_X509;
 
 #[allow(bad_style)]
 unsafe fn X509_OBJECT_free(x: *mut ffi::X509_OBJECT) {
+    // SAFETY: the caller passes an owned X509_OBJECT; its contents are freed before the struct
+    // itself, each exactly once.
     unsafe {
         ffi::X509_OBJECT_free_contents(x);
         ffi::OPENSSL_free(x.cast());
@@ -1207,5 +1314,6 @@ unsafe fn X509_OBJECT_free(x: *mut ffi::X509_OBJECT) {
 }
 
 unsafe fn get_new_x509_store_ctx_idx(f: ffi::CRYPTO_EX_free) -> c_int {
+    // SAFETY: `f` frees this index's values, and null argp, new and dup callbacks are allowed.
     unsafe { ffi::X509_STORE_CTX_get_ex_new_index(0, ptr::null_mut(), ptr::null_mut(), None, f) }
 }

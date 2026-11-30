@@ -56,6 +56,7 @@ foreign_type_and_impl_send_sync! {
 impl X509VerifyParam {
     #[corresponds(X509_VERIFY_PARAM_new)]
     pub fn new() -> Result<Self, ErrorStack> {
+        // SAFETY: `X509_VERIFY_PARAM_new` returns a new owned parameter set or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
             let handle = cvt_p(ffi::X509_VERIFY_PARAM_new())?;
@@ -67,6 +68,7 @@ impl X509VerifyParam {
 impl X509VerifyParamRef {
     #[corresponds(X509_VERIFY_PARAM_set_hostflags)]
     pub fn set_hostflags(&mut self, hostflags: X509CheckFlags) {
+        // SAFETY: `self.as_ptr()` is a live parameter set exclusively borrowed through `&mut self`.
         unsafe {
             ffi::X509_VERIFY_PARAM_set_hostflags(self.as_ptr(), hostflags.bits());
         }
@@ -75,12 +77,15 @@ impl X509VerifyParamRef {
     #[corresponds(X509_VERIFY_PARAM_get_flags)]
     #[must_use]
     pub fn flags(&self) -> X509VerifyFlags {
+        // SAFETY: `self.as_ptr()` is a live parameter set for the borrow of `self`, and the call only reads it.
         let bits = unsafe { ffi::X509_VERIFY_PARAM_get_flags(self.as_ptr()) };
         X509VerifyFlags::from_bits_retain(bits)
     }
 
     #[corresponds(X509_VERIFY_PARAM_set1_host)]
     pub fn set_host(&mut self, host: &str) -> Result<(), ErrorStack> {
+        // SAFETY: `raw_host` is never empty, so its pointer is valid, and `host.len()` bytes of it are
+        // readable (zero for an empty host); BoringSSL copies the name.
         unsafe {
             let raw_host = if host.is_empty() { "\0" } else { host };
             cvt(ffi::X509_VERIFY_PARAM_set1_host(
@@ -93,6 +98,8 @@ impl X509VerifyParamRef {
 
     #[corresponds(X509_VERIFY_PARAM_set1_ip)]
     pub fn set_ip(&mut self, ip: IpAddr) -> Result<(), ErrorStack> {
+        // SAFETY: `buf` holds 16 bytes and `len` is 4 or 16, so BoringSSL reads only within `buf` and
+        // copies the address.
         unsafe {
             let mut buf = [0; 16];
             let len = match ip {
