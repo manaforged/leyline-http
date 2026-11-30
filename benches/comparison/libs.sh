@@ -112,7 +112,9 @@ if [ "$PROFILE" != bare ]; then
     versions "$lib" | grep -qx "$CMP_CHROME" || { echo "$lib has no Chrome $CMP_CHROME profile; it has: $(versions "$lib" | sort -n | paste -sd' ')" >&2; exit 1; }
   done
 fi
-OUT=$C/results/${TAG:-$(date -u +%F)-libs-$PROTO-$PROFILE-timeout-$TIMEOUT}; mkdir -p "$OUT"
+OUT=$C/results/${TAG:-$(date -u +%F)-libs-$PROTO-$PROFILE-timeout-$TIMEOUT}
+[ -z "$(ls -A "$OUT" 2>/dev/null)" ] || die "$OUT already holds results; pick a new TAG"
+mkdir -p "$OUT"
 
 CP=$(ls "$C"/java-client/lib/*.jar 2>/dev/null | paste -sd:)
 declare -A CMD=(
