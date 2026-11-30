@@ -411,8 +411,11 @@ impl BBRv2NetworkModel {
 
         // `bandwidth_latest` and `inflight_latest` only increased within a
         // round.
-        if sample.sample_max_bandwidth > Some(self.bandwidth_latest) {
-            self.bandwidth_latest = sample.sample_max_bandwidth.unwrap();
+        if let Some(max_bandwidth) = sample
+            .sample_max_bandwidth
+            .filter(|bw| *bw > self.bandwidth_latest)
+        {
+            self.bandwidth_latest = max_bandwidth;
         }
 
         if sample.sample_max_inflight > self.inflight_latest {
@@ -446,13 +449,11 @@ impl BBRv2NetworkModel {
             }
 
             if self.bytes_lost_in_round > 0 {
-                if self.bandwidth_lo.is_none() {
-                    self.bandwidth_lo = Some(self.max_bandwidth());
-                }
+                let bandwidth_lo = self.bandwidth_lo.unwrap_or_else(|| self.max_bandwidth());
 
                 self.bandwidth_lo = Some(
                     self.bandwidth_latest
-                        .max(self.bandwidth_lo.unwrap() * (1.0 - params.beta)),
+                        .max(bandwidth_lo * (1.0 - params.beta)),
                 );
 
                 if self.inflight_lo == usize::MAX {
@@ -568,9 +569,9 @@ impl BBRv2NetworkModel {
         congestion_event: &BBRv2CongestionEvent,
         params: &Params,
     ) -> bool {
-        if congestion_event.sample_min_rtt.is_none() {
+        let Some(sample_min_rtt) = congestion_event.sample_min_rtt else {
             return false;
-        }
+        };
 
         if congestion_event.event_time
             < self.min_rtt_filter.min_rtt_timestamp + params.probe_rtt_period
@@ -578,10 +579,8 @@ impl BBRv2NetworkModel {
             return false;
         }
 
-        self.min_rtt_filter.force_update(
-            congestion_event.sample_min_rtt.unwrap(),
-            congestion_event.event_time,
-        );
+        self.min_rtt_filter
+            .force_update(sample_min_rtt, congestion_event.event_time);
 
         true
     }

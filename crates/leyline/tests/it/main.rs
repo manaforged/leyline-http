@@ -1,3 +1,7 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test] fns"
+)]
 mod core_support {
     pub mod forward;
     pub mod wait;

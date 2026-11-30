@@ -21,6 +21,10 @@ use crate::string::OpensslString;
 use crate::{cvt, cvt_p};
 use openssl_macros::corresponds;
 
+const BN_ALLOC_FAILED: &str = "BigNum allocation failure";
+const BN_CTX_ALLOC_FAILED: &str = "BigNumContext allocation failure";
+const BN_DIV_FAILED: &str = "BigNum division by zero or allocation failure";
+
 /// Options for the most significant bits of a randomly generated `BigNum`.
 pub struct MsbOption(c_int);
 
@@ -534,75 +538,91 @@ macro_rules! delegate {
     };
 }
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Add<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn add(self, oth: &BigNumRef) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.checked_add(self, oth).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_add(self, oth)
+            .expect("BigNum addition result too large or allocation failure");
         r
     }
 }
 
 delegate!(Add, add);
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Sub<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn sub(self, oth: &BigNumRef) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.checked_sub(self, oth).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_sub(self, oth)
+            .expect("BigNum subtraction result too large or allocation failure");
         r
     }
 }
 
 delegate!(Sub, sub);
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Mul<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn mul(self, oth: &BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_mul(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_mul(self, oth, &mut ctx)
+            .expect("BigNum multiplication result too large or allocation failure");
         r
     }
 }
 
 delegate!(Mul, mul);
 
+/// # Panics
+/// Panics if `oth` is zero or allocation fails.
 impl<'b> Div<&'b BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn div(self, oth: &'b BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_div(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_div(self, oth, &mut ctx).expect(BN_DIV_FAILED);
         r
     }
 }
 
 delegate!(Div, div);
 
+/// # Panics
+/// Panics if `oth` is zero or allocation fails.
 impl<'b> Rem<&'b BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn rem(self, oth: &'b BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_rem(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_rem(self, oth, &mut ctx).expect(BN_DIV_FAILED);
         r
     }
 }
 
 delegate!(Rem, rem);
 
+/// # Panics
+/// Panics if `n` is negative, the result is too large for a BIGNUM, or allocation fails.
 impl Shl<i32> for &BigNumRef {
     type Output = BigNum;
 
     fn shl(self, n: i32) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.lshift(self, n).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.lshift(self, n)
+            .expect("BigNum shift by a negative count, result too large or allocation failure");
         r
     }
 }
@@ -615,12 +635,15 @@ impl Shl<i32> for &BigNum {
     }
 }
 
+/// # Panics
+/// Panics if `n` is negative or allocation fails.
 impl Shr<i32> for &BigNumRef {
     type Output = BigNum;
 
     fn shr(self, n: i32) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.rshift(self, n).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.rshift(self, n)
+            .expect("BigNum shift by a negative count or allocation failure");
         r
     }
 }
@@ -633,11 +656,13 @@ impl Shr<i32> for &BigNum {
     }
 }
 
+/// # Panics
+/// Panics if allocation fails.
 impl Neg for &BigNumRef {
     type Output = BigNum;
 
     fn neg(self) -> BigNum {
-        self.to_owned().unwrap().neg()
+        self.to_owned().expect(BN_ALLOC_FAILED).neg()
     }
 }
 

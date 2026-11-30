@@ -151,11 +151,11 @@ impl PacketKey {
                 nonce[..].as_ptr(),     // nonce
                 nonce.len(),            // nonce_len
                 base.cast_const(),      // inp
-                in_len,                     // in_len
-                extra_in_ptr,               // extra_in
-                extra_in_len,               // extra_in_len
-                ad.as_ptr(),                // ad
-                ad.len(),                   // ad_len
+                in_len,                 // in_len
+                extra_in_ptr,           // extra_in
+                extra_in_len,           // extra_in_len
+                ad.as_ptr(),            // ad
+                ad.len(),               // ad_len
             )
         };
 
@@ -230,12 +230,8 @@ impl HeaderProtectionKey {
                 // is at least 16 bytes (checked above), and `block` is 16 writable bytes.
                 unsafe { AES_ecb_encrypt(sample.as_ptr(), block.as_mut_ptr(), aes_key as _, 1) };
 
-                // Downsize the encrypted block to the size of the header
-                // protection mask.
-                //
-                // The length of the slice will always match the size of
-                // `HeaderProtectionMask` so the `unwrap()` is safe.
-                let new_mask = HeaderProtectionMask::try_from(&block[..HP_MASK_LEN]).unwrap();
+                let new_mask = HeaderProtectionMask::try_from(&block[..HP_MASK_LEN])
+                    .expect("invariant: the slice is HP_MASK_LEN bytes, the mask's array length");
                 Ok(new_mask)
             }
 

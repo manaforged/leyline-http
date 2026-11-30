@@ -1,7 +1,6 @@
 use foreign_types::{ForeignType, ForeignTypeRef};
 use libc::{c_int, c_long, c_void};
 use openssl_macros::corresponds;
-use std::convert::TryInto;
 use std::error::Error;
 use std::ffi::{CStr, CString};
 use std::fmt;
@@ -772,9 +771,12 @@ impl X509NameBuilder {
         }
     }
 
+    /// # Panics
+    /// Panics if BoringSSL fails to encode or re-parse the built name.
     #[must_use]
     pub fn build(self) -> X509Name {
-        X509Name::from_der(&self.0.to_der().unwrap()).unwrap()
+        let der = self.0.to_der().expect("X509Name DER encoding failed");
+        X509Name::from_der(&der).expect("X509Name DER re-parse failed")
     }
 }
 
@@ -1141,12 +1143,12 @@ impl GeneralName {
         // SAFETY: `gn` and `s` are new owned objects; `s` copies `value` with its own length and moves
         // into the `d` union of `gn`, which frees it; the caller matches `asn1_type` to `type_`.
         unsafe {
+            let len = try_int(value.len())?;
             let gn = GeneralName::from_ptr(cvt_p(ffi::GENERAL_NAME_new())?);
             (*gn.as_ptr()).type_ = type_;
             let s = cvt_p(ffi::ASN1_STRING_type_new(asn1_type.as_raw()))?;
-            ffi::ASN1_STRING_set(s, value.as_ptr().cast(), value.len().try_into().unwrap());
-
             (*gn.as_ptr()).d.ptr = s.cast();
+            cvt(ffi::ASN1_STRING_set(s, value.as_ptr().cast(), len))?;
 
             Ok(gn)
         }

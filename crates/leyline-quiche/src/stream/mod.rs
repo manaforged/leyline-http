@@ -603,6 +603,10 @@ impl<F: BufFactory> StreamMap<F> {
     /// This should only be called when Stream::is_complete() returns true for
     /// the given stream.
     pub fn collect(&mut self, stream_id: u64, local: bool) {
+        let Some(s) = self.streams.remove(&stream_id) else {
+            return;
+        };
+
         if !local {
             // If the stream was created by the peer, give back a max streams
             // credit.
@@ -613,8 +617,6 @@ impl<F: BufFactory> StreamMap<F> {
                 self.local_max_streams_uni_next = self.local_max_streams_uni_next.saturating_add(1);
             }
         }
-
-        let s = self.streams.remove(&stream_id).unwrap();
 
         self.remove_readable(&s.priority_key);
 

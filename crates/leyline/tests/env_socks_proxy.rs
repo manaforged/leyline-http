@@ -1,4 +1,8 @@
 #![cfg(not(feature = "socks"))]
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test] fns"
+)]
 
 use leyline::Session;
 use leyline::testing;

@@ -256,10 +256,12 @@ static INDEXES: LazyLock<Mutex<HashMap<TypeId, c_int>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static SSL_INDEXES: LazyLock<Mutex<HashMap<TypeId, c_int>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+const BIO_ALLOC_FAILED: &str = "BIO_new allocation failure";
+pub(crate) const EX_INDEX_INVARIANT: &str = "invariant: CRYPTO_get_ex_new_index_ex fails only on allocation failure or past INT_MAX indexes, and the crate creates one index per static or type";
 static SESSION_CTX_INDEX: LazyLock<Index<Ssl, SslContext>> =
-    LazyLock::new(|| Ssl::new_ex_index().unwrap());
+    LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 static X509_FLAG_INDEX: LazyLock<Index<SslContext, bool>> =
-    LazyLock::new(|| SslContext::new_ex_index().unwrap());
+    LazyLock::new(|| SslContext::new_ex_index().expect(EX_INDEX_INVARIANT));
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct SniError(c_int);
@@ -1139,7 +1141,11 @@ impl SslContext {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .entry(TypeId::of::<T>())
-                .or_insert_with(|| SslContext::new_ex_index::<T>().unwrap().as_raw());
+                .or_insert_with(|| {
+                    SslContext::new_ex_index::<T>()
+                        .expect(EX_INDEX_INVARIANT)
+                        .as_raw()
+                });
             Index::from_raw(idx)
         }
     }
@@ -1540,7 +1546,7 @@ impl Ssl {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .entry(TypeId::of::<T>())
-                .or_insert_with(|| Ssl::new_ex_index::<T>().unwrap().as_raw());
+                .or_insert_with(|| Ssl::new_ex_index::<T>().expect(EX_INDEX_INVARIANT).as_raw());
             Index::from_raw(idx)
         }
     }
@@ -2206,10 +2212,13 @@ impl<S: Read + Write> SslStream<S> {
     /// # Safety
     ///
     /// `ssl` must be a valid `SSL` pointer with no BIO attached, and the caller hands its reference to the returned stream.
+    ///
+    /// # Panics
+    /// Panics if BoringSSL cannot allocate the stream's BIO.
     pub unsafe fn from_raw_parts(ssl: *mut ffi::SSL, stream: S) -> Self {
         // SAFETY: the caller guarantees `ssl` is a valid `SSL*` whose reference `Ssl` now owns.
         let ssl = unsafe { Ssl::from_ptr(ssl) };
-        Self::new(ssl, stream).unwrap()
+        Self::new(ssl, stream).expect(BIO_ALLOC_FAILED)
     }
 
     pub fn read_uninit(&mut self, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
@@ -2415,9 +2424,11 @@ impl<S> SslStreamBuilder<S>
 where
     S: Read + Write,
 {
+    /// # Panics
+    /// Panics if BoringSSL cannot allocate the stream's BIO.
     pub fn new(ssl: Ssl, stream: S) -> Self {
         Self {
-            inner: SslStream::new(ssl, stream).unwrap(),
+            inner: SslStream::new(ssl, stream).expect(BIO_ALLOC_FAILED),
         }
     }
 

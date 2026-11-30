@@ -26,6 +26,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(leyline_unstable_bssl)", "
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"

@@ -40,7 +40,7 @@ fn rejects_te_in_responses_because_only_requests_may_carry_it() {
             ],
             prevalidated,
         );
-        assert!(ok.is_ok());
+        ok.expect("a head without trailers parses");
 
         for bad in [
             &b"trailers"[..],

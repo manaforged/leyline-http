@@ -272,7 +272,14 @@ impl RsaPrivateKeyBuilder {
         // SAFETY: `RSA_new` returns an owned key or null, which `cvt_p` rejects; `Rsa` then owns it and frees it on drop, also on error.
         let rsa = unsafe { Rsa::from_ptr(cvt_p(ffi::RSA_new())?) };
         // SAFETY: `rsa` is live; on success `RSA_set0_key` takes ownership of `n`, `e`, `d`, so they are forgotten only then.
-        unsafe { cvt(RSA_set0_key(rsa.as_ptr(), n.as_ptr(), e.as_ptr(), d.as_ptr()))? };
+        unsafe {
+            cvt(RSA_set0_key(
+                rsa.as_ptr(),
+                n.as_ptr(),
+                e.as_ptr(),
+                d.as_ptr(),
+            ))?
+        };
         mem::forget((n, e, d));
         Ok(RsaPrivateKeyBuilder { rsa })
     }

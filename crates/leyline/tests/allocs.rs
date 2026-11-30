@@ -1,3 +1,7 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test] fns"
+)]
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 

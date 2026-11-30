@@ -18,6 +18,8 @@ use crate::ffi::{
     _STACK as OPENSSL_STACK,
 };
 
+const INDEX_OUT_OF_BOUNDS: &str = "index out of bounds";
+
 pub trait Stackable: ForeignType {
     type StackType;
 }
@@ -273,17 +275,21 @@ impl<T: Stackable> StackRef<T> {
     }
 }
 
+/// # Panics
+/// Panics if `index` is out of bounds, like slice indexing.
 impl<T: Stackable> Index<usize> for StackRef<T> {
     type Output = T::Ref;
 
     fn index(&self, index: usize) -> &T::Ref {
-        self.get(index).unwrap()
+        self.get(index).expect(INDEX_OUT_OF_BOUNDS)
     }
 }
 
+/// # Panics
+/// Panics if `index` is out of bounds, like slice indexing.
 impl<T: Stackable> IndexMut<usize> for StackRef<T> {
     fn index_mut(&mut self, index: usize) -> &mut T::Ref {
-        self.get_mut(index).unwrap()
+        self.get_mut(index).expect(INDEX_OUT_OF_BOUNDS)
     }
 }
 

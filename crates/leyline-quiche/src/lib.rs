@@ -3367,22 +3367,18 @@ impl<F: BufFactory> Connection<F> {
             } else {
                 trace!("{} peer-initiated key update", self.trace_id);
 
-                aead_next = Some((
-                    self.crypto_ctx[epoch]
-                        .crypto_open
-                        .as_ref()
-                        .unwrap()
-                        .derive_next_packet_key()?,
-                    self.crypto_ctx[epoch]
-                        .crypto_seal
-                        .as_ref()
-                        .unwrap()
-                        .derive_next_packet_key()?,
-                ));
+                let open_next = self.crypto_ctx[epoch]
+                    .crypto_open
+                    .as_ref()
+                    .ok_or(Error::CryptoFail)?
+                    .derive_next_packet_key()?;
+                let seal_next = self.crypto_ctx[epoch]
+                    .crypto_seal
+                    .as_ref()
+                    .ok_or(Error::CryptoFail)?
+                    .derive_next_packet_key()?;
 
-                // `aead_next` is always `Some` at this point, so the
-                // `unwrap()` will never fail.
-                aead = &aead_next.as_ref().unwrap().0;
+                aead = &aead_next.insert((open_next, seal_next)).0;
             }
         }
 
@@ -3437,7 +3433,7 @@ impl<F: BufFactory> Connection<F> {
             let open_prev = self.crypto_ctx[epoch]
                 .crypto_open
                 .replace(open_next)
-                .unwrap();
+                .ok_or(Error::CryptoFail)?;
 
             let recv_path = self.paths.get_mut(recv_pid)?;
 

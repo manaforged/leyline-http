@@ -2,6 +2,7 @@ use super::mut_only::MutOnly;
 use super::{
     ClientHello, GetSessionPendingError, PrivateKeyMethod, PrivateKeyMethodError, SelectCertError,
     Ssl, SslAlert, SslContextBuilder, SslRef, SslSession, SslSignatureAlgorithm,
+    EX_INDEX_INVARIANT,
 };
 use crate::ex_data::Index;
 use std::convert::identity;
@@ -31,16 +32,16 @@ pub type BoxCustomVerifyFinish = Box<dyn FnOnce(&mut SslRef) -> Result<(), SslAl
 pub type ExDataFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 pub(crate) static TASK_WAKER_INDEX: LazyLock<Index<Ssl, Option<Waker>>> =
-    LazyLock::new(|| Ssl::new_ex_index().unwrap());
+    LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_CERT_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxSelectCertFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_PRIVATE_KEY_METHOD_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxPrivateKeyMethodFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_GET_SESSION_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxGetSessionFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 
 impl SslContextBuilder {
     pub fn set_async_select_certificate_callback<F>(&mut self, callback: F)
@@ -217,7 +218,10 @@ fn with_ex_data_future<H, R, T, E>(
     let mut ctx = Context::from_waker(&waker);
 
     if let Some(data @ Some(_)) = ssl.ex_data_mut(index).map(MutOnly::get_mut) {
-        let fut_result = into_result(ready!(data.as_mut().unwrap().as_mut().poll(&mut ctx)));
+        let fut = data
+            .as_mut()
+            .expect("invariant: the `data @ Some(_)` pattern matched");
+        let fut_result = into_result(ready!(fut.as_mut().poll(&mut ctx)));
 
         *data = None;
 

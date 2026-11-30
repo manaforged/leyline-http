@@ -3522,8 +3522,8 @@ pub mod testing {
 
         pub fn default_configs() -> Result<(crate::Config, Config)> {
             fn path_relative_to_manifest_dir(path: &str) -> String {
-                std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
-                    .unwrap()
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(path)
                     .to_string_lossy()
                     .into_owned()
             }

@@ -57,7 +57,12 @@ where
 
         let result = catch_unwind_ffi(|| {
             let pass_slice = slice::from_raw_parts_mut(buf.cast::<u8>(), size as usize);
-            callback.cb.take().unwrap()(pass_slice)
+            match callback.cb.take() {
+                Some(cb) => cb(pass_slice),
+                None => Err(ErrorStack::internal_error_str(
+                    "password callback invoked more than once",
+                )),
+            }
         });
 
         match result {
