@@ -70,11 +70,21 @@ while let Some(page) = crawl.next().await {
 
 ## Performance
 
-HTTP/2 requests per second for Leyline v0.3.0, measured on 2026-11-23 against a
-local origin on a Ryzen 9 9950X3D: verified TLS 1.3 over loopback, identical
-request headers, 10-byte response bodies. Medians of three runs; higher is
-better. Loopback with tiny bodies measures client overhead, not network
-throughput.
+API-shaped traffic, measured on 2026-11-30 at `b90abb9f` on a Ryzen 9 9950X3D: TLS 1.3 over loopback, 8 KiB or 32 KiB bodies, and six per-response headers (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`) that change on every response. The gateway rows also send a unique path and `x-request-id` per request and check both on every response. Requests per second, medians of three runs of three rounds; higher is better.
+
+| Workload | **Leyline** | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/2, 8 KiB, 8 connections × 256 in flight | **205,778** | 162,298 | 162,167 | 153,659 | — | 124,632 |
+| HTTP/2, 32 KiB, 8 × 256 | **133,524** | 114,645 | 113,011 | 111,601 | — | 90,602 |
+| HTTP/2 gateway, 8 KiB, 8 × 256 | **176,659** | 152,784 | 140,368 | 137,821 | — | 111,877 |
+| HTTP/1.1, 8 KiB, 64 parallel | **225,272** | — | 150,566 | 147,345 | 195,308 | 114,105 |
+| HTTP/1.1 gateway, 8 KiB, 64 parallel | **222,948** | — | 144,424 | 130,720 | — | 108,216 |
+
+Paired per-round ratios with 95% intervals over the three runs: Leyline is `1.26×` h2 `[1.18, 1.36]` on HTTP/2 8 KiB at `0.57×` the CPU per request, `1.19×` h2 `[1.10, 1.28]` at 32 KiB, `1.24×` h2 `[1.01, 1.52]` on the HTTP/2 gateway, `1.21×` fasthttp `[1.17, 1.25]` on HTTP/1.1, and `1.59×` hyper-util `[1.48, 1.70]` on the HTTP/1.1 gateway. At a fixed 10,000 HTTP/2 req/s with 8 KiB bodies, p99 latency is 220 µs, compared to 240 µs for h2, 283 µs for hyper-util, and 317 µs for reqwest. Receipts: `benches/comparison/results/2026-11-30-*`; reproduce with `benches/comparison/real-world.sh` and `gateway.sh`.
+
+Over an emulated WAN link (20 ms round trip, 2 ms jitter, 0.5% packet loss each way, `tc netem` in a network namespace; same 8 KiB dynamic-header workload, three runs of three rounds), the link is the ceiling and every client lands within its noise: HTTP/2 8 × 256 gives Leyline 9,235 req/s against 9,109 for h2 and 9,145 for Pingora, and HTTP/1.1 64 parallel gives 2,760 against 2,787 for reqwest. Leyline does that work with less CPU: `0.47×` Pingora's CPU per request on HTTP/2 `[0.469, 0.474]`, `0.41×` reqwest's on HTTP/1.1 `[0.396, 0.418]`, and `0.83×` h2's at a fixed 2,000 req/s, where p99 latency ties h2 (50.4 ms against 50.3 ms, ratio `1.001 [0.948, 1.057]`). Receipts: `benches/comparison/results/2026-11-30-wan10s-*`; reproduce with `benches/comparison/wan.sh` (Linux, needs `sudo` for the namespace).
+
+Peak client overhead, measured on 2026-11-23 with Leyline v0.3.0 on the same host: verified TLS 1.3 over loopback, identical request headers, 10-byte response bodies, medians of three runs. Tiny bodies isolate the client's per-request cost from body handling.
 
 <p align="center">
   <picture>

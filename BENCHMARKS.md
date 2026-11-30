@@ -1,6 +1,49 @@
 # Benchmarks
 
-Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3 over loopback, 10-byte response, medians of three runs). Each section links to its raw receipts; see [Method](#method) for CPU pinning, source hashes, peer versions, and reproduction commands.
+Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3, medians of three runs). The API-shaped and WAN sections use 8 or 32 KiB bodies with dynamic headers; the v0.3.0 sections use 10-byte responses over loopback. Each section links to its raw receipts; see [Method](#method) for CPU pinning, source hashes, peer versions, and reproduction commands.
+
+## API-shaped workloads (2026-11-30, `b90abb9f`)
+
+Every response carries six headers that change per response (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`). Gateway cells also send a unique path and `x-request-id` per request and check both on each response. Requests per second; medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
+
+### Loopback
+
+| Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/2, 8 KiB, 8 × 256 | **205,778** | 162,298 | 162,167 | 153,659 | — | 124,632 |
+| HTTP/2, 32 KiB, 8 × 256 | **133,524** | 114,645 | 113,011 | 111,601 | — | 90,602 |
+| HTTP/2 gateway, 8 KiB, 8 × 256 | **176,659** | 152,784 | 140,368 | 137,821 | — | 111,877 |
+| HTTP/1.1, 8 KiB, 64 parallel | **225,272** | — | 150,566 | 147,345 | 195,308 | 114,105 |
+| HTTP/1.1 gateway, 8 KiB, 64 parallel | **222,948** | — | 144,424 | 130,720 | — | 108,216 |
+
+| Comparison | req/s ratio | Note |
+| --- | --- | --- |
+| HTTP/2 8 KiB vs h2 | `1.26× [1.18, 1.36]` | `0.57×` CPU per request |
+| HTTP/2 32 KiB vs h2 | `1.19× [1.10, 1.28]` | |
+| HTTP/2 gateway vs h2 | `1.24× [1.01, 1.52]` | |
+| HTTP/1.1 8 KiB vs fasthttp | `1.21× [1.17, 1.25]` | |
+| HTTP/1.1 gateway vs hyper-util | `1.59× [1.48, 1.70]` | |
+
+Open loop at 10,000 HTTP/2 req/s, 8 KiB: p99 220 µs (Leyline), 240 µs (h2), 283 µs (hyper-util), 317 µs (reqwest).
+
+Receipts: `benches/comparison/results/2026-11-30-realworld-*` and `2026-11-30-gateway-*`. Reproduce: `benches/comparison/real-world.sh`, `benches/comparison/gateway.sh`.
+
+### Emulated WAN
+
+`tc netem` on loopback inside a network namespace: 10 ms delay each way (20 ms round trip), 2 ms jitter, 0.5% loss each way, 10 s measurement windows. Same 8 KiB dynamic-header workload.
+
+| Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/2, 8 × 256, req/s | 9,235 | 9,109 | 9,021 | 9,145 | — | 8,982 |
+| HTTP/2, CPU µs per request | **10.72** | 19.15 | 25.77 | 22.87 | — | 33.74 |
+| HTTP/1.1, 64 parallel, req/s | 2,760 | — | 2,709 | 2,767 | 2,667 | 2,787 |
+| HTTP/1.1, CPU µs per request | **8.58** | — | 14.53 | 15.82 | 16.65 | 20.65 |
+| HTTP/2 open loop 2,000 req/s, p99 ms | 50.4 | 50.3 | 49.7 | — | — | 49.6 |
+| HTTP/2 open loop 2,000 req/s, CPU µs per request | **23.93** | 28.68 | 37.83 | — | — | 51.09 |
+
+The link sets the ceiling, so throughput and p99 tie across clients: Leyline against the fastest rival is `0.995× [0.925, 1.070]` (Pingora, HTTP/2) and `0.982× [0.841, 1.148]` (reqwest, HTTP/1.1); open-loop p99 against h2 is `1.001× [0.948, 1.057]`. CPU per request does not tie: `0.47× [0.469, 0.474]` Pingora on HTTP/2, `0.41× [0.396, 0.418]` reqwest on HTTP/1.1, and `0.83× [0.802, 0.864]` h2 in the open-loop cell.
+
+Receipts: `benches/comparison/results/2026-11-30-wan10s-*`. Reproduce: `benches/comparison/wan.sh` (Linux, `sudo` for `ip netns` and `tc`).
 
 ## v0.3.0 measurements
 
