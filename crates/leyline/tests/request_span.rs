@@ -1,7 +1,3 @@
-#![allow(
-    clippy::unwrap_used,
-    reason = "integration test helpers outside #[test] fns"
-)]
 use std::sync::{Arc, Mutex};
 
 use leyline::Session;

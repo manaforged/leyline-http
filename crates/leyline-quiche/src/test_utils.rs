@@ -24,11 +24,6 @@
 // NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#![allow(
-    clippy::unwrap_used,
-    reason = "test harness shared with leyline tests through the internal feature"
-)]
-
 use super::*;
 
 use smallvec::smallvec;

@@ -70,7 +70,7 @@ while let Some(page) = crawl.next().await {
 
 ## Performance
 
-API-shaped traffic, measured on 2026-11-30 at `b90abb9f` on a Ryzen 9 9950X3D: TLS 1.3 over loopback, 8 KiB or 32 KiB bodies, and six per-response headers (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`) that change on every response. The gateway rows also send a unique path and `x-request-id` per request and check both on every response. Requests per second, medians of three runs of three rounds; higher is better.
+API-shaped traffic, measured on 2026-11-30 (UTC) at `b90abb9f` on a Ryzen 9 9950X3D: TLS 1.3 over loopback, 8 KiB or 32 KiB bodies, and six per-response headers (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`) that change on every response. The gateway rows also send a unique path and `x-request-id` per request and check both on every response. Requests per second, medians of three runs of three rounds; higher is better.
 
 | Workload | **Leyline** | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

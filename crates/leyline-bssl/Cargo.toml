@@ -32,7 +32,6 @@ path = "src/lib.rs"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
-unwrap_used = "deny"
 
 [package.metadata.upstream]
 repo = "cloudflare/boring"

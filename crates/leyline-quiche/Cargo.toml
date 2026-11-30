@@ -69,7 +69,6 @@ doctest = false
 [lints.clippy]
 all = { level = "allow", priority = -1 }
 undocumented_unsafe_blocks = "deny"
-unwrap_used = "deny"
 pedantic = { level = "allow", priority = -1 }
 style = { level = "allow", priority = -1 }
 correctness = { level = "allow", priority = -1 }
