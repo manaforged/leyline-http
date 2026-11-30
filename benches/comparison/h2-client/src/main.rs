@@ -1,9 +1,13 @@
 #[path = "../../gateway.rs"]
 mod gateway;
+#[path = "../../harness.rs"]
+mod harness;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
 mod paced_tokio;
+#[path = "../../rustls_ca.rs"]
+mod rustls_ca;
 
 use std::env;
 use std::fs;
@@ -13,71 +17,10 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use h2::client::SendRequest;
 use http::{Request, Uri};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, aws_lc_rs};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
-
-#[derive(Debug)]
-struct AcceptAny(Arc<CryptoProvider>);
-
-impl ServerCertVerifier for AcceptAny {
-    fn verify_server_cert(
-        &self,
-        _: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn tls(ca: Option<&[u8]>) -> ClientConfig {
-    let provider = Arc::new(aws_lc_rs::default_provider());
-    let builder = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("protocol versions");
-    match ca {
-        Some(ca) => {
-            let mut roots = RootCertStore::empty();
-            roots
-                .add(CertificateDer::from(ca.to_vec()))
-                .expect("CA certificate");
-            builder.with_root_certificates(roots).with_no_client_auth()
-        }
-        None => builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
-            .with_no_client_auth(),
-    }
-}
 
 struct Conn {
     send: SendRequest<Bytes>,
@@ -244,33 +187,14 @@ async fn close(conn: Conn) {
     conn.task.await.expect("connection task");
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 #[tokio::main]
 async fn main() {
     tokio::spawn(run()).await.expect("client task");
 }
 
 async fn run() {
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
-    let expected: Arc<[u8]> = match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    };
+    let ca = harness::ca();
+    let expected = harness::expected_body();
     let args: Vec<String> = env::args().collect();
     let url = args
         .get(1)
@@ -278,7 +202,7 @@ async fn run() {
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
     let uri: Uri = url.parse().expect("url");
     let base_req = build_request(&uri);
-    let mut config = tls(ca.as_deref());
+    let mut config = rustls_ca::client_config(&ca);
     config.alpn_protocols = vec![b"h2".to_vec()];
     let tls = TlsConnector::from(Arc::new(config));
 
@@ -289,7 +213,7 @@ async fn run() {
         close(conn).await;
         println!(
             "EQUIV h2 status={status} fnv={:016x} len={}",
-            fnv1a(&body),
+            harness::fnv1a(&body),
             body.len()
         );
         return;

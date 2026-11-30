@@ -16,7 +16,6 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod cores;
 
 use std::env;
-use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -27,7 +26,7 @@ use leyline_cmp_client::{
     WINDOW_WARM, expected_body, fnv1a, session_builder, version, window_line,
 };
 
-fn build(ca: Option<&[u8]>, stages: Option<Arc<Stages>>) -> Session {
+fn build(ca: &[u8], stages: Option<Arc<Stages>>) -> Session {
     let mut b = session_builder(ca);
     if let Some(stages) = stages {
         b = b.trace(stages);
@@ -73,7 +72,7 @@ fn main() {
 }
 
 async fn run() {
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
+    let ca = leyline_cmp_client::ca();
     let expected = expected_body();
     let args: Vec<String> = std::env::args().collect();
     let url = args
@@ -92,7 +91,7 @@ async fn run() {
     }
 }
 
-async fn trace_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
+async fn trace_mode(ca: Vec<u8>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
     let n: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1000);
     assert!(n > 0);
     let stages = Arc::new(Stages::default());
@@ -100,7 +99,7 @@ async fn trace_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
     let started = Instant::now();
     for _ in 0..n {
         let started = Instant::now();
-        let session = build(ca.as_deref(), Some(Arc::clone(&stages)));
+        let session = build(&ca, Some(Arc::clone(&stages)));
         build_ns += started.elapsed().as_nanos();
         let response = session
             .get(url.as_str())
@@ -125,8 +124,8 @@ async fn trace_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
     return;
 }
 
-async fn print_mode(ca: Option<Vec<u8>>, _expected: Arc<[u8]>, _args: Vec<String>, url: String) {
-    let resp = build(ca.as_deref(), None)
+async fn print_mode(ca: Vec<u8>, _expected: Arc<[u8]>, _args: Vec<String>, url: String) {
+    let resp = build(&ca, None)
         .get(url.as_str())
         .send()
         .await
@@ -135,8 +134,8 @@ async fn print_mode(ca: Option<Vec<u8>>, _expected: Arc<[u8]>, _args: Vec<String
     return;
 }
 
-async fn equiv_mode(ca: Option<Vec<u8>>, _expected: Arc<[u8]>, _args: Vec<String>, url: String) {
-    let resp = build(ca.as_deref(), None)
+async fn equiv_mode(ca: Vec<u8>, _expected: Arc<[u8]>, _args: Vec<String>, url: String) {
+    let resp = build(&ca, None)
         .get(url.as_str())
         .send()
         .await
@@ -151,17 +150,16 @@ async fn equiv_mode(ca: Option<Vec<u8>>, _expected: Arc<[u8]>, _args: Vec<String
     return;
 }
 
-async fn paced_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
+async fn paced_mode(ca: Vec<u8>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
     let plan = paced::Plan::from_args(&args).expect("paced arguments");
     if let Some(threads) = cores::threads(paced::connections()) {
-        let rows = tokio::task::block_in_place(|| {
-            cores::run_paced(threads, plan, &url, ca.as_deref(), &expected)
-        });
+        let rows =
+            tokio::task::block_in_place(|| cores::run_paced(threads, plan, &url, &ca, &expected));
         paced::report(&plan, rows);
         return;
     }
     let sessions: Vec<Session> = (0..paced::connections())
-        .map(|_| build(ca.as_deref(), None))
+        .map(|_| build(&ca, None))
         .collect();
     for session in &sessions {
         let resp = session
@@ -192,7 +190,7 @@ async fn paced_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
     paced::report(&plan, rows);
 }
 
-async fn window_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
+async fn window_mode(ca: Vec<u8>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
     let seconds: f64 = args.get(3).and_then(|s| s.parse().ok()).expect("seconds");
     let streams: usize = args.get(4).and_then(|s| s.parse().ok()).expect("streams");
     let connections: usize = env::var("CMP_CONNECTIONS")
@@ -200,9 +198,7 @@ async fn window_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
         .max(1);
-    let sessions: Vec<Session> = (0..connections)
-        .map(|_| build(ca.as_deref(), None))
-        .collect();
+    let sessions: Vec<Session> = (0..connections).map(|_| build(&ca, None)).collect();
     for session in &sessions {
         let resp = session
             .get(url.as_str())
@@ -256,7 +252,7 @@ async fn window_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>
     return;
 }
 
-async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
+async fn bench_mode(ca: Vec<u8>, expected: Arc<[u8]>, args: Vec<String>, url: String) {
     let warm_n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let cold_n: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200);
     let conc_n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(20000);
@@ -267,9 +263,7 @@ async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
         .max(1);
-    let sessions: Vec<Session> = (0..connections)
-        .map(|_| build(ca.as_deref(), None))
-        .collect();
+    let sessions: Vec<Session> = (0..connections).map(|_| build(&ca, None)).collect();
     let session = sessions[0].clone();
     let response = session.get(url.as_str()).send().await.expect("warmup");
     assert_eq!(response.status().as_u16(), 200);
@@ -317,9 +311,7 @@ async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
     let (conc_rps, mut conc_us) = match cores::threads(connections) {
         Some(threads) => {
             drop((session, sessions));
-            tokio::task::block_in_place(|| {
-                cores::run(threads, conc_c, per, &url, ca.as_deref(), &expected)
-            })
+            tokio::task::block_in_place(|| cores::run(threads, conc_c, per, &url, &ca, &expected))
         }
         None => {
             let gateway = cores::gateway();
@@ -361,13 +353,13 @@ async fn bench_mode(ca: Option<Vec<u8>>, expected: Arc<[u8]>, args: Vec<String>,
     );
 
     let start = Instant::now();
-    let reconnect = env::var_os("CMP_RECONNECT").map(|_| build(ca.as_deref(), None));
+    let reconnect = env::var_os("CMP_RECONNECT").map(|_| build(&ca, None));
     for _ in 0..cold_n {
         let fresh;
         let client = match &reconnect {
             Some(client) => client,
             None => {
-                fresh = build(ca.as_deref(), None);
+                fresh = build(&ca, None);
                 &fresh
             }
         };

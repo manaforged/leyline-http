@@ -9,7 +9,6 @@ TAG_PREFIX=${TAG_PREFIX:-$(date -u +%F)}
 RUNS=${RUNS:-3}
 ROUNDS=${ROUNDS:-4}
 PACED_ROUNDS=${PACED_ROUNDS:-3}
-TARGET_MS=${TARGET_MS:-500}
 STOP_REF=${STOP_REF:-leyline}
 TIMEOUT=${TIMEOUT:-30s}
 BUILD=${BUILD:-1}
@@ -17,23 +16,8 @@ SERVER_CPUS=${SERVER_CPUS:-}
 CLIENT_CPUS=${CLIENT_CPUS:-}
 RENDER_CHARTS=${RENDER_CHARTS:-1}
 
-if [ -z "${CMP_CA:-}" ] && [ -f "$C/pki/ca.der" ]; then
-  export CMP_CA=$C/pki/ca.der CMP_CERT=$C/pki/server.der CMP_KEY=$C/pki/server-key.der
-fi
-[ -n "${CMP_CA:-}" ] || { echo "set CMP_CA, CMP_CERT, and CMP_KEY (see BENCHMARKS.md#reproduce)" >&2; exit 1; }
-
-if git -C "$ROOT" rev-parse --short HEAD >/dev/null 2>&1; then
-  git -C "$ROOT" rev-parse --short HEAD > "$C/SOURCE"
-fi
-
 if [ "$BUILD" = 1 ]; then
-  (cd .. && cargo build --release -q --example origin && cp target/release/examples/origin comparison/bin/server)
-  (cd leyline-client && cargo build --release -q && cp target/release/leyline-cmp-client ../bin/leyline && cp target/release/leyline-blocking ../bin/leyline-blocking)
-  for lib in hyper h2 reqwest wreq ureq curl; do
-    (cd "$lib-client" && cargo build --release -q && b=$lib-cmp-client && { [ -f "target/release/$b" ] || b=$lib; } && cp "target/release/$b" "../bin/$lib")
-  done
-  (cd go && go build -o ../bin/nethttp ./nethttp && go build -o ../bin/fasthttp ./fasthttp && go build -o ../bin/tlsclient ./tlsclient)
-  bash "$C/source-hash.sh" "$ROOT" > "$C/bin/leyline.source_hash"
+  BUILD=only PROTO=h2 LIBS="leyline hyper h2 reqwest wreq ureq curl nethttp fasthttp tlsclient" bash "$C/libs.sh"
 fi
 
 run_suite() {
@@ -47,7 +31,7 @@ run_suite() {
 CACHE="$C/results/${TAG_PREFIX}-clients-h2.sized"; : > "$CACHE"
 for run in $(seq 1 "$RUNS"); do
   run_suite "${TAG_PREFIX}-clients-h2-r$run" \
-    PROFILE=bare PROTO=h2 ROUNDS="$ROUNDS" TARGET_MS="$TARGET_MS" STOP_REF="$STOP_REF" \
+    PROFILE=bare PROTO=h2 ROUNDS="$ROUNDS" STOP_REF="$STOP_REF" \
     SIZED_CACHE="$CACHE" \
     LIBS="leyline leyline-cores hyper reqwest curl nethttp h2"
 done
@@ -59,7 +43,7 @@ python3 "$C/libs-table.py" "$C"/results/"${TAG_PREFIX}"-clients-h2-r*/rows.txt -
 CACHE="$C/results/${TAG_PREFIX}-browser-h2.sized"; : > "$CACHE"
 for run in $(seq 1 "$RUNS"); do
   run_suite "${TAG_PREFIX}-browser-h2-r$run" \
-    PROFILE=chrome146 PROTO=h2 ROUNDS="$ROUNDS" TARGET_MS="$TARGET_MS" STOP_REF="$STOP_REF" \
+    PROFILE=chrome146 PROTO=h2 ROUNDS="$ROUNDS" STOP_REF="$STOP_REF" \
     SIZED_CACHE="$CACHE" \
     LIBS="leyline wreq tlsclient"
 done
@@ -71,7 +55,7 @@ python3 "$C/libs-table.py" "$C"/results/"${TAG_PREFIX}"-browser-h2-r*/rows.txt -
 CACHE="$C/results/${TAG_PREFIX}-clients-h1.sized"; : > "$CACHE"
 for run in $(seq 1 "$RUNS"); do
   run_suite "${TAG_PREFIX}-clients-h1-r$run" \
-    PROFILE=bare PROTO=h1 ROUNDS="$ROUNDS" TARGET_MS="$TARGET_MS" STOP_REF="$STOP_REF" \
+    PROFILE=bare PROTO=h1 ROUNDS="$ROUNDS" STOP_REF="$STOP_REF" \
     SIZED_CACHE="$CACHE" \
     LIBS="leyline leyline-cores leyline-blocking fasthttp nethttp hyper reqwest curl ureq"
 done
@@ -83,7 +67,7 @@ python3 "$C/libs-table.py" "$C"/results/"${TAG_PREFIX}"-clients-h1-r*/rows.txt -
 CACHE="$C/results/${TAG_PREFIX}-h1-long.sized"; : > "$CACHE"
 for run in $(seq 1 "$RUNS"); do
   run_suite "${TAG_PREFIX}-h1-long-r$run" \
-    PROFILE=bare PROTO=h1 ROUNDS="$ROUNDS" TARGET_MS="$TARGET_MS" STOP_REF="$STOP_REF" \
+    PROFILE=bare PROTO=h1 ROUNDS="$ROUNDS" STOP_REF="$STOP_REF" \
     SIZED_CACHE="$CACHE" CELLS="8par:1:8:1000000 64par:1:64:1000000" \
     LIBS="leyline leyline-cores leyline-blocking fasthttp nethttp hyper"
 done

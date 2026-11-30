@@ -27,8 +27,8 @@ def build():
         browser=BROWSER,
         protocol=PROTO,
         trust_env=False,
-        verify=bool(CA),
-        ca_files=[CA] if CA else None,
+        verify=True,
+        ca_files=[CA],
         headers=HEADERS,
     )
 

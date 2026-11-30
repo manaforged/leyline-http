@@ -2,6 +2,7 @@
 # profile.sh LIB...: per-request counters, cycles by layer, hot functions, allocations and (IBS=1) load sources.
 set -uo pipefail
 C=$(cd "$(dirname "$0")" && pwd); cd "$C"
+source "$C/config.sh"; source "$C/pki.sh"; pki_ensure || exit 1
 PROTO=${PROTO:-h2}; export CMP_PROTO=$PROTO CMP_TLS=${CMP_TLS:-matched} CMP_HEADERS=${CMP_HEADERS:-$C/request-headers.tsv}
 if [ "$PROTO" = h1 ]; then SHAPE=${SHAPE:-1:64:200000}; else SHAPE=${SHAPE:-8:8:200000}; fi
 IFS=: read -r CONNS STREAMS N <<<"$SHAPE"

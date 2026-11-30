@@ -1,5 +1,4 @@
 use std::env;
-use std::fs;
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -9,7 +8,7 @@ use leyline_cmp_client::{
     WINDOW_WARM, expected_body, fnv1a, session_builder, version, window_line,
 };
 
-fn build(ca: Option<&[u8]>) -> Session {
+fn build(ca: &[u8]) -> Session {
     Session::new(session_builder(ca)).expect("leyline blocking session builds")
 }
 
@@ -31,7 +30,7 @@ fn check(session: &Session, url: &str, expected: &[u8]) {
 }
 
 fn main() {
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
+    let ca = leyline_cmp_client::ca();
     let expected = expected_body();
     let args: Vec<String> = env::args().collect();
     let url = args
@@ -40,7 +39,7 @@ fn main() {
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
 
     if args.get(2).map(|s| s.as_str()) == Some("equiv") {
-        let session = build(ca.as_deref());
+        let session = build(&ca);
         let (status, _, body) = fetch(&session, &url);
         println!(
             "EQUIV leyline-blocking status={status} fnv={:016x} len={}",
@@ -65,7 +64,7 @@ fn main() {
                     Arc::clone(&opened),
                 );
                 thread::spawn(move || {
-                    let session = build(ca.as_deref());
+                    let session = build(&ca);
                     check(&session, &url, &expected);
                     ready.wait();
                     let open = *opened.wait();
@@ -103,7 +102,7 @@ fn main() {
         .unwrap_or(64)
         .max(1);
 
-    let session = build(ca.as_deref());
+    let session = build(&ca);
     check(&session, &url, &expected);
     let mut warm_us: Vec<u32> = Vec::with_capacity(warm_n);
     let start = Instant::now();
@@ -135,7 +134,7 @@ fn main() {
                 Arc::clone(&ready),
             );
             thread::spawn(move || {
-                let session = build(ca.as_deref());
+                let session = build(&ca);
                 check(&session, &url, &expected);
                 ready.wait();
                 let mut lat = Vec::with_capacity(per);
@@ -167,7 +166,7 @@ fn main() {
 
     let start = Instant::now();
     for _ in 0..cold_n {
-        check(&build(ca.as_deref()), &url, &expected);
+        check(&build(&ca), &url, &expected);
     }
     let cold_rps = cold_n as f64 / start.elapsed().as_secs_f64();
 

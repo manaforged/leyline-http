@@ -13,10 +13,6 @@ TAG_PREFIX=${TAG_PREFIX:-$(date -u +%F)-realworld}
 ROUNDS=${ROUNDS:-3}
 BUILD=${BUILD:-1}
 
-if [ -z "${CMP_CA:-}" ] && [ -f "$C/pki/ca.der" ]; then
-  export CMP_CA=$C/pki/ca.der CMP_CERT=$C/pki/server.der CMP_KEY=$C/pki/server-key.der
-fi
-
 echo "=== 1. Dynamic-header 8 KiB API (HTTP/2 8x256) ==="
 CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD="$BUILD" ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
   CELLS="dyn8k:8:256:40000" LIBS="${LIBS_H2:-leyline pingora h2 hyper reqwest}" \

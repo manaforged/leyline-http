@@ -1,12 +1,16 @@
+#[path = "../../harness.rs"]
+mod harness;
+
 use std::env;
 use std::fs;
-use std::sync::Arc;
 use std::time::Duration;
 
 use leyline::{Browser, Protocol, Session, SessionBuilder, Timeout, Tls};
 
+pub use harness::{WINDOW_WARM, ca, expected_body, fnv1a, window_line};
+
 /// Configures a session from the CMP_* environment the comparison harness sets.
-pub fn session_builder(ca: Option<&[u8]>) -> SessionBuilder {
+pub fn session_builder(ca: &[u8]) -> SessionBuilder {
     let browser = match env::var("LEYLINE_CHROME").unwrap_or_default().as_str() {
         "bare" => None,
         "" => Some(Browser::Chrome152),
@@ -37,17 +41,13 @@ pub fn session_builder(ca: Option<&[u8]>) -> SessionBuilder {
         b = b.tcp_busy_poll(Duration::from_micros(us));
     }
     let ktls = env::var("CMP_KTLS").is_ok_and(|v| v == "1");
-    if let Some(ca) = ca {
-        b = b.tls(
-            Tls::new()
-                .system_roots(false)
-                .env_roots(false)
-                .ca_der(ca)
-                .ktls(ktls),
-        );
-    } else {
-        b = b.tls(Tls::new().danger_accept_invalid_certs(true).ktls(ktls));
-    }
+    b = b.tls(
+        Tls::new()
+            .system_roots(false)
+            .env_roots(false)
+            .ca_der(ca)
+            .ktls(ktls),
+    );
     if let Some(timeout) = timeout() {
         b = b.timeout(timeout);
     }
@@ -109,44 +109,4 @@ pub fn version() -> leyline::http::Version {
     } else {
         leyline::http::Version::HTTP_2
     }
-}
-
-/// Hashes a body for the harness equivalence check.
-pub fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
-/// Returns the body every response must carry.
-pub fn expected_body() -> Arc<[u8]> {
-    match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    }
-}
-
-/// Time every window-mode task spends before its counted window opens.
-pub const WINDOW_WARM: std::time::Duration = std::time::Duration::from_millis(300);
-
-/// Formats a window-mode result from each task's completions inside the window.
-pub fn window_line(counts: &[u64], seconds: f64) -> String {
-    let total: u64 = counts.iter().sum();
-    format!(
-        "WINDOW rps={:.1} tasks={} task_min={} task_max={}",
-        total as f64 / seconds,
-        counts.len(),
-        counts.iter().min().copied().unwrap_or(0),
-        counts.iter().max().copied().unwrap_or(0)
-    )
 }

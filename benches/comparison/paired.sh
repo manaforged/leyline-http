@@ -16,6 +16,7 @@
 # no CA: h2load does not verify peer certificates.
 set -euo pipefail
 cd "$(dirname "$0")"
+C=$(pwd); source "$C/config.sh"; source "$C/pki.sh"; [ -n "${TARGET_URL:-}" ] || pki_ensure || exit 1
 
 ROUNDS="${ROUNDS:-20}"
 CONC="${CONC:-20000}"

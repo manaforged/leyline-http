@@ -293,7 +293,7 @@ def parse_paired_ratios(path: pathlib.Path, target_cell: str) -> dict[str, tuple
             run: dict[tuple[str, str], dict[str, tuple[float, float]]] = collections.defaultdict(dict)
             for line in row_file.read_text().splitlines():
                 p = line.split()
-                if len(p) != 11 or p[1] != target_cell:
+                if len(p) not in (11, 12) or p[1] != target_cell:
                     continue
                 dn = int(p[7]) - int(p[3])
                 rps = dn * 1e9 / (int(p[10]) - int(p[6]))

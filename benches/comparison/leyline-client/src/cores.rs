@@ -28,7 +28,7 @@ pub fn run(
     tasks: usize,
     per: usize,
     url: &str,
-    ca: Option<&[u8]>,
+    ca: &[u8],
     expected: &Arc<[u8]>,
 ) -> (f64, Vec<u32>) {
     let ready = Arc::new(Barrier::new(threads + 1));
@@ -163,13 +163,7 @@ async fn run_paced_core(
 }
 
 /// Runs an open-loop paced schedule across `threads` single-threaded runtimes via `run_per_core_with`.
-pub fn run_paced(
-    threads: usize,
-    plan: Plan,
-    url: &str,
-    ca: Option<&[u8]>,
-    expected: &Arc<[u8]>,
-) -> Batch {
+pub fn run_paced(threads: usize, plan: Plan, url: &str, ca: &[u8], expected: &Arc<[u8]>) -> Batch {
     let ready = Arc::new(Barrier::new(threads + 1));
     let go = Arc::new(Barrier::new(threads + 1));
     let start = Arc::new(OnceLock::new());

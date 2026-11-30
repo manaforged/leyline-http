@@ -2,7 +2,7 @@ import { Client, Pool } from 'undici';
 import { caPem, requestHeaders, run } from './harness.mjs';
 
 const ca = caPem();
-const tls = ca ? { ca } : { rejectUnauthorized: false };
+const tls = { ca };
 const h1 = process.env.CMP_PROTO === 'h1';
 const headers = requestHeaders();
 const concC = Number.parseInt(process.argv[6] ?? '', 10) || 64;

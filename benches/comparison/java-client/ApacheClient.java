@@ -10,9 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
 import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
@@ -23,7 +21,6 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
-import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.HttpVersion;
 import org.apache.hc.core5.http.ProtocolVersion;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
@@ -32,7 +29,6 @@ import org.apache.hc.core5.io.CloseMode;
 public class ApacheClient {
     static final String NAME = "apache-httpclient";
     static SSLContext ssl;
-    static boolean verify;
     static boolean h1;
     static byte[] expected;
     static String url;
@@ -46,34 +42,25 @@ public class ApacheClient {
 
     static void initTls() throws Exception {
         String ca = System.getenv("CMP_CA");
-        verify = ca != null;
-        ssl = SSLContext.getInstance("TLS");
-        TrustManager[] trust;
-        if (verify) {
-            X509Certificate cert;
-            try (FileInputStream in = new FileInputStream(ca)) {
-                cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
-            }
-            KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-            ks.load(null, null);
-            ks.setCertificateEntry("ca", cert);
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(ks);
-            trust = tmf.getTrustManagers();
-        } else {
-            trust = new TrustManager[] {new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            }};
+        if (ca == null) {
+            System.err.println("CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script");
+            System.exit(2);
         }
-        ssl.init(null, trust, new SecureRandom());
+        ssl = SSLContext.getInstance("TLS");
+        X509Certificate cert;
+        try (FileInputStream in = new FileInputStream(ca)) {
+            cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+        ks.load(null, null);
+        ks.setCertificateEntry("ca", cert);
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(ks);
+        ssl.init(null, tmf.getTrustManagers(), new SecureRandom());
     }
 
     static ClientTlsStrategyBuilder tls() {
-        ClientTlsStrategyBuilder b = ClientTlsStrategyBuilder.create().setSslContext(ssl);
-        if (!verify) b.setHostnameVerifier(NoopHostnameVerifier.INSTANCE);
-        return b;
+        return ClientTlsStrategyBuilder.create().setSslContext(ssl);
     }
 
     static Client build() {
