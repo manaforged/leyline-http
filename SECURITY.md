@@ -32,14 +32,21 @@ Security fixes go to the latest 0.3.x release.
 - A session file from an untrusted source. A file that `Session::load` reads
   sets the cookies, TLS session tickets, and proxy of the session, so whoever
   writes it controls the session.
-- Vulnerabilities in upstream BoringSSL or quiche. Report them to the
-  upstream project.
 
-## Bundled BoringSSL and quiche
+## Bundled BoringSSL, TLS 1.3 record layer, and quiche
 
 `leyline-bssl-sys` builds BoringSSL from source, pinned to the
 `boringssl_revision` in a Chrome stable release's DEPS. See
 [`crates/leyline-bssl-sys/PROVENANCE.md`](crates/leyline-bssl-sys/PROVENANCE.md)
-for the commit, the carried patches, and the build notes.
+for the commit, the carried patches, and the build notes. Security reports
+affecting the bundled BoringSSL or quiche forks are in scope and will be
+patched or updated in a release.
+
+After the BoringSSL TLS 1.3 handshake, `0007-leyline-record-takeover.patch`
+exports the negotiated traffic secrets to a Rust TLS 1.3 record layer
+(`crates/leyline-bssl/src/records.rs`) for zero-copy `open_into` decryption,
+KeyUpdate handling, and optional Linux kTLS (`SOL_TLS`) offload. That record
+layer is unit- and integration-tested (including live 35-rotation KeyUpdate
+tests on Linux) but is not yet covered by Kani proofs or fuzz targets.
 
 A scheduled and maintainer-dispatched workflow (`release-watch.yml`) checks the forked crates and the pinned BoringSSL revision against upstream security advisories. It also lists each OpenSSL advisory published since the `since` date in `crates/leyline-bssl-sys/Cargo.toml`, because BoringSSL shares code with OpenSSL, and opens an issue for each one not yet reviewed. The reviewed advisories and their outcome are in `crates/leyline-bssl-sys/Cargo.toml`. `PROVENANCE.md` records the pinned revision and the carried patches.

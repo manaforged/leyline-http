@@ -411,40 +411,17 @@ Each client uses its own recommended pooled setup, with the limits raised where 
 
 ## Limits
 
-- One machine. The HTTP/2 tables ran over loopback only, which removes network latency, so they show client CPU cost.
-- One response size (10 bytes). Large bodies measure decompression and copy
-  cost, which this table does not cover.
+- One machine. The HTTP/2 and HTTP/1.1 loopback tables remove network latency, so they isolate client CPU cost; the Emulated WAN tables add 20 ms RTT, 2 ms jitter, and 1% loss via Linux `tc netem` over a `veth` pair.
+- The 2026-11-23 baseline tables used 10-byte static responses; the API-shaped, Gateway, and Emulated WAN tables cover 8 KiB and 32 KiB bodies with dynamic per-request/per-response headers.
 - HTTP/3 is not compared here.
 
 ## Reproduce
 
 You need Linux, Rust 1.96 or later, Go 1.26 or later, Python 3, `taskset`,
-and OpenSSL.
+`perf`, `tc`, `ip`, and OpenSSL. Install other runtimes only for the clients selected in `LIBS`.
 
-1. From `benches/comparison`, create a test CA and a server certificate for `127.0.0.1`:
+1. From `benches/comparison`, run a suite: `bash real-world.sh`, `bash gateway.sh`, or `bash wan.sh` (the WAN suite needs passwordless `sudo` for its network namespace). `libs.sh` runs `pki.sh`, which creates a test CA, a server certificate for every address the origin is dialed at, and a wrong-name certificate under `pki/`. Every client verifies the origin against that CA and exits when `CMP_CA` is missing.
+2. Before it measures, the run starts an origin signed by an unknown issuer and an origin with the wrong name, and stops if any client accepts either one.
+3. Server and client run on separate L3 domains with an idle gate, each window lasts at least 5 s, a discarded warm-up round runs first, and the client order rotates each round. `SERVER_CPUS` and `CLIENT_CPUS` override the CPU sets.
 
-   ```bash
-   mkdir -p pki && cd pki
-   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=leyline-cmp-ca" \
-     -keyout ca-key.pem -out ca.pem
-   openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" \
-     -keyout server-key.pem -out server.csr
-   printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' > leaf.ext
-   openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
-     -days 30 -extfile leaf.ext -out server.pem
-   openssl x509 -in ca.pem -outform DER -out ca.der
-   openssl x509 -in server.pem -outform DER -out server.der
-   openssl pkcs8 -topk8 -nocrypt -in server-key.pem -outform DER -out server-key.der
-   cd ..
-   ```
-
-2. Run the client-library comparison from `benches/comparison`. It also needs `perf`. Install other runtimes only for the clients selected in `LIBS`:
-
-   ```bash
-   CMP_CA=$PWD/pki/ca.der CMP_CERT=$PWD/pki/server.der CMP_KEY=$PWD/pki/server-key.der \
-     SERVER_CPUS=0-6,16-22 CLIENT_CPUS=8-15,24-31 ./libs.sh
-   ```
-
-3. Run the HTTP/1.1 comparison with `PROTO=h1 ROUNDS=10`. For the delayed link, put the origin in a network namespace joined to the host by a veth pair with `tc qdisc add dev <veth> root netem delay 50us` on each end, issue a server certificate that also covers the namespace address, and set `SERVER_NETNS=<namespace>` and `SERVER_ADDR=<address>:0`.
-
-`libs.sh` builds the selected clients, checks their response bodies and request headers, and writes `rows.txt`, `table.txt`, and `receipts.txt` to `results/<date>-libs-<protocol>-<profile>-timeout-<timeout>/`. The receipts record versions, binary hashes, host state, TLS mode, certificate verification, and the CA hash. `LIBS`, `CELLS`, `ROUNDS`, `PROFILE`, `TIMEOUT`, and `TAG` override the defaults. The table tool refuses to pool runs with different or unknown trust settings.
+`libs.sh` builds the selected clients, checks their response bodies and request headers, and writes `rows.txt`, `table.txt`, `receipts.txt`, `headers.txt`, `tls.txt`, `order.txt`, `gate.txt`, `rss.txt`, `conns.txt`, and for WAN `qdisc.txt` to `results/<date>-libs-<protocol>-<profile>-timeout-<timeout>/`. The receipts record versions, binary hashes, host state, TLS mode, certificate verification, and the CA hash. `LIBS`, `CELLS`, `ROUNDS`, `PROFILE`, `TIMEOUT`, and `TAG` override the defaults. The table tool refuses to pool runs with different or unknown trust settings.

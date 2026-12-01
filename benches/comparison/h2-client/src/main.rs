@@ -131,8 +131,14 @@ async fn exchange(
         );
     }
     let status = resp.status().as_u16();
+    let cap = resp
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
     let mut body = resp.into_body();
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity(cap);
     while let Some(chunk) = body.data().await {
         let chunk = chunk.expect("body");
         body.flow_control()

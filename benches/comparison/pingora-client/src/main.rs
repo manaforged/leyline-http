@@ -162,7 +162,13 @@ async fn exchange(
     }
     let status = head.status.as_u16();
     let got = head.version;
-    let mut body = BytesMut::new();
+    let cap = head
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = BytesMut::with_capacity(cap);
     while let Some(chunk) = session.read_response_body().await.expect("body") {
         body.extend_from_slice(&chunk);
     }

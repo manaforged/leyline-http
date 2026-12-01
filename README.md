@@ -7,7 +7,7 @@
 
 Leyline is a fast async HTTP/1.1, HTTP/2, and HTTP/3 client for Rust. Sessions, cookies, proxies, crawling, resumable downloads, and browser TLS profiles all come built in.
 
-- HTTP/1.1, HTTP/2, and HTTP/3 over BoringSSL, with a thread-per-core mode (`run_per_core`)
+- HTTP/1.1, HTTP/2, and HTTP/3 over BoringSSL (with a Rust TLS 1.3 record layer after handshake; see [SECURITY.md](SECURITY.md)), with a thread-per-core mode (`run_per_core`)
 - Sessions with shared connections, cookies, caching, and optional blocking use
 - Encrypted DNS (RFC 8484 DoH) and TLS 1.3 Encrypted Client Hello (ECH) with automatic retry recovery
 - mTLS (PEM and PKCS#12), certificate pinning, Unix domain sockets, interface and local-IP binding, and rotating HTTP/HTTPS/SOCKS5 proxy pools with custom proxy headers
@@ -70,7 +70,7 @@ while let Some(page) = crawl.next().await {
 
 ## Performance
 
-API-shaped traffic, measured on 2026-11-30 (UTC) at `b90abb9f` on a Ryzen 9 9950X3D: TLS 1.3 over loopback, 8 KiB or 32 KiB bodies, and six per-response headers (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`) that change on every response. The gateway rows also send a unique path and `x-request-id` per request and check both on every response. Requests per second, medians of three runs of three rounds; higher is better.
+API-shaped traffic, measured on 2026-11-30 (UTC) at `b90abb9f` on a Ryzen 9 9950X3D: TLS 1.3 over loopback, 8 KiB or 32 KiB bodies, and six per-response headers (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`) that change on every response. The gateway rows also send a unique path and `x-request-id` per request and check non-empty `x-request-id` and `etag` headers on every response. Requests per second, medians of three runs of three rounds; higher is better.
 
 | Workload | **Leyline** | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
