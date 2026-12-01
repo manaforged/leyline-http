@@ -2,48 +2,48 @@
 
 Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3, medians of three runs). The API-shaped and WAN sections use 8 or 32 KiB bodies with dynamic headers; the v0.3.0 sections use 10-byte responses over loopback. Each section links to its raw receipts; see [Method](#method) for CPU pinning, source hashes, peer versions, and reproduction commands.
 
-## API-shaped workloads (2026-11-30, `b90abb9f`)
+## API-shaped workloads (2026-12-01, `2d6997ba`)
 
-Every response carries six headers (`x-request-id` and `etag` change per response, `date` updates every 1,000 responses, and `cache-control`, `x-cache`, and `vary` are constant). Gateway cells also send a unique path and `x-request-id` per request and check non-empty `x-request-id` and `etag` headers on each response. Requests per second; medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
+Every response carries six headers (`x-request-id` and `etag` change per response, `date` updates every 1,000 responses, and `cache-control`, `x-cache`, and `vary` are constant). Gateway cells also send a unique path and `x-request-id` per request and check non-empty `x-request-id` and `etag` headers on each response. Verified TLS 1.3 (`TLS_AES_128_GCM_SHA256`, `X25519`), uniform 30 s timeout, origin pinned to CPUs `2-7,18-23` (CCD 0), clients pinned to CPUs `8-13,24-29` (CCD 1). Medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
 
 ### Loopback
 
-| Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| Workload | Leyline (`req/s` / `µs CPU`) | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HTTP/2, 8 KiB, 8 × 256 | **205,778** | 162,298 | 162,167 | 153,659 | — | 124,632 |
-| HTTP/2, 32 KiB, 8 × 256 | **133,524** | 114,645 | 113,011 | 111,601 | — | 90,602 |
-| HTTP/2 gateway, 8 KiB, 8 × 256 | **176,659** | 152,784 | 140,368 | 137,821 | — | 111,877 |
-| HTTP/1.1, 8 KiB, 64 parallel | **225,272** | — | 150,566 | 147,345 | 195,308 | 114,105 |
-| HTTP/1.1 gateway, 8 KiB, 64 parallel | **222,948** | — | 144,424 | 130,720 | — | 108,216 |
+| HTTP/2, 8 KiB, 8 × 256 | 568,473 / **10.81** | 566,193 / 16.32 | **588,112** / 18.16 | 582,906 / 16.87 | — | 514,199 / 21.34 |
+| HTTP/2, 32 KiB, 8 × 256 | 337,804 / **19.79** | 339,317 / 25.51 | 343,002 / 28.90 | 353,811 / 28.17 | — | **366,468** / 29.79 |
+| HTTP/2 gateway, 8 KiB, 8 × 256 | 551,916 / **12.82** | **556,568** / 17.42 | 550,437 / 18.59 | 519,711 / 18.21 | — | 457,186 / 23.19 |
+| HTTP/1.1, 8 KiB, 64 parallel | 669,738 / **10.97** | — | 528,971 / 18.15 | 531,403 / 19.31 | **731,441** / 13.60 | 427,945 / 25.15 |
+| HTTP/1.1 gateway, 8 KiB, 64 parallel | **684,922** / **11.59** | — | 533,701 / 19.12 | 487,583 / 21.45 | — | 398,366 / 27.84 |
 
-| Comparison | req/s ratio | Note |
+| Comparison | req/s ratio | CPU/req ratio |
 | --- | --- | --- |
-| HTTP/2 8 KiB vs h2 | `1.26× [1.18, 1.36]` | `0.57×` CPU per request |
-| HTTP/2 32 KiB vs h2 | `1.19× [1.10, 1.28]` | |
-| HTTP/2 gateway vs h2 | `1.24× [1.01, 1.52]` | |
-| HTTP/1.1 8 KiB vs fasthttp | `1.21× [1.17, 1.25]` | |
-| HTTP/1.1 gateway vs hyper-util | `1.59× [1.48, 1.70]` | |
+| HTTP/2 8 KiB vs h2 | `0.984× [0.965, 1.002]` (tie) | **`0.670× [0.630, 0.714]`** |
+| HTTP/2 32 KiB vs h2 | `0.967× [0.896, 1.044]` (tie; `0.905×` reqwest) | **`0.775× [0.763, 0.787]`** |
+| HTTP/2 gateway vs h2 | `0.986× [0.900, 1.079]` (tie) | **`0.749× [0.736, 0.761]`** |
+| HTTP/1.1 8 KiB vs fasthttp | `0.956× [0.808, 1.132]` (tie) | **`0.797× [0.749, 0.847]`** |
+| HTTP/1.1 gateway vs hyper-util | **`1.329× [1.237, 1.428]`** | **`0.614× [0.588, 0.640]`** |
 
-Open loop at 10,000 HTTP/2 req/s, 8 KiB: p99 220 µs (Leyline), 240 µs (h2), 283 µs (hyper-util), 317 µs (reqwest).
+Open loop at 10,000 HTTP/2 req/s, 8 KiB (100% achieved by all clients): p99 **122 µs** (Leyline, **18.10 µs/req** CPU), 132 µs (h2, 23.02 µs/req; `0.894× [0.884, 0.904]` p99, `0.786× [0.767, 0.806]` CPU), 139 µs (hyper-util, 27.67 µs/req), 157 µs (reqwest, 39.41 µs/req).
 
-Receipts: `benches/comparison/results/2026-11-30-realworld-*` and `2026-11-30-gateway-*`. Reproduce: `benches/comparison/real-world.sh`, `benches/comparison/gateway.sh`.
+Receipts: `benches/comparison/results/2026-12-01-v031-realworld-*` and `2026-12-01-v031-gateway-*`. Reproduce: `benches/comparison/real-world.sh`, `benches/comparison/gateway.sh`.
 
 ### Emulated WAN
 
-`tc netem` on a `veth` pair inside a network namespace: 10 ms delay each way (20 ms round trip), 0.5% loss each way (2026-11-30 receipts also included 2 ms normal jitter), 10 s throughput windows. Same 8 KiB dynamic-header workload.
+`tc netem` on a `veth` pair inside a network namespace: 10 ms delay each way (20 ms round trip), 0.5% loss each way, 10 s paced and throughput windows, uniform 30 s timeout. Same 8 KiB dynamic-header workload.
 
 | Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HTTP/2, 8 × 256, req/s | 9,235 | 9,109 | 9,021 | 9,145 | — | 8,982 |
-| HTTP/2, CPU µs per request | **10.72** | 19.15 | 25.77 | 22.87 | — | 33.74 |
-| HTTP/1.1, 64 parallel, req/s | 2,760 | — | 2,709 | 2,767 | 2,667 | 2,787 |
-| HTTP/1.1, CPU µs per request | **8.58** | — | 14.53 | 15.82 | 16.65 | 20.65 |
-| HTTP/2 open loop 2,000 req/s, p99 ms | 50.4 | 50.3 | 49.7 | — | — | 49.6 |
-| HTTP/2 open loop 2,000 req/s, CPU µs per request | **23.93** | 28.68 | 37.83 | — | — | 51.09 |
+| HTTP/2, 8 × 256, req/s | 1,583 | 1,811 | 1,419 | 1,788 | — | 1,689 |
+| HTTP/2, CPU µs per request | **18.13** | 20.56 | 33.14 | 23.47 | — | 39.13 |
+| HTTP/1.1, 64 parallel, req/s | 2,682 | — | 2,605 | 2,652 | 2,753 | 2,676 |
+| HTTP/1.1, CPU µs per request | **12.20** | — | 16.91 | 17.88 | 18.45 | 20.84 |
+| HTTP/2 open loop 2,000 req/s (~70% achieved), p99 ms | 4,026 | 4,036 | 4,103 | — | — | 3,777 |
+| HTTP/2 open loop 2,000 req/s, CPU µs per request | **19.84** | 23.31 | 32.56 | — | — | 40.54 |
 
-The link sets the ceiling, so throughput and p99 tie across clients: Leyline against the fastest rival is `0.995× [0.925, 1.070]` (Pingora, HTTP/2) and `0.982× [0.841, 1.148]` (reqwest, HTTP/1.1); open-loop p99 against h2 is `1.001× [0.948, 1.057]`. CPU per request does not tie: `0.47× [0.469, 0.474]` Pingora on HTTP/2, `0.41× [0.396, 0.418]` reqwest on HTTP/1.1, and `0.83× [0.802, 0.864]` h2 in the open-loop cell.
+The link sets the ceiling, so throughput and p99 tie across clients: Leyline against h2 is `0.828× [0.597, 1.150]` on HTTP/2, against fasthttp is `0.938× [0.718, 1.225]` on HTTP/1.1, and open-loop p99 against h2 is `0.998× [0.933, 1.068]`. CPU per request is lower in every WAN cell: `0.861× [0.795, 0.933]` vs h2 on HTTP/2, `0.671× [0.610, 0.737]` vs fasthttp on HTTP/1.1, and `0.850× [0.836, 0.864]` vs h2 (`0.616×` hyper-util, `0.490×` reqwest) in the open-loop cell.
 
-Receipts: `benches/comparison/results/2026-11-30-wan10s-*`. Reproduce: `benches/comparison/wan.sh` (Linux, `sudo` for `ip netns` and `tc`).
+Receipts: `benches/comparison/results/2026-12-01-v031-wan-*`. Reproduce: `benches/comparison/wan.sh` (Linux, `sudo` for `ip netns` and `tc`).
 
 ## v0.3.0 measurements
 
