@@ -20,6 +20,7 @@ libfuzzer-sys = "0.4"
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
 leyline = { package = "leyline-http", path = "../crates/leyline", features = ["bench-internals"] }
+leyline-bssl = { path = "../crates/leyline-bssl" }
 leyline-quiche = { path = "../crates/leyline-quiche" }
 tokio = { version = "1", features = ["rt", "io-util", "time", "test-util"] }
 url = "2"
@@ -111,6 +112,13 @@ bench = false
 [[bin]]
 name = "pkcs12"
 path = "fuzz_targets/pkcs12.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_records"
+path = "fuzz_targets/tls_records.rs"
 test = false
 doc = false
 bench = false

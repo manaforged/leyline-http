@@ -69,7 +69,7 @@ Each scenario fails when the stated invariant breaks.
 | Hostile HTTP/2 peers | `hostile-*`: PING, RST, SETTINGS, empty frame and CONTINUATION floods, zero window, huge headers | CPU or memory grows without bound, or one peer slows another host |
 | Real origin | `q28-nginx`: the edge workload through nginx | Any failure the origin did not cause |
 | Response parsing | `differential.py`: 61 cases from RFC 9112 section 6.3 | Leyline reads a case differently from the RFC |
-| Crashes | 14 fuzz targets, including `h2_session`, `dns_wire`, and `pkcs12` | A crash or a hung request |
+| Crashes | 14 fuzz targets, including `h2_session`, `dns_wire`, `pkcs12`, and `tls_records` | A crash or a hung request |
 
 Two defaults come from these scenarios:
 
@@ -90,7 +90,7 @@ One Ryzen 9 9950X3D. Client and origin run on separate L3 caches, each scenario 
 | 10,000 slow readers on large bodies | 0 failures, 295 KiB per reader |
 | 1 GiB download and upload | 316 KiB RSS growth |
 | Graceful shutdown under 2,000 streams | Quiet in 2 ms, 0 wrong digests |
-| Fuzzing | 680 million executions across all 13 targets, 0 crashes (676 million across the 11 pre-0.3.0 targets, 3.6 million on `dns_wire`, 528,000 on `pkcs12`) |
+| Fuzzing | 680 million executions across 13 targets, 0 crashes (676 million across the 11 pre-0.3.0 targets, 3.6 million on `dns_wire`, 528,000 on `pkcs12`); `tls_records` (14th target) added and compile-checked, corpus run pending |
 | Parser differential | 0 of 61 RFC cases read wrongly |
 
 ## Not claimed
@@ -98,7 +98,7 @@ One Ryzen 9 9950X3D. Client and origin run on separate L3 caches, each scenario 
 - Production traffic. Nothing here ran outside one machine, except a two-machine run over Wi-Fi at 5,000 req/s.
 - A soak longer than 1 hour.
 - Thread interleavings in HTTP/2 stream accounting and token refresh: there is no model for them.
-- The Rust TLS 1.3 record layer (`crates/leyline-bssl/src/records.rs`): covered by unit/integration tests and live Linux KeyUpdate tests, not yet by Kani proofs or fuzz targets.
+- The Rust TLS 1.3 record layer (`crates/leyline-bssl/src/records.rs`): covered by unit/integration tests, live Linux KeyUpdate tests, and the `tls_records` fuzz target (corpus run pending), not yet by Kani proofs.
 - The HTTP/2 command queue batch drain: its loom model (`command_queue`) did not finish exploring in 2 h 45 min, so no result is claimed.
 - A client conformance suite. h2spec tests HTTP/2 servers, so it does not apply to a client; the parser differential and the fuzz targets cover the client side.
 - Healthy-host p99 at 300,000 req/s while 50 of 2,000 hosts fail: the 1.5 times limit fails in about 1 of 3 runs, in the second the faults start.
