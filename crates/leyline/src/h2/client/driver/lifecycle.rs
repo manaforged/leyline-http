@@ -60,10 +60,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 return Ok(());
             }
             self.run_ready_work()?;
-            if self.output.should_coalesce(self.writer.has_output()) {
-                tokio::task::yield_now().await;
-                continue;
-            }
             let Some(tick_fired) = self.wait_event(&mut sweep_tick, &mut flush_tick).await? else {
                 return Ok(());
             };
@@ -83,7 +79,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         self.take_queued_commands();
         self.try_drain_pending();
         if tick_fired {
-            self.output.clear_coalesce();
             self.check_ping_deadlines()?;
             self.sweep_cancelled_streams()?;
             self.check_write_stall()?;
@@ -366,7 +361,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub(super) fn complete_stream(&mut self, stream_id: u32) {
         if let Some(mut actor) = self.streams.remove(stream_id) {
             actor.deliver_ok();
-            self.output.note_completed();
         }
     }
 

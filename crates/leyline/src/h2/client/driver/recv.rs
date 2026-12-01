@@ -327,5 +327,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 }
 
 fn refill(initial: i64, current: i64) -> Option<u32> {
-    (current < initial / 2).then(|| (initial - current).clamp(1, i64::from(U31_MAX)) as u32)
+    (current <= initial - (initial / 4).max(1))
+        .then(|| (initial - current).clamp(1, i64::from(U31_MAX)) as u32)
 }
