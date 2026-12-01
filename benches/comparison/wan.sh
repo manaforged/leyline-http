@@ -32,7 +32,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-NETEM=(root netem limit "$WAN_NETEM_LIMIT" delay "$WAN_DELAY" "$WAN_JITTER" distribution normal loss "$WAN_LOSS")
+NETEM=(root netem limit "$WAN_NETEM_LIMIT" delay "$WAN_DELAY" loss "$WAN_LOSS")
 
 sudo -n ip netns add "$NS"
 sudo -n ip link add "$HOST_IF" type veth peer name "$NS_IF" netns "$NS"
@@ -50,16 +50,16 @@ sudo -n ip netns exec "$NS" tc qdisc show dev "$NS_IF"
 export SERVER_NETNS=$NS SERVER_ADDR=$WAN_SERVER_IP:0 TARGET_MS=$WAN_TARGET_MS
 
 echo "=== 1. WAN Dynamic-header 8 KiB API (HTTP/2 8x256) ==="
-CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
+CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 TIMEOUT=30s BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
   CELLS="wan20m:8:256:800000" LIBS="${LIBS_H2:-leyline pingora h2 hyper reqwest}" \
   TAG="${TAG_PREFIX}-h2-wan20m" bash "$C/libs.sh"
 
 echo "=== 2. WAN Dynamic-header 8 KiB API (HTTP/1.1 64par) ==="
-CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h1 \
+CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 TIMEOUT=30s BUILD=0 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h1 \
   CELLS="wan20m:1:64:200000" LIBS="${LIBS_H1:-leyline fasthttp pingora hyper reqwest}" \
   TAG="${TAG_PREFIX}-h1-wan20m" bash "$C/libs.sh"
 
 echo "=== 3. WAN Open-loop paced Dynamic-header 8 KiB API (HTTP/2 2k/s) ==="
-CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 BUILD=0 MODE=paced PACED_SECONDS=5 ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
+CMP_DYNAMIC_HEADERS=1 CMP_BODY=8192 TIMEOUT=30s BUILD=0 MODE=paced PACED_SECONDS="${PACED_SECONDS:-10}" ROUNDS="$ROUNDS" PROFILE=bare PROTO=h2 \
   CELLS="cwan20m:8:256:2000" LIBS="${LIBS_PACED_H2:-leyline h2 hyper reqwest}" \
   TAG="${TAG_PREFIX}-paced-h2-wan20m" bash "$C/libs.sh"

@@ -28,7 +28,7 @@ for path in args:
         p=l.split()
         if len(p)==15:
             r,cell,lib,rate,secs,done,rps,c50,c99,c999,_,_,_,kib,task=p
-            sent=int(rate)*(int(secs)+1)
+            sent=max(int(done)+int(rate),1)
             paced[(cell,lib)][r]=(float(c50),float(c99),float(c999),float(task)*1000/sent,float(rps)/int(rate),int(kib)/1024,int(rate))
             continue
         if len(p) not in (11,12): continue

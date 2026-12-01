@@ -4,7 +4,7 @@ Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3, me
 
 ## API-shaped workloads (2026-11-30, `b90abb9f`)
 
-Every response carries six headers that change per response (`date`, `x-request-id`, `etag`, `cache-control`, `x-cache`, `vary`). Gateway cells also send a unique path and `x-request-id` per request and check both on each response. Requests per second; medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
+Every response carries six headers (`x-request-id` and `etag` change per response, `date` updates every 1,000 responses, and `cache-control`, `x-cache`, and `vary` are constant). Gateway cells also send a unique path and `x-request-id` per request and check non-empty `x-request-id` and `etag` headers on each response. Requests per second; medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
 
 ### Loopback
 
@@ -30,7 +30,7 @@ Receipts: `benches/comparison/results/2026-11-30-realworld-*` and `2026-11-30-ga
 
 ### Emulated WAN
 
-`tc netem` on loopback inside a network namespace: 10 ms delay each way (20 ms round trip), 2 ms jitter, 0.5% loss each way, 10 s measurement windows. Same 8 KiB dynamic-header workload.
+`tc netem` on a `veth` pair inside a network namespace: 10 ms delay each way (20 ms round trip), 0.5% loss each way (2026-11-30 receipts also included 2 ms normal jitter), 10 s throughput windows. Same 8 KiB dynamic-header workload.
 
 | Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -400,10 +400,11 @@ Each client uses its own recommended pooled setup, with the limits raised where 
 | Client | Setting in this harness | Library default it changes |
 | --- | --- | --- |
 | Leyline | One `Session` per connection, cloned into workers | None |
-| hyper-util | Legacy `Client`, `set_nodelay(true)`, `http2_only` for HTTP/2 | `HttpConnector` leaves `TCP_NODELAY` off by default (hyper-util 0.1.21) |
-| reqwest | One `Client` per connection, `http1_only` or `http2_prior_knowledge` | None; `tcp_nodelay` is on by default |
+| Pingora | One `Connector` per connection (`pingora-core` 0.9.0, `rustls` feature), `max_h2_streams = usize::MAX` | Uses `rustls` rather than BoringSSL; raises per-connection H2 stream cap |
+| hyper-util | One legacy `Client` per connection, `set_nodelay(true)`, `http2_only`, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Enables `TCP_NODELAY`; matches Leyline's H2 flow-control windows and max frame size |
+| reqwest | One `Client` per connection, `http1_only` or `http2_prior_knowledge`, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Matches Leyline's H2 flow-control windows and max frame size (`tcp_nodelay` is on by default) |
 | wreq | One `Client` per connection, `http1_only` for HTTP/1.1 | None |
-| h2 | One `SendRequest` per connection, cloned into workers | None |
+| h2 | One `SendRequest` per connection, cloned into workers, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Matches Leyline's H2 flow-control windows and max frame size |
 | ureq | One `Agent`, `max_idle_connections` and `max_idle_connections_per_host` set to the worker count | 10 idle connections, 3 per host (ureq 3.5.0) |
 | libcurl | One multi handle per connection; HTTP/2 uses `CURLMOPT_PIPELINING` multiplexing, `CURLOPT_PIPEWAIT` and one connection per multi handle | None; `TCP_NODELAY` is on by default since 7.50.2 |
 | Go net/http | `MaxIdleConns` and `MaxIdleConnsPerHost` set to the worker count; HTTP/2 uses `ForceAttemptHTTP2` and one connection | `DefaultMaxIdleConnsPerHost` is 2 |

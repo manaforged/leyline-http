@@ -14,7 +14,7 @@ The scenarios are commands a user can rerun: see [`benches/qualification/README.
 
 ## Proved
 
-`scripts/verify.sh --only kani` runs 32 symbolic harnesses (with a 30 s per-harness timeout). String, UTF-8, `Transfer-Encoding` token-list, and 17-byte chunk-overflow invariants run as bounded exhaustive unit tests in the library test suite.
+`scripts/verify.sh --only kani` runs 27 symbolic harnesses (with a 30 s per-harness timeout). String, UTF-8, `Transfer-Encoding` token-list, and 17-byte chunk-overflow invariants run as bounded exhaustive unit tests in the library test suite.
 
 | Harness | Property |
 | --- | --- |
