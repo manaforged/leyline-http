@@ -109,5 +109,9 @@ CVE-2026-107494 = "OpenSSL QUIC RETIRE_CONNECTION_ID queue; BoringSSL has no QUI
 CVE-2026-121482 = "nameRelativeToCRLIssuer in crl_crldp_check; BoringSSL idp_check_dp rejects nameRelativeToCRLIssuer (type != 0), has no CMS_verify or PKCS7_verify, and Leyline does not set X509_V_FLAG_CRL_CHECK"
 CVE-2026-84785 = "OpenSSL QUIC out-of-order STREAM reassembly; BoringSSL has no QUIC stack"
 CVE-2026-84786 = "OpenSSL DANE client verification; BoringSSL has no DANE implementation"
+CVE-2026-120665 = "OpenSSL ECH HRR reject followed by SH accept; BoringSSL tls13_client.cc keeps ech_status = ssl_ech_rejected after HRR rejection and never re-enters ssl_ech_accepted on ServerHello"
+CVE-2026-120666 = "OpenSSL AES-SIV late AAD in EVP_EncryptUpdate; BoringSSL has no AES-SIV EVP_CIPHER (only one-shot EVP_AEAD AES-GCM-SIV)"
+CVE-2026-120667 = "OpenSSL two-pass ASN1_item_i2d int truncation in ossl_asn1_enc_restore; BoringSSL tasn_enc.cc marshals via CBB and I2DFromCBB with Span<const uint8_t> from asn1_enc_restore"
+CVE-2026-123780 = "OpenSSL TLS/DTLS server ECH ClientHello transcript growth; server-side OpenSSL buffer and Leyline is a client"
 
 [workspace]

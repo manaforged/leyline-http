@@ -9,7 +9,7 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## 0.3.1 - 2026-11-27
+## 0.3.1 - 2026-12-03
 
 ### Added
 
@@ -26,6 +26,13 @@ and publish as separate crates.
   per-IP outlier ejection thresholds and backoff caps.
 - `Retry::hedge(delay)` for speculative backup requests on idempotent
   buffered requests, honoring `any_method` and `Retry::budget`.
+- `Tls::ktls(bool)` for opt-in Linux kernel TLS (`SOL_TLS`) offload from
+  BoringSSL TLS 1.3 traffic keys, with pre-TX fallback, post-TX error
+  protection, and TLS 1.3 `KeyUpdate` handling.
+- `RequestBuilder::early_hints` to handle `103 Early Hints` responses across
+  HTTP/1.1, HTTP/2, and HTTP/3 with zero overhead when unset.
+- `trace::Event::Tcp` to surface Linux `TCP_INFO` kernel metrics (RTT, cwnd,
+  retransmits) when tracing is active.
 - Prebuilt BoringSSL static archives (`leyline-bssl-x86_64-unknown-linux-gnu`
   and `leyline-bssl-aarch64-apple-darwin`, with `.sha256` checksums) attached
   to GitHub Releases for zero-C++-compile builds via `LEYLINE_BSSL_PATH`.
@@ -48,12 +55,24 @@ and publish as separate crates.
   HTTP/1.1 framing, single-write coalescing when headers and buffered body fit
   within 1,400 B (matching Chromium's `kMaxMergedHeaderAndBodySize`),
   zero-alloc header anchor matching, and an 8-slot thread-local URL cache).
-- Added lock-free atomic fast-paths on `CookieJar`, `Hsts`, `Outliers`, and
-  `Pool::memory`, 128-byte cache-line alignment on pool shards, `compare_exchange`
-  guarding on inline pool reaping (skipped when the background reaper is active),
-  single-turn HTTP/2 `FrameWriter` flushing, single-address Happy Eyeballs
-  fast-path, zero-copy `EVP_AEAD_CTX_seal_scatter` TLS 1.3 record sealing, and
-  `RecordStream::poll_write_vectored`.
+- Rewrote the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths: unboxed
+  `FastH1`/`FastH2` state machines, synchronous H2 framing without `yield_now`
+  stalls, 25% `WINDOW_UPDATE` refill threshold, lock-free `ResponseRx` and
+  `CommandRx` idle polling, zero-alloc dynamic H2 headers (flat arena HPACK
+  `DynamicTable`, zero-clone packed headers, two-symbol left-aligned Huffman
+  decode, 32-bit Huffman encode, SWAR header checks), direct-to-`ReadBuf` TLS
+  1.3 `open_into` decryption, zero-copy `EVP_AEAD_CTX_seal_scatter` sealing,
+  `RecordStream::poll_write_vectored`, lock-free atomic fast-paths on
+  `CookieJar`/`Hsts`/`Outliers`/`Pool::memory`, and 128-byte cache-line aligned
+  pool shards. Updated [README.md](README.md) and [BENCHMARKS.md](BENCHMARKS.md)
+  with 3-run verified-TLS receipts across loopback, gateway, and `tc netem` WAN
+  suites.
+- Enforced RFC 9113 HTTP/2 header validation (including rejecting `te` and
+  other connection-specific fields in responses), coarse request deadlines, and
+  peer HTTP/2 window accounting.
+- Removed the unused C API from bundled `leyline-quiche`, documented every
+  `unsafe` block across the workspace, and added Kani formal proofs and a
+  `tls_records` fuzz target for `leyline-bssl::records`.
 - `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead
   of invoking `git init` and `git apply`, so published builds need only a C and
   C++ compiler.
@@ -70,8 +89,9 @@ and publish as separate crates.
   `leyline-bssl` (`Direction::drop` and key-derivation paths) via
   `OPENSSL_cleanse`.
 - Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`,
-  `CVE-2026-84785`, and `CVE-2026-84786` against the bundled BoringSSL revision
-  (`5b83e5d1abf0`); none apply.
+  `CVE-2026-84785`, `CVE-2026-84786`, `CVE-2026-120665`, `CVE-2026-120666`,
+  `CVE-2026-120667`, and `CVE-2026-123780` against the bundled BoringSSL
+  revision (`5b83e5d1abf0`); none apply.
 
 ## 0.3.0 - 2026-11-24
 
