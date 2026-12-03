@@ -4,10 +4,11 @@ This guide maps breaking API changes from `0.2.0` to `0.3.0` (and `0.1.6` to `0.
 
 ## Upgrading from 0.3.0 to 0.3.1
 
-`0.3.1` has no breaking API changes. Two behavioral details to note:
+`0.3.1` has no breaking API changes. Three behavioral details to note:
 
 - **Bundled `Session::profile_id()` digests:** Every bundled browser's `profile_id()` value changed in `0.3.1` because `brands.toml` is now scoped per brand instead of hashed globally (so future brand additions do not churn unrelated profiles). `Session::load` and resumable `RequestBuilder::download_to` checkpoints still accept `0.3.0` saved digests without losing work; applications that store or compare `session.profile_id()` strings directly should refresh their stored IDs after upgrading.
 - **`Session::preconnect` validation and no-op cases:** `preconnect` now warms HTTP/1.1 origins and enforces session transport policy: it returns `Kind::Config` on `https_only` violations, non-HTTP(S) schemes, or `Protocol::Http2` with an `http://` URL, and `Kind::Http2` when a strict `Protocol::Http2` origin does not negotiate HTTP/2. It returns `Ok(())` as a no-op for `Protocol::Http3`, `Proxy::list` sessions, or an HTTP/1.1 pool whose connection slots are already occupied.
+- **Strict RFC 9113 HTTP/2 response header validation:** HTTP/2 responses containing forbidden connection-specific headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-connection`, or `te`) are now rejected as HTTP/2 protocol errors instead of passed through.
 
 ## Upgrading from 0.2 to 0.3
 

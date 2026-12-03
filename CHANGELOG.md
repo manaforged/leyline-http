@@ -11,6 +11,8 @@ and publish as separate crates.
 
 ## 0.3.1 - 2026-12-03
 
+Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowest client CPU per request across all 9 verified-TLS loopback, gateway, and emulated WAN suites, 685k HTTP/1.1 gateway req/s, and 122 µs open-loop HTTP/2 p99), adds Linux kernel TLS (`Tls::ktls`), `103 Early Hints`, hedged retries, low-latency socket options, and `TCP_INFO` telemetry, updates browser profiles through Firefox 161 and Opera 141, and ships prebuilt BoringSSL archives with zero-git source builds.
+
 ### Added
 
 - An Opera 141 brand profile, `Browser::Opera141`, mapped onto Chromium 158.
@@ -39,6 +41,26 @@ and publish as separate crates.
 
 ### Changed
 
+- **HTTP/2 and HPACK hot path:** unboxed `FastH2` state machine, synchronous
+  framing without `yield_now` stalls, 25% `WINDOW_UPDATE` refill threshold,
+  lock-free `ResponseRx` and `CommandRx` idle polling, zero-alloc dynamic
+  headers (flat arena HPACK `DynamicTable`, zero-clone packed headers,
+  two-symbol left-aligned Huffman decode, 32-bit Huffman encode, and SWAR
+  header validation), and literal-without-indexing `:path`/extra headers to
+  preserve cached HPACK tails.
+- **HTTP/1.1, pool, and TLS 1.3 hot path:** unboxed `FastH1`, 16 KiB H1 read
+  slab, DNS response cache, single-address Happy Eyeballs fast path, lock-free
+  atomic fast paths on `CookieJar`/`Hsts`/`Outliers`/`Pool::memory`, 128-byte
+  cache-line aligned pool shards, direct-to-`ReadBuf` TLS 1.3 `open_into`
+  decryption, zero-copy `EVP_AEAD_CTX_seal_scatter` sealing, and vectored
+  `RecordStream::poll_write_vectored`. Warm signed `POST` requests through
+  `before_send` stay within 15 allocations/request (inline 30-byte header
+  values, thread-local `HeaderMap` recycling, 1,400 B header+body coalescing,
+  and an 8-slot URL cache).
+- **Verified-TLS benchmarks:** updated [README.md](README.md) and
+  [BENCHMARKS.md](BENCHMARKS.md) with 3-run medians and 95% confidence
+  intervals across loopback, gateway, and Linux `tc netem` WAN suites
+  (`2026-12-01-v031-*`).
 - `SessionBuilder::run_per_core` now pins each worker thread to a distinct CPU
   (`sched_setaffinity`, supporting >1024 CPUs) on Linux when the worker count
   matches the process's allowed CPU set, and skips pinning whenever a tighter
@@ -49,27 +71,9 @@ and publish as separate crates.
   unsupported schemes, or `Protocol::Http2` with `http://` (and `Kind::Http2`
   when a strict `Protocol::Http2` origin negotiates HTTP/1.1), and is a no-op
   for `Protocol::Http3`, `Proxy::list`, or an already-busy HTTP/1.1 pool.
-- Warm signed `POST` requests through `before_send` now stay within a 15
-  allocations/request budget (inline 30-byte small-string header values,
-  bounded thread-local `HeaderMap` recycling, zero-copy header merging and
-  HTTP/1.1 framing, single-write coalescing when headers and buffered body fit
-  within 1,400 B (matching Chromium's `kMaxMergedHeaderAndBodySize`),
-  zero-alloc header anchor matching, and an 8-slot thread-local URL cache).
-- Rewrote the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths: unboxed
-  `FastH1`/`FastH2` state machines, synchronous H2 framing without `yield_now`
-  stalls, 25% `WINDOW_UPDATE` refill threshold, lock-free `ResponseRx` and
-  `CommandRx` idle polling, zero-alloc dynamic H2 headers (flat arena HPACK
-  `DynamicTable`, zero-clone packed headers, two-symbol left-aligned Huffman
-  decode, 32-bit Huffman encode, SWAR header checks), direct-to-`ReadBuf` TLS
-  1.3 `open_into` decryption, zero-copy `EVP_AEAD_CTX_seal_scatter` sealing,
-  `RecordStream::poll_write_vectored`, lock-free atomic fast-paths on
-  `CookieJar`/`Hsts`/`Outliers`/`Pool::memory`, and 128-byte cache-line aligned
-  pool shards. Updated [README.md](README.md) and [BENCHMARKS.md](BENCHMARKS.md)
-  with 3-run verified-TLS receipts across loopback, gateway, and `tc netem` WAN
-  suites.
-- Enforced RFC 9113 HTTP/2 header validation (including rejecting `te` and
-  other connection-specific fields in responses), coarse request deadlines, and
-  peer HTTP/2 window accounting.
+- Enforced RFC 9113 HTTP/2 header validation (rejecting `te` and other
+  connection-specific fields in responses), coarse request deadlines, and peer
+  HTTP/2 window accounting.
 - Removed the unused C API from bundled `leyline-quiche`, documented every
   `unsafe` block across the workspace, and added Kani formal proofs and a
   `tls_records` fuzz target for `leyline-bssl::records`.

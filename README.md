@@ -7,13 +7,13 @@
 
 Leyline is a fast async HTTP/1.1, HTTP/2, and HTTP/3 client for Rust. Sessions, cookies, proxies, crawling, resumable downloads, and browser TLS profiles all come built in.
 
-- HTTP/1.1, HTTP/2, and HTTP/3 over BoringSSL (with a Rust TLS 1.3 record layer after handshake; see [SECURITY.md](SECURITY.md)), with a thread-per-core mode (`run_per_core`)
+- HTTP/1.1, HTTP/2, and HTTP/3 over BoringSSL (with a Rust TLS 1.3 record layer after handshake, opt-in Linux kTLS via `Tls::ktls`, and a thread-per-core mode via `run_per_core`; see [SECURITY.md](SECURITY.md))
 - Sessions with shared connections, cookies, caching, and optional blocking use
 - Encrypted DNS (RFC 8484 DoH) and TLS 1.3 Encrypted Client Hello (ECH) with automatic retry recovery
 - mTLS (PEM and PKCS#12), certificate pinning, Unix domain sockets, interface and local-IP binding, and rotating HTTP/HTTPS/SOCKS5 proxy pools with custom proxy headers
 - Browser tabs that track referers, links, and HTML forms
 - Site crawling with `robots.txt`, sitemaps, rate limits, and checkpoints
-- Retries, timeouts, redirects, resumable downloads, server-sent events (SSE), and WebSocket
+- Retries (with speculative hedging via `Retry::hedge`), timeouts, redirects, `103 Early Hints`, resumable downloads, server-sent events (SSE), and WebSocket
 - Optional TLS (JA3/JA4), HTTP/2, HTTP/3, and TCP (JA4T) profiles for Chrome, Firefox, Safari, Edge, Opera, and Brave
 
 ## Example
@@ -51,7 +51,7 @@ async fn main() -> leyline::Result<()> {
 }
 ```
 
-Rust 1.96 or later. Leyline supports every stable Rust released in the last six months; a minor release may raise the minimum to drop older ones. Building BoringSSL needs only a C and C++ compiler (no CMake, Go, Perl, Git, or libclang), and every BoringSSL symbol is prefixed so the crate links next to `openssl-sys` or `boring-sys`.
+Rust 1.96 or later. Leyline supports every stable Rust released in the last six months; a minor release may raise the minimum to drop older ones. Building BoringSSL from source needs only a C and C++ compiler (no CMake, Go, Perl, Git, or libclang), or point `LEYLINE_BSSL_PATH` at a prebuilt archive from GitHub Releases to skip C++ compilation. Every BoringSSL symbol is prefixed so the crate links next to `openssl-sys` or `boring-sys`.
 
 To crawl a site while respecting `robots.txt` and per-host rate limits:
 
