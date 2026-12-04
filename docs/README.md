@@ -1,11 +1,8 @@
 # Leyline user guide
 
-Leyline (`leyline-http`, imported as `leyline`) is an async HTTP client for
-Rust built on Tokio. It plays the role of Python's `requests.Session` or
-JavaScript's `fetch`.
-Use it for REST APIs, resumable file downloads, reverse-proxy relays, and
-crawling, with optional browser impersonation when a server checks TLS, HTTP/2,
-or HTTP/3 fingerprints.
+Leyline (`leyline-http`, imported as `leyline`) is an extremely fast HTTP client
+for Rust. Sessions, crawling, and browser profiles come built in, along with
+proxies, retries, and resumable downloads.
 
 ## Pick a session kind
 

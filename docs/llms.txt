@@ -1,6 +1,6 @@
 # Leyline (`leyline-http`)
 
-> Async HTTP/1.1, HTTP/2, and HTTP/3 client for Rust on Tokio with sessions, crawling, resumable downloads, DNS-over-HTTPS (DoH) and TLS 1.3 ECH, proxies, and optional browser TLS profiles. Package: `leyline-http`. Library import: `leyline`. MSRV: Rust 1.96.
+> An extremely fast HTTP client for Rust (HTTP/1.1, HTTP/2, HTTP/3) with `Session`/`Tab`/`Crawl`, proxies, retries, resumable downloads, DoH, TLS 1.3 ECH, and browser profiles built in. Package: `leyline-http`. Library import: `leyline`. MSRV: Rust 1.96.
 
 ## Core types
 
