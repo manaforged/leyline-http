@@ -106,7 +106,7 @@ Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowes
 - Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`,
   `CVE-2026-84785`, `CVE-2026-84786`, `CVE-2026-120665`, `CVE-2026-120666`,
   `CVE-2026-120667`, and `CVE-2026-123780` against the bundled BoringSSL
-  revision (`5b83e5d1abf0`); none apply.
+  revision (`ea9f3a34c397`); none apply.
 
 ## 0.3.0 - 2026-11-24
 
