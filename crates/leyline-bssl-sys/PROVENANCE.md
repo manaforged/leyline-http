@@ -57,7 +57,8 @@ step. The patches are:
    - `SSL_CTX_set_delegated_credentials` (RFC 9345).
    - `SSL_CTX_set_extension_order` and `SSL_CTX_set_tls13_cipher_order`.
    - The ECDHE-ECDSA and ECDHE-RSA 3DES cipher suites.
-   - The FFDHE2048 and FFDHE3072 groups.
+   - The FFDHE2048 and FFDHE3072 groups, with NIDs 65792 and 65793, above
+     the range BoringSSL assigns.
    - Duplicate signature algorithms are allowed in the preference list.
    - `prefix_symbols.h` entries for the new exports.
 
@@ -88,6 +89,12 @@ step. The patches are:
    - `SSL_process_post_handshake` passes one NewSessionTicket message to
      BoringSSL after the caller has taken over the connection's records.
    - `prefix_symbols.h` entries for both exports.
+7. `0008-leyline-grease-sigalgs.patch`
+   - Restores `SSL_CTX_set_grease_sigalgs_enabled`. BoringSSL folded it into
+     `SSL_CTX_set_grease_enabled`, so one switch sends every GREASE value.
+     Chrome before 152 sends GREASE without a GREASE signature algorithm,
+     and the patch keeps the two switches separate.
+   - `prefix_symbols.h` entries for the export.
 
 The bundled revision includes upstream commit
 `9b639f5b3b086508c03f6a4a1792e4a6043777ac`, which removes
@@ -95,9 +102,9 @@ The bundled revision includes upstream commit
 `638fa9ac6`, which removes the unused distribution-point name field. The
 former backport `0006-leyline-crl-relative-name.patch` is no longer needed.
 
-BoringSSL provides `SSL_CTX_set_grease_sigalgs_enabled` at the pinned revision.
-It puts one GREASE value (RFC 8701) first in the ClientHello
-`signature_algorithms` list, which Chrome 152 and later send. BoringSSL runs
+`SSL_CTX_set_grease_sigalgs_enabled` puts one GREASE value (RFC 8701) first
+in the ClientHello `signature_algorithms` list, which Chrome 152 and later
+send. BoringSSL runs
 its symbol-prefix audit only in its test targets, so a prefixed build does not
 need Go.
 

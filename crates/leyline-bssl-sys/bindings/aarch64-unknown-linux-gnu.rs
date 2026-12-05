@@ -321,7 +321,7 @@ pub const __have_pthread_attr_t: i32 = 1;
 pub const _ALLOCA_H: i32 = 1;
 pub const OPENSSL_VERSION_NUMBER: i32 = 269488255;
 pub const SSLEAY_VERSION_NUMBER: i32 = 269488255;
-pub const BORINGSSL_API_VERSION: i32 = 43;
+pub const BORINGSSL_API_VERSION: i32 = 44;
 pub const AES_ENCRYPT: i32 = 1;
 pub const AES_DECRYPT: i32 = 0;
 pub const AES_MAXNR: i32 = 14;
@@ -993,11 +993,11 @@ pub const EVP_AEAD_MAX_OVERHEAD: i32 = 64;
 pub const EVP_AEAD_MAX_OPEN_OVERHEAD: i32 = 320;
 pub const EVP_AEAD_DEFAULT_TAG_LENGTH: i32 = 0;
 pub const EVP_MAX_MD_SIZE: i32 = 64;
-pub const EVP_MAX_MD_BLOCK_SIZE: i32 = 128;
+pub const EVP_MAX_MD_BLOCK_SIZE: i32 = 136;
 pub const EVP_MD_FLAG_DIGALGID_ABSENT: i32 = 2;
 pub const EVP_MD_FLAG_XOF: i32 = 4;
 pub const EVP_MD_CTX_FLAG_NON_FIPS_ALLOW: i32 = 0;
-pub const EVP_MAX_MD_DATA_SIZE: i32 = 208;
+pub const EVP_MAX_MD_DATA_SIZE: i32 = 240;
 pub const DIGEST_R_INPUT_NOT_INITIALIZED: i32 = 100;
 pub const DIGEST_R_DECODE_ERROR: i32 = 101;
 pub const DIGEST_R_UNKNOWN_HASH: i32 = 102;
@@ -3538,26 +3538,26 @@ pub const LN_ML_KEM_768: &[u8; 11] = b"ML-KEM-768\0";
 pub const NID_ML_KEM_768: i32 = 970;
 pub const SN_X_Wing: &[u8; 7] = b"X-Wing\0";
 pub const NID_X_Wing: i32 = 972;
-pub const SN_alg_mtcProof_draft: &[u8; 19] = b"alg-mtcProof-draft\0";
-pub const NID_alg_mtcProof_draft: i32 = 976;
-pub const SN_rdna_trustAnchorID_draft: &[u8; 25] = b"rdna-trustAnchorID-draft\0";
-pub const NID_rdna_trustAnchorID_draft: i32 = 977;
-pub const SN_ffdhe2048: &[u8; 10] = b"ffdhe2048\0";
-pub const NID_ffdhe2048: i32 = 973;
-pub const SN_ffdhe3072: &[u8; 10] = b"ffdhe3072\0";
-pub const NID_ffdhe3072: i32 = 974;
-pub const SN_pe_mtcCertificationAuthority_draft: &[u8; 35] =
-    b"pe-mtcCertificationAuthority-draft\0";
-pub const NID_pe_mtcCertificationAuthority_draft: i32 = 978;
 pub const SN_SLH_DSA_SHA2_128s: &[u8; 21] = b"id-slh-dsa-sha2-128s\0";
 pub const LN_SLH_DSA_SHA2_128s: &[u8; 18] = b"SLH-DSA-SHA2-128s\0";
-pub const NID_SLH_DSA_SHA2_128s: i32 = 979;
+pub const NID_SLH_DSA_SHA2_128s: i32 = 973;
 pub const SN_SLH_DSA_SHAKE_256f: &[u8; 22] = b"id-slh-dsa-shake-256f\0";
 pub const LN_SLH_DSA_SHAKE_256f: &[u8; 19] = b"SLH-DSA-SHAKE-256f\0";
-pub const NID_SLH_DSA_SHAKE_256f: i32 = 980;
+pub const NID_SLH_DSA_SHAKE_256f: i32 = 974;
 pub const SN_SLH_DSA_SHA2_128s_WITH_SHA256: &[u8; 38] = b"id-hash-slh-dsa-sha2-128s-with-sha256\0";
 pub const LN_SLH_DSA_SHA2_128s_WITH_SHA256: &[u8; 30] = b"SLH-DSA-SHA2-128s-WITH-SHA256\0";
-pub const NID_SLH_DSA_SHA2_128s_WITH_SHA256: i32 = 981;
+pub const NID_SLH_DSA_SHA2_128s_WITH_SHA256: i32 = 975;
+pub const SN_alg_mtcProof: &[u8; 13] = b"alg-mtcProof\0";
+pub const NID_alg_mtcProof: i32 = 976;
+pub const SN_rdna_trustAnchorID: &[u8; 19] = b"rdna-trustAnchorID\0";
+pub const NID_rdna_trustAnchorID: i32 = 977;
+pub const SN_ffdhe2048: &[u8; 10] = b"ffdhe2048\0";
+pub const NID_ffdhe2048: i32 = 65792;
+pub const SN_ffdhe3072: &[u8; 10] = b"ffdhe3072\0";
+pub const NID_ffdhe3072: i32 = 65793;
+pub const SN_pe_mtcCertificationAuthority_SHA256: &[u8; 36] =
+    b"pe-mtcCertificationAuthority-SHA256\0";
+pub const NID_pe_mtcCertificationAuthority_SHA256: i32 = 978;
 pub const EVP_PKEY_NONE: i32 = 0;
 pub const EVP_PKEY_RSA: i32 = 6;
 pub const EVP_PKEY_RSA_PSS: i32 = 912;
@@ -3886,13 +3886,13 @@ pub const X509_V_FLAG_INHIBIT_MAP: i32 = 1024;
 pub const X509_V_FLAG_NOTIFY_POLICY: i32 = 2048;
 pub const X509_V_FLAG_EXTENDED_CRL_SUPPORT: i32 = 4096;
 pub const X509_V_FLAG_USE_DELTAS: i32 = 8192;
-pub const X509_V_FLAG_CHECK_SS_SIGNATURE: i32 = 16384;
+pub const X509_V_FLAG_CHECK_SS_SIGNATURE: i32 = 0;
 pub const X509_V_FLAG_TRUSTED_FIRST: i32 = 0;
 pub const X509_V_FLAG_PARTIAL_CHAIN: i32 = 524288;
 pub const X509_V_FLAG_NO_ALT_CHAINS: i32 = 0;
 pub const X509_V_FLAG_NO_CHECK_TIME: i32 = 2097152;
 pub const X509_V_FLAG_ALLOW_TIMEZONE_OFFSET: i32 = 16777216;
-pub const X509_V_FLAG_USE_MTC_DRAFT_PLANTS_05: i32 = 4194304;
+pub const X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07: i32 = 4194304;
 pub const X509_CHECK_FLAG_NO_WILDCARDS: i32 = 2;
 pub const X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: i32 = 32;
 pub const X509_PURPOSE_SSL_CLIENT: i32 = 1;
@@ -4078,6 +4078,7 @@ pub const MD4_CBLOCK: i32 = 64;
 pub const MD4_DIGEST_LENGTH: i32 = 16;
 pub const MD5_CBLOCK: i32 = 64;
 pub const MD5_DIGEST_LENGTH: i32 = 16;
+pub const MD5_STATE_MAX_BYTES: i32 = 87;
 pub const MLDSA_SEED_BYTES: i32 = 32;
 pub const MLDSA_MU_BYTES: i32 = 64;
 pub const MLDSA65_PUBLIC_KEY_BYTES: i32 = 1952;
@@ -7649,13 +7650,13 @@ pub struct env_md_ctx_st {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union env_md_ctx_st__bindgen_ty_1 {
-    pub md_data: [u8; 208usize],
+    pub md_data: [u8; 240usize],
     pub alignment: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of env_md_ctx_st__bindgen_ty_1"]
-        [::std::mem::size_of::<env_md_ctx_st__bindgen_ty_1>() - 208usize];
+        [::std::mem::size_of::<env_md_ctx_st__bindgen_ty_1>() - 240usize];
     ["Alignment of env_md_ctx_st__bindgen_ty_1"]
         [::std::mem::align_of::<env_md_ctx_st__bindgen_ty_1>() - 8usize];
     ["Offset of field: env_md_ctx_st__bindgen_ty_1::md_data"]
@@ -7674,14 +7675,14 @@ impl Default for env_md_ctx_st__bindgen_ty_1 {
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of env_md_ctx_st"][::std::mem::size_of::<env_md_ctx_st>() - 232usize];
+    ["Size of env_md_ctx_st"][::std::mem::size_of::<env_md_ctx_st>() - 264usize];
     ["Alignment of env_md_ctx_st"][::std::mem::align_of::<env_md_ctx_st>() - 8usize];
     ["Offset of field: env_md_ctx_st::digest"]
-        [::std::mem::offset_of!(env_md_ctx_st, digest) - 208usize];
+        [::std::mem::offset_of!(env_md_ctx_st, digest) - 240usize];
     ["Offset of field: env_md_ctx_st::pctx"]
-        [::std::mem::offset_of!(env_md_ctx_st, pctx) - 216usize];
+        [::std::mem::offset_of!(env_md_ctx_st, pctx) - 248usize];
     ["Offset of field: env_md_ctx_st::pctx_ops"]
-        [::std::mem::offset_of!(env_md_ctx_st, pctx_ops) - 224usize];
+        [::std::mem::offset_of!(env_md_ctx_st, pctx_ops) - 256usize];
 };
 impl Default for env_md_ctx_st {
     fn default() -> Self {
@@ -9810,12 +9811,12 @@ pub struct hmac_ctx_st {
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of hmac_ctx_st"][::std::mem::size_of::<hmac_ctx_st>() - 704usize];
+    ["Size of hmac_ctx_st"][::std::mem::size_of::<hmac_ctx_st>() - 800usize];
     ["Alignment of hmac_ctx_st"][::std::mem::align_of::<hmac_ctx_st>() - 8usize];
     ["Offset of field: hmac_ctx_st::md"][::std::mem::offset_of!(hmac_ctx_st, md) - 0usize];
     ["Offset of field: hmac_ctx_st::md_ctx"][::std::mem::offset_of!(hmac_ctx_st, md_ctx) - 8usize];
-    ["Offset of field: hmac_ctx_st::i_ctx"][::std::mem::offset_of!(hmac_ctx_st, i_ctx) - 240usize];
-    ["Offset of field: hmac_ctx_st::o_ctx"][::std::mem::offset_of!(hmac_ctx_st, o_ctx) - 472usize];
+    ["Offset of field: hmac_ctx_st::i_ctx"][::std::mem::offset_of!(hmac_ctx_st, i_ctx) - 272usize];
+    ["Offset of field: hmac_ctx_st::o_ctx"][::std::mem::offset_of!(hmac_ctx_st, o_ctx) - 536usize];
 };
 impl Default for hmac_ctx_st {
     fn default() -> Self {
@@ -12188,6 +12189,8 @@ unsafe extern "C" {
     pub fn BIO_vfree(bio: *mut BIO);
     #[link_name = "\u{1}LEYLINE_BIO_up_ref"]
     pub fn BIO_up_ref(bio: *mut BIO) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_BIO_dup_ref"]
+    pub fn BIO_dup_ref(bio: *const BIO) -> *mut BIO;
     #[link_name = "\u{1}LEYLINE_BIO_read"]
     pub fn BIO_read(
         bio: *mut BIO,
@@ -13275,10 +13278,8 @@ unsafe extern "C" {
     pub fn ASN1_STRING_type(str_: *const ASN1_STRING) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_ASN1_STRING_get0_data"]
     pub fn ASN1_STRING_get0_data(str_: *const ASN1_STRING) -> *const ::std::os::raw::c_uchar;
-    #[link_name = "\u{1}LEYLINE_ASN1_STRING_data"]
-    pub fn ASN1_STRING_data(str_: *mut ASN1_STRING) -> *mut ::std::os::raw::c_uchar;
-    #[link_name = "\u{1}LEYLINE_ASN1_STRING_length"]
-    pub fn ASN1_STRING_length(str_: *const ASN1_STRING) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_ASN1_STRING_get_length"]
+    pub fn ASN1_STRING_get_length(str_: *const ASN1_STRING) -> usize;
     #[link_name = "\u{1}LEYLINE_ASN1_STRING_cmp"]
     pub fn ASN1_STRING_cmp(a: *const ASN1_STRING, b: *const ASN1_STRING) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_ASN1_STRING_set"]
@@ -13941,6 +13942,10 @@ unsafe extern "C" {
     pub fn ASN1_STRING_get_default_mask() -> ::std::os::raw::c_ulong;
     #[link_name = "\u{1}LEYLINE_ASN1_STRING_TABLE_cleanup"]
     pub fn ASN1_STRING_TABLE_cleanup();
+    #[link_name = "\u{1}LEYLINE_ASN1_STRING_data"]
+    pub fn ASN1_STRING_data(str_: *mut ASN1_STRING) -> *mut ::std::os::raw::c_uchar;
+    #[link_name = "\u{1}LEYLINE_ASN1_STRING_length"]
+    pub fn ASN1_STRING_length(str_: *const ASN1_STRING) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_ASN1_INTEGER_set"]
     pub fn ASN1_INTEGER_set(
         a: *mut ASN1_INTEGER,
@@ -14869,6 +14874,16 @@ unsafe extern "C" {
     pub fn EVP_blake2b256() -> *const EVP_MD;
     #[link_name = "\u{1}LEYLINE_EVP_md5_sha1"]
     pub fn EVP_md5_sha1() -> *const EVP_MD;
+    #[link_name = "\u{1}LEYLINE_EVP_sha3_256"]
+    pub fn EVP_sha3_256() -> *const EVP_MD;
+    #[link_name = "\u{1}LEYLINE_EVP_sha3_384"]
+    pub fn EVP_sha3_384() -> *const EVP_MD;
+    #[link_name = "\u{1}LEYLINE_EVP_sha3_512"]
+    pub fn EVP_sha3_512() -> *const EVP_MD;
+    #[link_name = "\u{1}LEYLINE_EVP_turboshake256"]
+    pub fn EVP_turboshake256() -> *const EVP_MD;
+    #[link_name = "\u{1}LEYLINE_EVP_shake256"]
+    pub fn EVP_shake256() -> *const EVP_MD;
     #[link_name = "\u{1}LEYLINE_EVP_get_digestbynid"]
     pub fn EVP_get_digestbynid(nid: ::std::os::raw::c_int) -> *const EVP_MD;
     #[link_name = "\u{1}LEYLINE_EVP_get_digestbyobj"]
@@ -14915,6 +14930,12 @@ unsafe extern "C" {
         ctx: *mut EVP_MD_CTX,
         md_out: *mut u8,
         out_size: *mut ::std::os::raw::c_uint,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_EVP_DigestSqueeze"]
+    pub fn EVP_DigestSqueeze(
+        ctx: *mut EVP_MD_CTX,
+        out: *mut ::std::os::raw::c_uchar,
+        len: usize,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_Digest"]
     pub fn EVP_Digest(
@@ -15012,6 +15033,10 @@ unsafe extern "C" {
     pub fn EVP_hpke_mlkem768() -> *const EVP_HPKE_KEM;
     #[link_name = "\u{1}LEYLINE_EVP_hpke_mlkem1024"]
     pub fn EVP_hpke_mlkem1024() -> *const EVP_HPKE_KEM;
+    #[link_name = "\u{1}LEYLINE_EVP_kem_dhkem_p256_hkdf_sha256"]
+    pub fn EVP_kem_dhkem_p256_hkdf_sha256() -> *const EVP_KEM;
+    #[link_name = "\u{1}LEYLINE_EVP_kem_dhkem_x25519_hkdf_sha256"]
+    pub fn EVP_kem_dhkem_x25519_hkdf_sha256() -> *const EVP_KEM;
     #[link_name = "\u{1}LEYLINE_EVP_HPKE_KEM_id"]
     pub fn EVP_HPKE_KEM_id(kem: *const EVP_HPKE_KEM) -> u16;
     #[link_name = "\u{1}LEYLINE_EVP_HPKE_KEM_public_key_len"]
@@ -15612,6 +15637,8 @@ unsafe extern "C" {
     pub fn DH_free(dh: *mut DH);
     #[link_name = "\u{1}LEYLINE_DH_up_ref"]
     pub fn DH_up_ref(dh: *mut DH) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_DH_dup_ref"]
+    pub fn DH_dup_ref(dh: *const DH) -> *mut DH;
     #[link_name = "\u{1}LEYLINE_DH_bits"]
     pub fn DH_bits(dh: *const DH) -> ::std::os::raw::c_uint;
     #[link_name = "\u{1}LEYLINE_DH_size"]
@@ -16626,7 +16653,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_pkey_rsa_pss_sha512"]
     pub fn EVP_pkey_rsa_pss_sha512() -> *const EVP_PKEY_ALG;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_set1_RSA"]
-    pub fn EVP_PKEY_set1_RSA(pkey: *mut EVP_PKEY, key: *mut RSA) -> ::std::os::raw::c_int;
+    pub fn EVP_PKEY_set1_RSA(pkey: *mut EVP_PKEY, key: *const RSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_assign_RSA"]
     pub fn EVP_PKEY_assign_RSA(pkey: *mut EVP_PKEY, key: *mut RSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get0_RSA"]
@@ -16634,7 +16661,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get1_RSA"]
     pub fn EVP_PKEY_get1_RSA(pkey: *const EVP_PKEY) -> *mut RSA;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_set1_DSA"]
-    pub fn EVP_PKEY_set1_DSA(pkey: *mut EVP_PKEY, key: *mut DSA) -> ::std::os::raw::c_int;
+    pub fn EVP_PKEY_set1_DSA(pkey: *mut EVP_PKEY, key: *const DSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_assign_DSA"]
     pub fn EVP_PKEY_assign_DSA(pkey: *mut EVP_PKEY, key: *mut DSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get0_DSA"]
@@ -16642,7 +16669,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get1_DSA"]
     pub fn EVP_PKEY_get1_DSA(pkey: *const EVP_PKEY) -> *mut DSA;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_set1_EC_KEY"]
-    pub fn EVP_PKEY_set1_EC_KEY(pkey: *mut EVP_PKEY, key: *mut EC_KEY) -> ::std::os::raw::c_int;
+    pub fn EVP_PKEY_set1_EC_KEY(pkey: *mut EVP_PKEY, key: *const EC_KEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_assign_EC_KEY"]
     pub fn EVP_PKEY_assign_EC_KEY(pkey: *mut EVP_PKEY, key: *mut EC_KEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get0_EC_KEY"]
@@ -16650,7 +16677,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get1_EC_KEY"]
     pub fn EVP_PKEY_get1_EC_KEY(pkey: *const EVP_PKEY) -> *mut EC_KEY;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_set1_DH"]
-    pub fn EVP_PKEY_set1_DH(pkey: *mut EVP_PKEY, key: *mut DH) -> ::std::os::raw::c_int;
+    pub fn EVP_PKEY_set1_DH(pkey: *mut EVP_PKEY, key: *const DH) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_assign_DH"]
     pub fn EVP_PKEY_assign_DH(pkey: *mut EVP_PKEY, key: *mut DH) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_get0_DH"]
@@ -16723,7 +16750,7 @@ unsafe extern "C" {
         pctx: *mut *mut EVP_PKEY_CTX,
         type_: *const EVP_MD,
         e: *mut ENGINE,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_DigestSignUpdate"]
     pub fn EVP_DigestSignUpdate(
@@ -16751,7 +16778,7 @@ unsafe extern "C" {
         pctx: *mut *mut EVP_PKEY_CTX,
         type_: *const EVP_MD,
         e: *mut ENGINE,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_DigestVerifyUpdate"]
     pub fn EVP_DigestVerifyUpdate(
@@ -16792,7 +16819,7 @@ unsafe extern "C" {
         ctx: *const EVP_MD_CTX,
         sig: *mut u8,
         out_sig_len: *mut ::std::os::raw::c_uint,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_VerifyInit_ex"]
     pub fn EVP_VerifyInit_ex(
@@ -16813,7 +16840,7 @@ unsafe extern "C" {
         ctx: *mut EVP_MD_CTX,
         sig: *const u8,
         sig_len: usize,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_print_public"]
     pub fn EVP_PKEY_print_public(
@@ -16871,7 +16898,7 @@ unsafe extern "C" {
         key_len: usize,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_CTX_new"]
-    pub fn EVP_PKEY_CTX_new(pkey: *mut EVP_PKEY, e: *mut ENGINE) -> *mut EVP_PKEY_CTX;
+    pub fn EVP_PKEY_CTX_new(pkey: *const EVP_PKEY, e: *mut ENGINE) -> *mut EVP_PKEY_CTX;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_CTX_new_id"]
     pub fn EVP_PKEY_CTX_new_id(id: ::std::os::raw::c_int, e: *mut ENGINE) -> *mut EVP_PKEY_CTX;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_CTX_free"]
@@ -16879,7 +16906,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_CTX_dup"]
     pub fn EVP_PKEY_CTX_dup(ctx: *mut EVP_PKEY_CTX) -> *mut EVP_PKEY_CTX;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_CTX_get0_pkey"]
-    pub fn EVP_PKEY_CTX_get0_pkey(ctx: *mut EVP_PKEY_CTX) -> *mut EVP_PKEY;
+    pub fn EVP_PKEY_CTX_get0_pkey(ctx: *const EVP_PKEY_CTX) -> *mut EVP_PKEY;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_sign_init"]
     pub fn EVP_PKEY_sign_init(ctx: *mut EVP_PKEY_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_sign"]
@@ -16935,7 +16962,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_derive_set_peer"]
     pub fn EVP_PKEY_derive_set_peer(
         ctx: *mut EVP_PKEY_CTX,
-        peer: *mut EVP_PKEY,
+        peer: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_EVP_PKEY_derive"]
     pub fn EVP_PKEY_derive(
@@ -17833,9 +17860,9 @@ unsafe extern "C" {
     pub fn PKCS7_type_is_signedAndEnveloped(p7: *const PKCS7) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_PKCS7_sign"]
     pub fn PKCS7_sign(
-        sign_cert: *mut X509,
-        pkey: *mut EVP_PKEY,
-        certs: *mut stack_st_X509,
+        sign_cert: *const X509,
+        pkey: *const EVP_PKEY,
+        certs: *const stack_st_X509,
         data: *mut BIO,
         flags: ::std::os::raw::c_int,
     ) -> *mut PKCS7;
@@ -18264,7 +18291,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_dup_ref"]
     pub fn X509_dup_ref(x509: *const X509) -> *mut X509;
     #[link_name = "\u{1}LEYLINE_X509_chain_up_ref"]
-    pub fn X509_chain_up_ref(chain: *mut stack_st_X509) -> *mut stack_st_X509;
+    pub fn X509_chain_up_ref(chain: *const stack_st_X509) -> *mut stack_st_X509;
     #[link_name = "\u{1}LEYLINE_X509_dup"]
     pub fn X509_dup(x509: *const X509) -> *mut X509;
     #[link_name = "\u{1}LEYLINE_X509_free"]
@@ -18277,12 +18304,12 @@ unsafe extern "C" {
     ) -> *mut X509;
     #[link_name = "\u{1}LEYLINE_X509_parse_with_algorithms"]
     pub fn X509_parse_with_algorithms(
-        buf: *mut CRYPTO_BUFFER,
+        buf: *const CRYPTO_BUFFER,
         algs: *const *const EVP_PKEY_ALG,
         num_algs: usize,
     ) -> *mut X509;
     #[link_name = "\u{1}LEYLINE_X509_parse_from_buffer"]
-    pub fn X509_parse_from_buffer(buf: *mut CRYPTO_BUFFER) -> *mut X509;
+    pub fn X509_parse_from_buffer(buf: *const CRYPTO_BUFFER) -> *mut X509;
     #[link_name = "\u{1}LEYLINE_i2d_X509"]
     pub fn i2d_X509(x509: *const X509, outp: *mut *mut u8) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_get_version"]
@@ -18317,21 +18344,21 @@ unsafe extern "C" {
         out_subject_uid: *mut *const ASN1_BIT_STRING,
     );
     #[link_name = "\u{1}LEYLINE_X509_get_extension_flags"]
-    pub fn X509_get_extension_flags(x509: *mut X509) -> u32;
+    pub fn X509_get_extension_flags(x509: *const X509) -> u32;
     #[link_name = "\u{1}LEYLINE_X509_get_pathlen"]
-    pub fn X509_get_pathlen(x509: *mut X509) -> ::std::os::raw::c_long;
+    pub fn X509_get_pathlen(x509: *const X509) -> ::std::os::raw::c_long;
     #[link_name = "\u{1}LEYLINE_X509_get_key_usage"]
-    pub fn X509_get_key_usage(x509: *mut X509) -> u32;
+    pub fn X509_get_key_usage(x509: *const X509) -> u32;
     #[link_name = "\u{1}LEYLINE_X509_get_extended_key_usage"]
-    pub fn X509_get_extended_key_usage(x509: *mut X509) -> u32;
+    pub fn X509_get_extended_key_usage(x509: *const X509) -> u32;
     #[link_name = "\u{1}LEYLINE_X509_get0_subject_key_id"]
-    pub fn X509_get0_subject_key_id(x509: *mut X509) -> *const ASN1_OCTET_STRING;
+    pub fn X509_get0_subject_key_id(x509: *const X509) -> *const ASN1_OCTET_STRING;
     #[link_name = "\u{1}LEYLINE_X509_get0_authority_key_id"]
-    pub fn X509_get0_authority_key_id(x509: *mut X509) -> *const ASN1_OCTET_STRING;
+    pub fn X509_get0_authority_key_id(x509: *const X509) -> *const ASN1_OCTET_STRING;
     #[link_name = "\u{1}LEYLINE_X509_get0_authority_issuer"]
-    pub fn X509_get0_authority_issuer(x509: *mut X509) -> *const GENERAL_NAMES;
+    pub fn X509_get0_authority_issuer(x509: *const X509) -> *const GENERAL_NAMES;
     #[link_name = "\u{1}LEYLINE_X509_get0_authority_serial"]
-    pub fn X509_get0_authority_serial(x509: *mut X509) -> *const ASN1_INTEGER;
+    pub fn X509_get0_authority_serial(x509: *const X509) -> *const ASN1_INTEGER;
     #[link_name = "\u{1}LEYLINE_X509_get0_extensions"]
     pub fn X509_get0_extensions(x509: *const X509) -> *const stack_st_X509_EXTENSION;
     #[link_name = "\u{1}LEYLINE_X509_get_ext_count"]
@@ -18376,7 +18403,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_i2d_X509_tbs"]
     pub fn i2d_X509_tbs(x509: *const X509, outp: *mut *mut u8) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_verify"]
-    pub fn X509_verify(x509: *const X509, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_verify(x509: *const X509, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_get1_email"]
     pub fn X509_get1_email(x509: *const X509) -> *mut stack_st_OPENSSL_STRING;
     #[link_name = "\u{1}LEYLINE_X509_get1_ocsp"]
@@ -18410,7 +18437,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_set_subject_name"]
     pub fn X509_set_subject_name(x509: *mut X509, name: *const X509_NAME) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_set_pubkey"]
-    pub fn X509_set_pubkey(x509: *mut X509, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_set_pubkey(x509: *mut X509, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_delete_ext"]
     pub fn X509_delete_ext(x: *mut X509, loc: ::std::os::raw::c_int) -> *mut X509_EXTENSION;
     #[link_name = "\u{1}LEYLINE_X509_add_ext"]
@@ -18430,7 +18457,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_sign"]
     pub fn X509_sign(
         x509: *mut X509,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
         md: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_sign_ctx"]
@@ -18488,6 +18515,8 @@ unsafe extern "C" {
     pub fn X509_reject_clear(x509: *mut X509);
     #[link_name = "\u{1}LEYLINE_X509_CRL_up_ref"]
     pub fn X509_CRL_up_ref(crl: *mut X509_CRL) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_X509_CRL_dup_ref"]
+    pub fn X509_CRL_dup_ref(crl: *const X509_CRL) -> *mut X509_CRL;
     #[link_name = "\u{1}LEYLINE_X509_CRL_dup"]
     pub fn X509_CRL_dup(crl: *const X509_CRL) -> *mut X509_CRL;
     #[link_name = "\u{1}LEYLINE_X509_CRL_free"]
@@ -18569,7 +18598,7 @@ unsafe extern "C" {
         outp: *mut *mut ::std::os::raw::c_uchar,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_CRL_verify"]
-    pub fn X509_CRL_verify(crl: *const X509_CRL, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_CRL_verify(crl: *const X509_CRL, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_CRL_new"]
     pub fn X509_CRL_new() -> *mut X509_CRL;
     #[link_name = "\u{1}LEYLINE_X509_CRL_set_version"]
@@ -18619,7 +18648,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_CRL_sign"]
     pub fn X509_CRL_sign(
         crl: *mut X509_CRL,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
         md: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_CRL_sign_ctx"]
@@ -18778,7 +18807,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_REQ_get_signature_nid"]
     pub fn X509_REQ_get_signature_nid(req: *const X509_REQ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_REQ_verify"]
-    pub fn X509_REQ_verify(req: *const X509_REQ, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_REQ_verify(req: *const X509_REQ, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_REQ_get1_email"]
     pub fn X509_REQ_get1_email(req: *const X509_REQ) -> *mut stack_st_OPENSSL_STRING;
     #[link_name = "\u{1}LEYLINE_X509_REQ_new"]
@@ -18791,10 +18820,10 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_REQ_set_subject_name"]
     pub fn X509_REQ_set_subject_name(
         req: *mut X509_REQ,
-        name: *mut X509_NAME,
+        name: *const X509_NAME,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_REQ_set_pubkey"]
-    pub fn X509_REQ_set_pubkey(req: *mut X509_REQ, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_REQ_set_pubkey(req: *mut X509_REQ, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_REQ_delete_attr"]
     pub fn X509_REQ_delete_attr(
         req: *mut X509_REQ,
@@ -18843,7 +18872,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_REQ_sign"]
     pub fn X509_REQ_sign(
         req: *mut X509_REQ,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
         md: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_REQ_sign_ctx"]
@@ -19008,7 +19037,10 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_i2d_X509_PUBKEY"]
     pub fn i2d_X509_PUBKEY(key: *const X509_PUBKEY, outp: *mut *mut u8) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_PUBKEY_set"]
-    pub fn X509_PUBKEY_set(x: *mut *mut X509_PUBKEY, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn X509_PUBKEY_set(
+        x: *mut *mut X509_PUBKEY,
+        pkey: *const EVP_PKEY,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_PUBKEY_get0"]
     pub fn X509_PUBKEY_get0(key: *const X509_PUBKEY) -> *mut EVP_PKEY;
     #[link_name = "\u{1}LEYLINE_X509_PUBKEY_get"]
@@ -19498,9 +19530,12 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_X509_STORE_free"]
     pub fn X509_STORE_free(store: *mut X509_STORE);
     #[link_name = "\u{1}LEYLINE_X509_STORE_add_cert"]
-    pub fn X509_STORE_add_cert(store: *mut X509_STORE, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn X509_STORE_add_cert(store: *mut X509_STORE, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_STORE_add_crl"]
-    pub fn X509_STORE_add_crl(store: *mut X509_STORE, crl: *mut X509_CRL) -> ::std::os::raw::c_int;
+    pub fn X509_STORE_add_crl(
+        store: *mut X509_STORE,
+        crl: *const X509_CRL,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_STORE_get0_param"]
     pub fn X509_STORE_get0_param(store: *mut X509_STORE) -> *mut X509_VERIFY_PARAM;
     #[link_name = "\u{1}LEYLINE_X509_STORE_set1_param"]
@@ -19567,8 +19602,6 @@ unsafe extern "C" {
     pub fn X509_STORE_CTX_get_error_depth(ctx: *const X509_STORE_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_STORE_CTX_get_current_cert"]
     pub fn X509_STORE_CTX_get_current_cert(ctx: *const X509_STORE_CTX) -> *mut X509;
-    #[link_name = "\u{1}LEYLINE_X509_STORE_CTX_get0_current_crl"]
-    pub fn X509_STORE_CTX_get0_current_crl(ctx: *const X509_STORE_CTX) -> *mut X509_CRL;
     #[link_name = "\u{1}LEYLINE_X509_STORE_CTX_get0_store"]
     pub fn X509_STORE_CTX_get0_store(ctx: *const X509_STORE_CTX) -> *mut X509_STORE;
     #[link_name = "\u{1}LEYLINE_X509_STORE_CTX_get0_cert"]
@@ -19790,8 +19823,8 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_verify"]
     pub fn NETSCAPE_SPKI_verify(
-        spki: *mut NETSCAPE_SPKI,
-        pkey: *mut EVP_PKEY,
+        spki: *const NETSCAPE_SPKI,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_b64_decode"]
     pub fn NETSCAPE_SPKI_b64_decode(
@@ -19799,18 +19832,18 @@ unsafe extern "C" {
         len: ossl_ssize_t,
     ) -> *mut NETSCAPE_SPKI;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_b64_encode"]
-    pub fn NETSCAPE_SPKI_b64_encode(spki: *mut NETSCAPE_SPKI) -> *mut ::std::os::raw::c_char;
+    pub fn NETSCAPE_SPKI_b64_encode(spki: *const NETSCAPE_SPKI) -> *mut ::std::os::raw::c_char;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_get_pubkey"]
     pub fn NETSCAPE_SPKI_get_pubkey(spki: *const NETSCAPE_SPKI) -> *mut EVP_PKEY;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_set_pubkey"]
     pub fn NETSCAPE_SPKI_set_pubkey(
         spki: *mut NETSCAPE_SPKI,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKI_sign"]
     pub fn NETSCAPE_SPKI_sign(
         spki: *mut NETSCAPE_SPKI,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
         md: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_NETSCAPE_SPKAC_new"]
@@ -20257,7 +20290,7 @@ unsafe extern "C" {
         algor1: *const X509_ALGOR,
         signature: *const ASN1_BIT_STRING,
         data: *mut ::std::os::raw::c_void,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_ASN1_item_sign"]
     pub fn ASN1_item_sign(
@@ -20266,7 +20299,7 @@ unsafe extern "C" {
         algor2: *mut X509_ALGOR,
         signature: *mut ASN1_BIT_STRING,
         data: *mut ::std::os::raw::c_void,
-        pkey: *mut EVP_PKEY,
+        pkey: *const EVP_PKEY,
         type_: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_ASN1_item_sign_ctx"]
@@ -20325,13 +20358,13 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_check_purpose"]
     pub fn X509_check_purpose(
-        x509: *mut X509,
+        x509: *const X509,
         purpose: ::std::os::raw::c_int,
         ca: ::std::os::raw::c_int,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_X509_check_trust"]
     pub fn X509_check_trust(
-        x509: *mut X509,
+        x509: *const X509,
         id: ::std::os::raw::c_int,
         flags: ::std::os::raw::c_int,
     ) -> ::std::os::raw::c_int;
@@ -20613,7 +20646,7 @@ unsafe extern "C" {
         password: *const ::std::os::raw::c_char,
         name: *const ::std::os::raw::c_char,
         pkey: *const EVP_PKEY,
-        cert: *mut X509,
+        cert: *const X509,
         chain: *const stack_st_X509,
         key_nid: ::std::os::raw::c_int,
         cert_nid: ::std::os::raw::c_int,
@@ -20739,6 +20772,18 @@ unsafe extern "C" {
     pub fn MD5_Final(out: *mut u8, md5: *mut MD5_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_MD5"]
     pub fn MD5(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
+    #[link_name = "\u{1}LEYLINE_MD5_marshal_state"]
+    pub fn MD5_marshal_state(
+        md5: *const MD5_CTX,
+        out: *mut u8,
+        out_len: *mut usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}LEYLINE_MD5_parse_state"]
+    pub fn MD5_parse_state(
+        md5: *mut MD5_CTX,
+        in_: *const u8,
+        in_len: usize,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_MD5_Transform"]
     pub fn MD5_Transform(md5: *mut MD5_CTX, block: *const u8);
     #[link_name = "\u{1}LEYLINE_MLDSA65_generate_key"]
@@ -21891,7 +21936,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_private_key"]
     pub fn SSL_CREDENTIAL_set1_private_key(
         cred: *mut SSL_CREDENTIAL,
-        key: *mut EVP_PKEY,
+        key: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_signing_algorithm_prefs"]
     pub fn SSL_CREDENTIAL_set1_signing_algorithm_prefs(
@@ -21908,17 +21953,17 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_ocsp_response"]
     pub fn SSL_CREDENTIAL_set1_ocsp_response(
         cred: *mut SSL_CREDENTIAL,
-        ocsp: *mut CRYPTO_BUFFER,
+        ocsp: *const CRYPTO_BUFFER,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_certificate_properties"]
     pub fn SSL_CREDENTIAL_set1_certificate_properties(
         cred: *mut SSL_CREDENTIAL,
-        cert_property_list: *mut CRYPTO_BUFFER,
+        cert_property_list: *const CRYPTO_BUFFER,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_signed_cert_timestamp_list"]
     pub fn SSL_CREDENTIAL_set1_signed_cert_timestamp_list(
         cred: *mut SSL_CREDENTIAL,
-        sct_list: *mut CRYPTO_BUFFER,
+        sct_list: *const CRYPTO_BUFFER,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set_must_match_issuer"]
     pub fn SSL_CREDENTIAL_set_must_match_issuer(
@@ -21944,13 +21989,16 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_get0_selected_credential"]
     pub fn SSL_get0_selected_credential(ssl: *const SSL) -> *const SSL_CREDENTIAL;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_use_certificate"]
-    pub fn SSL_CTX_use_certificate(ctx: *mut SSL_CTX, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_CTX_use_certificate(ctx: *mut SSL_CTX, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_use_certificate"]
-    pub fn SSL_use_certificate(ssl: *mut SSL, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_use_certificate(ssl: *mut SSL, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_use_PrivateKey"]
-    pub fn SSL_CTX_use_PrivateKey(ctx: *mut SSL_CTX, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn SSL_CTX_use_PrivateKey(
+        ctx: *mut SSL_CTX,
+        pkey: *const EVP_PKEY,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_use_PrivateKey"]
-    pub fn SSL_use_PrivateKey(ssl: *mut SSL, pkey: *mut EVP_PKEY) -> ::std::os::raw::c_int;
+    pub fn SSL_use_PrivateKey(ssl: *mut SSL, pkey: *const EVP_PKEY) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set0_chain"]
     pub fn SSL_CTX_set0_chain(
         ctx: *mut SSL_CTX,
@@ -21959,16 +22007,16 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set1_chain"]
     pub fn SSL_CTX_set1_chain(
         ctx: *mut SSL_CTX,
-        chain: *mut stack_st_X509,
+        chain: *const stack_st_X509,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_set0_chain"]
     pub fn SSL_set0_chain(ssl: *mut SSL, chain: *mut stack_st_X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_set1_chain"]
-    pub fn SSL_set1_chain(ssl: *mut SSL, chain: *mut stack_st_X509) -> ::std::os::raw::c_int;
+    pub fn SSL_set1_chain(ssl: *mut SSL, chain: *const stack_st_X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_add0_chain_cert"]
     pub fn SSL_CTX_add0_chain_cert(ctx: *mut SSL_CTX, x509: *mut X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_add1_chain_cert"]
-    pub fn SSL_CTX_add1_chain_cert(ctx: *mut SSL_CTX, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_CTX_add1_chain_cert(ctx: *mut SSL_CTX, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_add0_chain_cert"]
     pub fn SSL_add0_chain_cert(ssl: *mut SSL, x509: *mut X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_add_extra_chain_cert"]
@@ -21977,7 +22025,7 @@ unsafe extern "C" {
         x509: *mut X509,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_add1_chain_cert"]
-    pub fn SSL_add1_chain_cert(ssl: *mut SSL, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_add1_chain_cert(ssl: *mut SSL, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_clear_chain_certs"]
     pub fn SSL_CTX_clear_chain_certs(ctx: *mut SSL_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_clear_extra_chain_certs"]
@@ -22119,7 +22167,7 @@ unsafe extern "C" {
         ctx: *mut SSL_CTX,
         certs: *const *mut CRYPTO_BUFFER,
         num_certs: usize,
-        privkey: *mut EVP_PKEY,
+        privkey: *const EVP_PKEY,
         privkey_method: *const SSL_PRIVATE_KEY_METHOD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_set_chain_and_key"]
@@ -22127,7 +22175,7 @@ unsafe extern "C" {
         ssl: *mut SSL,
         certs: *const *mut CRYPTO_BUFFER,
         num_certs: usize,
-        privkey: *mut EVP_PKEY,
+        privkey: *const EVP_PKEY,
         privkey_method: *const SSL_PRIVATE_KEY_METHOD,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_get0_chain"]
@@ -22135,9 +22183,9 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_get0_chain"]
     pub fn SSL_get0_chain(ssl: *const SSL) -> *const stack_st_CRYPTO_BUFFER;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_use_RSAPrivateKey"]
-    pub fn SSL_CTX_use_RSAPrivateKey(ctx: *mut SSL_CTX, rsa: *mut RSA) -> ::std::os::raw::c_int;
+    pub fn SSL_CTX_use_RSAPrivateKey(ctx: *mut SSL_CTX, rsa: *const RSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_use_RSAPrivateKey"]
-    pub fn SSL_use_RSAPrivateKey(ssl: *mut SSL, rsa: *mut RSA) -> ::std::os::raw::c_int;
+    pub fn SSL_use_RSAPrivateKey(ssl: *mut SSL, rsa: *const RSA) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_use_certificate_ASN1"]
     pub fn SSL_CTX_use_certificate_ASN1(
         ctx: *mut SSL_CTX,
@@ -22529,7 +22577,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CTX_get_session_cache_mode"]
     pub fn SSL_CTX_get_session_cache_mode(ctx: *const SSL_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_set_session"]
-    pub fn SSL_set_session(ssl: *mut SSL, session: *mut SSL_SESSION) -> ::std::os::raw::c_int;
+    pub fn SSL_set_session(ssl: *mut SSL, session: *const SSL_SESSION) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set_timeout"]
     pub fn SSL_CTX_set_timeout(ctx: *mut SSL_CTX, timeout: u32) -> u32;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set_session_psk_dhe_timeout"]
@@ -22901,9 +22949,9 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CTX_get_client_CA_list"]
     pub fn SSL_CTX_get_client_CA_list(ctx: *const SSL_CTX) -> *mut stack_st_X509_NAME;
     #[link_name = "\u{1}LEYLINE_SSL_add_client_CA"]
-    pub fn SSL_add_client_CA(ssl: *mut SSL, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_add_client_CA(ssl: *mut SSL, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_add_client_CA"]
-    pub fn SSL_CTX_add_client_CA(ctx: *mut SSL_CTX, x509: *mut X509) -> ::std::os::raw::c_int;
+    pub fn SSL_CTX_add_client_CA(ctx: *mut SSL_CTX, x509: *const X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_load_client_CA_file"]
     pub fn SSL_load_client_CA_file(file: *const ::std::os::raw::c_char) -> *mut stack_st_X509_NAME;
     #[link_name = "\u{1}LEYLINE_SSL_dup_CA_list"]
@@ -23102,12 +23150,12 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set1_tls_channel_id"]
     pub fn SSL_CTX_set1_tls_channel_id(
         ctx: *mut SSL_CTX,
-        private_key: *mut EVP_PKEY,
+        private_key: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_set1_tls_channel_id"]
     pub fn SSL_set1_tls_channel_id(
         ssl: *mut SSL,
-        private_key: *mut EVP_PKEY,
+        private_key: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_get_tls_channel_id"]
     pub fn SSL_get_tls_channel_id(ssl: *mut SSL, out: *mut u8, max_out: usize) -> usize;
@@ -23211,13 +23259,13 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_set1_delegated_credential"]
     pub fn SSL_CREDENTIAL_set1_delegated_credential(
         cred: *mut SSL_CREDENTIAL,
-        dc: *mut CRYPTO_BUFFER,
+        dc: *const CRYPTO_BUFFER,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_new_raw_public_key"]
-    pub fn SSL_CREDENTIAL_new_raw_public_key(pkey: *mut EVP_PKEY) -> *mut SSL_CREDENTIAL;
+    pub fn SSL_CREDENTIAL_new_raw_public_key(pkey: *const EVP_PKEY) -> *mut SSL_CREDENTIAL;
     #[link_name = "\u{1}LEYLINE_SSL_CREDENTIAL_new_raw_public_key_custom"]
     pub fn SSL_CREDENTIAL_new_raw_public_key_custom(
-        pubkey: *mut EVP_PKEY,
+        pubkey: *const EVP_PKEY,
         method: *const SSL_PRIVATE_KEY_METHOD,
     ) -> *mut SSL_CREDENTIAL;
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set1_accepted_peer_cert_types"]
@@ -23345,7 +23393,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_SESSION_early_data_capable"]
     pub fn SSL_SESSION_early_data_capable(session: *const SSL_SESSION) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_SESSION_copy_without_early_data"]
-    pub fn SSL_SESSION_copy_without_early_data(session: *mut SSL_SESSION) -> *mut SSL_SESSION;
+    pub fn SSL_SESSION_copy_without_early_data(session: *const SSL_SESSION) -> *mut SSL_SESSION;
     #[link_name = "\u{1}LEYLINE_SSL_early_data_accepted"]
     pub fn SSL_early_data_accepted(ssl: *const SSL) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_reset_early_data_reject"]
@@ -23417,7 +23465,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_CTX_set1_ech_keys"]
     pub fn SSL_CTX_set1_ech_keys(
         ctx: *mut SSL_CTX,
-        keys: *mut SSL_ECH_KEYS,
+        keys: *const SSL_ECH_KEYS,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_SSL_ech_accepted"]
     pub fn SSL_ech_accepted(ssl: *const SSL) -> ::std::os::raw::c_int;
@@ -24145,7 +24193,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_SSL_get_session"]
     pub fn SSL_get_session(ssl: *const SSL) -> *mut SSL_SESSION;
     #[link_name = "\u{1}LEYLINE_SSL_get1_session"]
-    pub fn SSL_get1_session(ssl: *mut SSL) -> *mut SSL_SESSION;
+    pub fn SSL_get1_session(ssl: *const SSL) -> *mut SSL_SESSION;
     #[link_name = "\u{1}LEYLINE_OPENSSL_init_ssl"]
     pub fn OPENSSL_init_ssl(
         opts: u64,
@@ -24279,7 +24327,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_TRUST_TOKEN_CLIENT_set_srr_key"]
     pub fn TRUST_TOKEN_CLIENT_set_srr_key(
         ctx: *mut TRUST_TOKEN_CLIENT,
-        key: *mut EVP_PKEY,
+        key: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_TRUST_TOKEN_CLIENT_begin_issuance"]
     pub fn TRUST_TOKEN_CLIENT_begin_issuance(
@@ -24340,7 +24388,7 @@ unsafe extern "C" {
     #[link_name = "\u{1}LEYLINE_TRUST_TOKEN_ISSUER_set_srr_key"]
     pub fn TRUST_TOKEN_ISSUER_set_srr_key(
         ctx: *mut TRUST_TOKEN_ISSUER,
-        key: *mut EVP_PKEY,
+        key: *const EVP_PKEY,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}LEYLINE_TRUST_TOKEN_ISSUER_issue"]
     pub fn TRUST_TOKEN_ISSUER_issue(

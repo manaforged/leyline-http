@@ -41,6 +41,10 @@ Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowes
 
 ### Changed
 
+- BoringSSL is pinned to `ea9f3a3`, the `boringssl_revision` in Chromium's DEPS
+  at tag `158.0.8127.107`, and carries 7 patches. The new patch keeps
+  `SSL_CTX_set_grease_sigalgs_enabled`, which this revision removed, so
+  profiles from before Chrome 152 send the same ClientHello.
 - **HTTP/2 and HPACK hot path:** unboxed `FastH2` state machine, synchronous
   framing without `yield_now` stalls, 25% `WINDOW_UPDATE` refill threshold,
   lock-free `ResponseRx` and `CommandRx` idle polling, zero-alloc dynamic

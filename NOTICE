@@ -115,6 +115,10 @@ Chromium's DEPS, and carries these BoringSSL patches:
   copies a finished TLS 1.3 connection's traffic secrets, and
   `SSL_process_post_handshake`, which hands BoringSSL a NewSessionTicket
   that arrived after Leyline took over the connection's records.
+- `0008-leyline-grease-sigalgs.patch`: restores
+  `SSL_CTX_set_grease_sigalgs_enabled`, which BoringSSL folded into
+  `SSL_CTX_set_grease_enabled`, for ClientHellos from before Chrome 152 that
+  send GREASE without a GREASE signature algorithm.
 
 The `boring` crate derives from Steven Fackler's `rust-openssl`
 (https://github.com/sfackler/rust-openssl), and `tokio-boring` derives from
