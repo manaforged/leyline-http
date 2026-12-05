@@ -411,7 +411,7 @@ impl Session {
     #[cold]
     pub(super) async fn finish_fast_redirect(
         &self,
-        attempt: DraftBox,
+        mut attempt: DraftBox,
         leg: TransportResponse,
         hop: Url,
         location: String,
@@ -423,11 +423,12 @@ impl Session {
             .expect("invariant: send stores the prepared URL before the attempt")
             .to_url();
         let code = leg.status.as_u16();
+        let extra_headers = std::mem::take(&mut attempt.headers);
         let mut journey = Journey::begin(
             url,
             attempt.method.clone(),
             Body::default(),
-            None,
+            (!extra_headers.is_empty()).then_some(extra_headers),
             None,
             None,
         );

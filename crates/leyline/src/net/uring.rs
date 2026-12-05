@@ -10,6 +10,9 @@ const IORING_SETUP_DEFER_TASKRUN: u32 = 1 << 13;
 const IORING_ENTER_GETEVENTS: u32 = 1 << 0;
 const IORING_REGISTER_PBUF_RING: libc::c_uint = 22;
 const IORING_UNREGISTER_PBUF_RING: libc::c_uint = 23;
+const IORING_REGISTER_SYNC_CANCEL: libc::c_uint = 24;
+const IORING_ASYNC_CANCEL_ALL: u32 = 1 << 0;
+const IORING_ASYNC_CANCEL_ANY: u32 = 1 << 2;
 
 const IORING_OFF_SQ_RING: libc::off_t = 0;
 const IORING_OFF_CQ_RING: libc::off_t = 0x0800_0000;
@@ -455,19 +458,57 @@ impl Ring {
     }
 }
 
+#[repr(C)]
+struct KernelTimespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
+#[repr(C)]
+struct IoUringSyncCancelReg {
+    addr: u64,
+    fd: i32,
+    flags: u32,
+    timeout: KernelTimespec,
+    opcode: u8,
+    pad: [u8; 7],
+    pad2: [u64; 3],
+}
+
+const _: () = assert!(std::mem::size_of::<IoUringSyncCancelReg>() == 64);
+
 impl Drop for Ring {
     fn drop(&mut self) {
-        // SAFETY: unmap the ring mappings and close `self.fd` before releasing `self.pbuf` so the kernel cancels in-flight ops before `PbufRing::storage` is freed.
+        let cancel = IoUringSyncCancelReg {
+            addr: 0,
+            fd: 0,
+            flags: IORING_ASYNC_CANCEL_ANY | IORING_ASYNC_CANCEL_ALL,
+            timeout: KernelTimespec {
+                tv_sec: -1,
+                tv_nsec: -1,
+            },
+            opcode: 0,
+            pad: [0; 7],
+            pad2: [0; 3],
+        };
+        // SAFETY: synchronously cancel and drain all in-flight ops on `self.fd` (Linux 6.0+, required by `DEFER_TASKRUN` 6.1+) before unregistering/freeing `self.pbuf`.
+        unsafe {
+            let _ = libc::syscall(
+                libc::SYS_io_uring_register,
+                self.fd,
+                IORING_REGISTER_SYNC_CANCEL,
+                &cancel as *const IoUringSyncCancelReg,
+                1u32,
+            );
+        }
+        self.pbuf = None;
+        // SAFETY: all in-flight ops were cancelled and `pbuf` was unregistered above; release the three ring mappings and `self.fd` once here.
         unsafe {
             libc::munmap(self.sqes_ptr.cast(), self.sqes_len);
             libc::munmap(self.cq_ptr.cast(), self.cq_len);
             libc::munmap(self.sq_ptr.cast(), self.sq_len);
             libc::close(self.fd);
         }
-        if let Some(pbuf) = self.pbuf.as_mut() {
-            pbuf.ring_fd = -1;
-        }
-        self.pbuf = None;
     }
 }
 
@@ -639,17 +680,15 @@ impl Drop for PbufRing {
             bgid: self.bgid,
             ..IoUringBufReg::default()
         };
-        // SAFETY: when `self.ring_fd >= 0`, unregister `self.bgid` first; when `Ring::drop` already closed the ring fd, `ring_fd` is `-1` and in-flight ops are cancelled before unmapping `ring_ptr` and freeing `storage`.
+        // SAFETY: `Ring::drop` cancelled in-flight ops before dropping `self`; unregister `self.bgid` while `self.ring_fd` is live, then unmap `ring_ptr` and free `storage`.
         unsafe {
-            if self.ring_fd >= 0 {
-                let _ = libc::syscall(
-                    libc::SYS_io_uring_register,
-                    self.ring_fd,
-                    IORING_UNREGISTER_PBUF_RING,
-                    &reg as *const IoUringBufReg,
-                    1u32,
-                );
-            }
+            let _ = libc::syscall(
+                libc::SYS_io_uring_register,
+                self.ring_fd,
+                IORING_UNREGISTER_PBUF_RING,
+                &reg as *const IoUringBufReg,
+                1u32,
+            );
             libc::munmap(self.ring_ptr.cast(), self.ring_len);
             if let Ok(layout) = std::alloc::Layout::from_size_align(self.storage_len, 1) {
                 std::alloc::dealloc(self.storage.as_ptr(), layout);
