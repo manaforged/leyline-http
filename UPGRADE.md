@@ -4,11 +4,13 @@ This guide maps breaking API changes from `0.2.0` to `0.3.0` (and `0.1.6` to `0.
 
 ## Upgrading from 0.3.0 to 0.3.1
 
-`0.3.1` has no breaking API changes. Three behavioral details to note:
+`0.3.1` has no breaking API changes in `leyline-http`. Four behavioral details (plus companion-crate notes) to check:
 
 - **Bundled `Session::profile_id()` digests:** Every bundled browser's `profile_id()` value changed in `0.3.1` because `brands.toml` is now scoped per brand instead of hashed globally (so future brand additions do not churn unrelated profiles). `Session::load` and resumable `RequestBuilder::download_to` checkpoints still accept `0.3.0` saved digests without losing work; applications that store or compare `session.profile_id()` strings directly should refresh their stored IDs after upgrading.
 - **`Session::preconnect` validation and no-op cases:** `preconnect` now warms HTTP/1.1 origins and enforces session transport policy: it returns `Kind::Config` on `https_only` violations, non-HTTP(S) schemes, or `Protocol::Http2` with an `http://` URL, and `Kind::Http2` when a strict `Protocol::Http2` origin does not negotiate HTTP/2. It returns `Ok(())` as a no-op for `Protocol::Http3`, `Proxy::list` sessions, or an HTTP/1.1 pool whose connection slots are already occupied.
-- **Strict RFC 9113 HTTP/2 response header validation:** HTTP/2 responses containing forbidden connection-specific headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-connection`, or `te`) are now rejected as HTTP/2 protocol errors instead of passed through.
+- **Strict RFC 9113 HTTP/2 and HTTP/3 response header validation:** HTTP/2 and HTTP/3 responses containing forbidden connection-specific headers (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-connection`, or `te`) are now rejected as protocol errors instead of passed through. Outbound `te` headers on HTTP/2 and HTTP/3 also require lowercase `"trailers"`.
+- **Process-global 30 s DNS cache in `SystemResolver`:** The default resolver now caches lookups for 30 seconds in a process-global LRU cache rather than calling `to_socket_addrs` on every connect. Services that rely on sub-30-second DNS failover (for example Route 53, Consul, or Kubernetes headless services) should pass a custom `SessionBuilder::dns_resolver`.
+- **Companion crates (`leyline-bssl`, `leyline-quiche`):** Direct users of `leyline-bssl` should note three soundness changes (`SslRef::ciphers` now returns `Option<&StackRef<SslCipher>>`, `SslRef::set_enable_ech_grease` takes `&mut self`, and `X509StoreRef::objects` was removed), and `leyline-quiche` removed its unused C FFI module.
 
 ## Upgrading from 0.2 to 0.3
 

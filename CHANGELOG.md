@@ -9,7 +9,7 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## 0.3.1 - 2026-12-03
+## 0.3.1 - 2026-12-05
 
 Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowest client CPU per request across all 9 verified-TLS loopback, gateway, and emulated WAN suites, 685k HTTP/1.1 gateway req/s, and 122 µs open-loop HTTP/2 p99), adds Linux kernel TLS (`Tls::ktls`), `103 Early Hints`, hedged retries, low-latency socket options, and `TCP_INFO` telemetry, updates browser profiles through Firefox 161 and Opera 141, and ships prebuilt BoringSSL archives with zero-git source builds.
 
@@ -75,8 +75,15 @@ Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowes
   connection-specific fields in responses), coarse request deadlines, and peer
   HTTP/2 window accounting.
 - Removed the unused C API from bundled `leyline-quiche`, documented every
-  `unsafe` block across the workspace, and added Kani formal proofs and a
+  `unsafe` block across the workspace, added 5 Kani formal proofs (Huffman
+  decode, packed header iteration, and `io_uring` buffer rings), and added the
   `tls_records` fuzz target for `leyline-bssl::records`.
+- Companion crate `leyline-bssl` soundness updates: `SslRef::ciphers` now
+  returns `Option<&StackRef<SslCipher>>`, `SslRef::set_enable_ech_grease` takes
+  `&mut self`, and `X509StoreRef::objects` was removed.
+- `SystemResolver` now caches DNS lookups in a process-global 30-second LRU
+  cache; pass a custom `SessionBuilder::dns_resolver` if you need uncached or
+  shorter-TTL resolution (see [UPGRADE.md](UPGRADE.md#upgrading-from-030-to-031)).
 - `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead
   of invoking `git init` and `git apply`, so published builds need only a C and
   C++ compiler.

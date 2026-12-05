@@ -412,7 +412,7 @@ Each client uses its own recommended pooled setup, with the limits raised where 
 
 ## Limits
 
-- One machine. The HTTP/2 and HTTP/1.1 loopback tables remove network latency, so they isolate client CPU cost; the Emulated WAN tables add 20 ms RTT, 2 ms jitter, and 1% loss via Linux `tc netem` over a `veth` pair.
+- One machine. The HTTP/2 and HTTP/1.1 loopback tables remove network latency, so they isolate client CPU cost; the Emulated WAN tables add 20 ms RTT and 0.5% packet loss each way via Linux `tc netem` over a `veth` pair.
 - The 2026-11-23 baseline tables used 10-byte static responses; the API-shaped, Gateway, and Emulated WAN tables cover 8 KiB and 32 KiB bodies with dynamic per-request/per-response headers.
 - HTTP/3 is not compared here.
 

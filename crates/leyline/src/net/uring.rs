@@ -457,14 +457,17 @@ impl Ring {
 
 impl Drop for Ring {
     fn drop(&mut self) {
-        self.pbuf = None;
-        // SAFETY: `pbuf` was unregistered above, and all three mappings and `self.fd` were created in `Ring::new` and are released once here.
+        // SAFETY: unmap the ring mappings and close `self.fd` before releasing `self.pbuf` so the kernel cancels in-flight ops before `PbufRing::storage` is freed.
         unsafe {
             libc::munmap(self.sqes_ptr.cast(), self.sqes_len);
             libc::munmap(self.cq_ptr.cast(), self.cq_len);
             libc::munmap(self.sq_ptr.cast(), self.sq_len);
             libc::close(self.fd);
         }
+        if let Some(pbuf) = self.pbuf.as_mut() {
+            pbuf.ring_fd = -1;
+        }
+        self.pbuf = None;
     }
 }
 
@@ -636,15 +639,17 @@ impl Drop for PbufRing {
             bgid: self.bgid,
             ..IoUringBufReg::default()
         };
-        // SAFETY: unregisters `self.bgid` before unmapping `self.ring_ptr` and freeing `self.storage`.
+        // SAFETY: when `self.ring_fd >= 0`, unregister `self.bgid` first; when `Ring::drop` already closed the ring fd, `ring_fd` is `-1` and in-flight ops are cancelled before unmapping `ring_ptr` and freeing `storage`.
         unsafe {
-            let _ = libc::syscall(
-                libc::SYS_io_uring_register,
-                self.ring_fd,
-                IORING_UNREGISTER_PBUF_RING,
-                &reg as *const IoUringBufReg,
-                1u32,
-            );
+            if self.ring_fd >= 0 {
+                let _ = libc::syscall(
+                    libc::SYS_io_uring_register,
+                    self.ring_fd,
+                    IORING_UNREGISTER_PBUF_RING,
+                    &reg as *const IoUringBufReg,
+                    1u32,
+                );
+            }
             libc::munmap(self.ring_ptr.cast(), self.ring_len);
             if let Ok(layout) = std::alloc::Layout::from_size_align(self.storage_len, 1) {
                 std::alloc::dealloc(self.storage.as_ptr(), layout);

@@ -295,7 +295,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if self.streams.has_stalled() {
             return;
         }
-        let initial = self.config.initial_connection_window_size as i64;
+        let initial = self.config.advertised_initial_connection_window_size() as i64;
         if let Some(increment) = refill(initial, self.conn_recv_window) {
             WindowUpdateFrame {
                 stream_id: 0,
@@ -327,6 +327,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 }
 
 fn refill(initial: i64, current: i64) -> Option<u32> {
-    (current < initial - (initial / 4).max(1))
+    ((current <= 0 && initial > 0) || current < initial - (initial / 4).max(1))
         .then(|| (initial - current).clamp(1, i64::from(U31_MAX)) as u32)
 }

@@ -228,7 +228,7 @@ impl Session {
 
     pub(in crate::core::session) fn try_fast_h2(
         &self,
-        mut attempt: DraftBox,
+        attempt: DraftBox,
         protocol: Protocol,
         now: Instant,
     ) -> std::result::Result<FastH2, DraftBox> {
@@ -290,7 +290,7 @@ impl Session {
                 })
             {
                 let method = method_header(&attempt.method);
-                let extra = std::mem::take(&mut attempt.headers);
+                let extra = attempt.headers.clone();
                 crate::h2::client::RequestHead::pooled(
                     Head::from_target(method, url.clone(), base, BodyLimit::session(max_body_size))
                         .with_extra(extra),
@@ -341,14 +341,7 @@ impl Session {
             .try_send_buffered(head, Body::default(), opened.slot)
         {
             Ok(rx) => rx,
-            Err((head, _)) => {
-                if attempt.headers.is_empty()
-                    && let crate::h2::client::RequestHead::Pooled(pooled) = head
-                {
-                    attempt.headers = pooled.into_inner().extra;
-                }
-                return Err(attempt);
-            }
+            Err(_) => return Err(attempt),
         };
         self.inner
             .pool

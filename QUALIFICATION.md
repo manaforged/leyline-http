@@ -14,7 +14,7 @@ The scenarios are commands a user can rerun: see [`benches/qualification/README.
 
 ## Proved
 
-`scripts/verify.sh --only kani` runs 27 symbolic harnesses (with a 30 s per-harness timeout). String, UTF-8, `Transfer-Encoding` token-list, and 17-byte chunk-overflow invariants run as bounded exhaustive unit tests in the library test suite.
+`scripts/verify.sh --only kani` runs 32 symbolic harnesses (with a 30 s per-harness timeout). String, UTF-8, `Transfer-Encoding` token-list, and 17-byte chunk-overflow invariants run as bounded exhaustive unit tests in the library test suite.
 
 | Harness | Property |
 | --- | --- |
@@ -45,6 +45,11 @@ The scenarios are commands a user can rerun: see [`benches/qualification/README.
 | `extract_ech_from_svcb_never_panics` | SVCB/HTTPS ECH parameter extraction never panics and returns non-empty in-bounds ECH configs |
 | `parse_answer_rr_never_panics` | DNS answer resource record parsing never panics over arbitrary 24-byte packets with symbolic start offsets (`>= 12`), names, pointers, and RDATA lengths |
 | `parse_records_question_never_panics` | DNS question parsing never panics, emits no records when `ancount == 0`, and rejects truncated headers |
+| `huffman_u64_refill_matches_byte_by_byte_model` | 64-bit HPACK Huffman refill matches the byte-by-byte reference model |
+| `iter_packed_never_panics_or_overflows_on_arbitrary_bytes` | Packed header field iteration never panics or overflows on arbitrary bytes |
+| `seen_fact_named_matches_exact_five_headers` | Packed header fact bitmask matches the exact five tracked header names |
+| `pbuf_ring_index_and_bounds_never_overflow_or_oob` | Linux `io_uring` `PbufRing` indexing and buffer bounds never overflow or go out of bounds |
+| `pbuf_ring_non_power_of_two_buf_size_never_overflows` | Linux `io_uring` `PbufRing` handles non-power-of-two buffer sizes without overflow |
 
 ## Model-checked
 

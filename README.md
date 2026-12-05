@@ -69,7 +69,7 @@ Leyline also supports encrypted DNS (DoH), TLS 1.3 Encrypted Client Hello (ECH),
 
 ## Browser profiles
 
-Turn on a browser profile to send the TLS, HTTP/2, HTTP/3, TCP, and header order captured from Chrome, Firefox, Safari, Edge, Opera, or Brave:
+Turn on a browser profile to send the TLS (JA3/JA4), HTTP/2, HTTP/3, TCP (JA4T), and header order captured from Chrome, Firefox, Safari, Edge, Opera, or Brave:
 
 ```rust,no_run
 use leyline::{Browser, Session};
@@ -95,7 +95,7 @@ Leyline uses BoringSSL for the TLS handshake and a Rust TLS 1.3 record layer aft
 | HTTP/1.1, 8 KiB, 64 parallel | 669,738 / **10.97** | — | 528,971 / 18.15 | 531,403 / 19.31 | **731,441** / 13.60 | 427,945 / 25.15 |
 | HTTP/1.1 gateway, 8 KiB, 64 parallel | **684,922** / **11.59** | — | 533,701 / 19.12 | 487,583 / 21.45 | — | 398,366 / 27.84 |
 
-At a fixed 10,000 HTTP/2 req/s (8 KiB), open-loop p99 latency is **122 µs** vs 132 µs for `h2`, 139 µs for `hyper-util`, and 157 µs for `reqwest`. Over an emulated WAN link (20 ms RTT, 0.5% packet loss), the link caps throughput so every client ties, while Leyline still uses 14% to 33% less client CPU.
+At a fixed 10,000 HTTP/2 req/s (8 KiB), open-loop p99 latency is **122 µs** vs 132 µs for `h2`, 139 µs for `hyper-util`, and 157 µs for `reqwest`. Over an emulated WAN link (20 ms RTT, 0.5% packet loss each way), the link caps throughput so every client ties, while Leyline still uses 14% to 33% less client CPU.
 
 To isolate client overhead from body size, we also benchmarked 10-byte TLS 1.3 loopback responses (v0.3.0, 2026-11-23):
 

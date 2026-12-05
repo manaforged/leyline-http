@@ -123,8 +123,11 @@ impl DynamicTable {
     }
 
     pub fn set_max_size(&mut self, max_size: usize) {
-        self.max_size = max_size;
-        self.evict();
+        if self.max_size != max_size {
+            self.max_size = max_size;
+            self.mutations = self.mutations.wrapping_add(1);
+            self.evict();
+        }
     }
 
     pub fn max_size(&self) -> usize {

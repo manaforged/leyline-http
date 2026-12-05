@@ -120,9 +120,6 @@ build time instead and needs libclang.
 
 - Build paths: `-ffile-prefix-map` (MSVC: `/d1trimfile`) maps `OUT_DIR` to
   `/build`, and the source tree to `/build/boringssl`.
-- macOS: `CMAKE_OSX_DEPLOYMENT_TARGET` comes from
-  `MACOSX_DEPLOYMENT_TARGET`, or 11.0.
-- MSVC: `+crt-static` selects the static CRT (`MultiThreaded`).
 
 ## crates.io packaging
 

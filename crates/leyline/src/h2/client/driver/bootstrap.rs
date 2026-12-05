@@ -37,9 +37,7 @@ where
     };
     settings_frame.encode(writer.out());
 
-    let initial_conn_window = config
-        .initial_connection_window_size
-        .clamp(DEFAULT_WINDOW_SIZE, i32::MAX as u32);
+    let initial_conn_window = config.advertised_initial_connection_window_size();
     if initial_conn_window > DEFAULT_WINDOW_SIZE {
         let increment = initial_conn_window - DEFAULT_WINDOW_SIZE;
         WindowUpdateFrame {

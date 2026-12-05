@@ -46,7 +46,8 @@ After the BoringSSL TLS 1.3 handshake, `0007-leyline-record-takeover.patch`
 exports the negotiated traffic secrets to a Rust TLS 1.3 record layer
 (`crates/leyline-bssl/src/records.rs`) for zero-copy `open_into` decryption,
 KeyUpdate handling, and optional Linux kTLS (`SOL_TLS`) offload. That record
-layer is unit- and integration-tested (including live 35-rotation KeyUpdate
-tests on Linux) but is not yet covered by Kani proofs or fuzz targets.
+layer is covered by unit and integration tests (including live 35-rotation
+KeyUpdate tests on Linux) and the `tls_records` fuzz target
+(`fuzz/fuzz_targets/tls_records.rs`), not yet by Kani proofs.
 
 A scheduled and maintainer-dispatched workflow (`release-watch.yml`) checks the forked crates and the pinned BoringSSL revision against upstream security advisories. It also lists each OpenSSL advisory published since the `since` date in `crates/leyline-bssl-sys/Cargo.toml`, because BoringSSL shares code with OpenSSL, and opens an issue for each one not yet reviewed. The reviewed advisories and their outcome are in `crates/leyline-bssl-sys/Cargo.toml`. `PROVENANCE.md` records the pinned revision and the carried patches.

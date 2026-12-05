@@ -86,7 +86,7 @@ cancelling the slower leg. Passing `None` or `Duration::ZERO` turns hedging off.
 
 Hedging follows the same safety rules as retries:
 
-- Only runs when `Retry::new(count)` has `count >= 1`.
+- Works with `Retry::new(0).hedge(delay)` to hedge without sequential retries. When `count >= 1` and both legs fail, the backup leg counts as one retry attempt.
 - Only hedges idempotent methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`,
   `TRACE`) unless `any_method(true)` is set. Combining `any_method(true)` with
   `hedge(...)` fires a second concurrent `POST` even when the first succeeds,
