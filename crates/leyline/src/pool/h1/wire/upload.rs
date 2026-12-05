@@ -20,20 +20,21 @@ pub(super) enum Sent {
 }
 
 pub(super) struct Upload {
-    pub(super) received: Vec<u8>,
+    pub(super) received: bytes::BytesMut,
     pub(super) sent: Sent,
 }
 
 impl Upload {
-    pub(super) fn idle(buf: Vec<u8>) -> Self {
+    pub(super) fn idle(mut buf: bytes::BytesMut) -> Self {
+        buf.clear();
         Self {
-            received: read_buffer(buf),
+            received: buf,
             sent: Sent::Complete,
         }
     }
 }
 
-fn read_buffer(mut buf: Vec<u8>) -> Vec<u8> {
+fn read_buffer(mut buf: bytes::BytesMut) -> bytes::BytesMut {
     buf.clear();
     buf.reserve(READ_BUFFER_BYTES);
     buf
@@ -43,7 +44,7 @@ struct Pump<'a> {
     stream: &'a mut dyn H1Io,
     queue: VecDeque<Bytes>,
     source: Option<(BoxedStream, Encoder)>,
-    received: Vec<u8>,
+    received: bytes::BytesMut,
     reading: bool,
 }
 
@@ -51,7 +52,7 @@ pub(super) async fn upload(
     stream: &mut dyn H1Io,
     queue: VecDeque<Bytes>,
     source: Option<(BoxedStream, Encoder)>,
-    buf: Vec<u8>,
+    buf: bytes::BytesMut,
 ) -> Result<Upload, H1Error> {
     let mut pump = Pump {
         stream,
@@ -118,19 +119,38 @@ impl Pump<'_> {
     }
 
     fn write_front(&mut self, cx: &mut Context<'_>) -> Step {
-        let Some(front) = self.queue.front_mut() else {
+        if self.queue.is_empty() {
             return Poll::Ready(Ok(None));
+        }
+        let written = if self.queue.len() > 1 && self.stream.is_write_vectored() {
+            let mut slices = [io::IoSlice::new(&[]); 8];
+            let mut count = 0;
+            for chunk in self.queue.iter().take(slices.len()) {
+                slices[count] = io::IoSlice::new(chunk);
+                count += 1;
+            }
+            Pin::new(&mut *self.stream).poll_write_vectored(cx, &slices[..count])
+        } else {
+            Pin::new(&mut *self.stream).poll_write(cx, &self.queue[0])
         };
-        match Pin::new(&mut *self.stream).poll_write(cx, front) {
+        match written {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(broken(e).map(Some)),
             Poll::Ready(Ok(0)) => {
                 Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero).into()))
             }
-            Poll::Ready(Ok(n)) => {
-                front.advance(n);
-                if front.is_empty() {
-                    drop(self.queue.pop_front());
+            Poll::Ready(Ok(mut n)) => {
+                while n > 0 {
+                    let Some(front) = self.queue.front_mut() else {
+                        break;
+                    };
+                    if n >= front.len() {
+                        n -= front.len();
+                        drop(self.queue.pop_front());
+                    } else {
+                        front.advance(n);
+                        break;
+                    }
                 }
                 Poll::Ready(Ok(None))
             }

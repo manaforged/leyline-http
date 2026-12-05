@@ -26,6 +26,9 @@ pub struct Cipher(*const ffi::EVP_CIPHER);
 
 impl Cipher {
     #[must_use]
+    /// # Safety
+    ///
+    /// `ptr` must point to a valid `EVP_CIPHER` that lives for the rest of the program, such as one of BoringSSL's static ciphers.
     pub unsafe fn from_ptr(ptr: *const ffi::EVP_CIPHER) -> Cipher {
         Cipher(ptr)
     }
@@ -39,12 +42,14 @@ impl Cipher {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn key_len(&self) -> usize {
+        // SAFETY: `self.0` is a valid static EVP_CIPHER per the `from_ptr` contract; the getter only reads it.
         unsafe { EVP_CIPHER_key_length(self.0) as usize }
     }
 
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn iv_len(&self) -> Option<usize> {
+        // SAFETY: `self.0` is a valid static EVP_CIPHER per the `from_ptr` contract; the getter only reads it.
         unsafe {
             let len = EVP_CIPHER_iv_length(self.0) as usize;
             if len == 0 {
@@ -58,18 +63,22 @@ impl Cipher {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn block_size(&self) -> usize {
+        // SAFETY: `self.0` is a valid static EVP_CIPHER per the `from_ptr` contract; the getter only reads it.
         unsafe { EVP_CIPHER_block_size(self.0) as usize }
     }
 
     #[corresponds(EVP_CIPHER_nid)]
     pub fn nid(&self) -> Nid {
         ffi::init();
+        // SAFETY: `self.as_ptr()` is a valid static EVP_CIPHER per the `from_ptr` contract; the getter only reads it.
         let nid = unsafe { ffi::EVP_CIPHER_nid(self.as_ptr()) };
         Nid::from_raw(nid)
     }
 }
 
+// SAFETY: the pointer targets a static, immutable EVP_CIPHER table, so sharing it across threads is sound.
 unsafe impl Sync for Cipher {}
+// SAFETY: the pointer targets a static, immutable EVP_CIPHER table with no thread affinity.
 unsafe impl Send for Cipher {}
 
 pub struct Crypter {
@@ -77,7 +86,9 @@ pub struct Crypter {
     block_size: usize,
 }
 
+// SAFETY: every method that touches `ctx` takes `&mut self`, so a shared `&Crypter` exposes no access to it.
 unsafe impl Sync for Crypter {}
+// SAFETY: `ctx` is exclusively owned and has no thread affinity.
 unsafe impl Send for Crypter {}
 
 impl Crypter {
@@ -89,6 +100,7 @@ impl Crypter {
     ) -> Result<Crypter, ErrorStack> {
         ffi::init();
 
+        // SAFETY: the null-checked `ctx` is owned by `crypter`, which frees it on every error path; `key` and `iv` outlive the init calls, and BoringSSL copies them, rejecting mismatched lengths.
         unsafe {
             let ctx = cvt_p(ffi::EVP_CIPHER_CTX_new())?;
             let crypter = Crypter {
@@ -144,12 +156,14 @@ impl Crypter {
     }
 
     pub fn pad(&mut self, padding: bool) {
+        // SAFETY: `self.ctx` is the live, initialized context this value owns, borrowed mutably.
         unsafe {
             ffi::EVP_CIPHER_CTX_set_padding(self.ctx, c_int::from(padding));
         }
     }
 
     pub fn update(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize, ErrorStack> {
+        // SAFETY: the assert keeps `output` at least `input.len()` plus one block, the most `EVP_CipherUpdate` writes; both lengths match their slices.
         unsafe {
             let block_size = if self.block_size > 1 {
                 self.block_size
@@ -172,6 +186,7 @@ impl Crypter {
     }
 
     pub fn finalize(&mut self, output: &mut [u8]) -> Result<usize, ErrorStack> {
+        // SAFETY: `EVP_CipherFinal_ex` writes at most one block, and the assert keeps `output` at least that long for block ciphers; stream modes write nothing.
         unsafe {
             if self.block_size > 1 {
                 assert!(output.len() >= self.block_size);
@@ -191,6 +206,7 @@ impl Crypter {
 
 impl Drop for Crypter {
     fn drop(&mut self) {
+        // SAFETY: `self.ctx` is the non-null context this value owns from `EVP_CIPHER_CTX_new`, freed once here.
         unsafe {
             ffi::EVP_CIPHER_CTX_free(self.ctx);
         }

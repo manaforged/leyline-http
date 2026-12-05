@@ -270,3 +270,215 @@ fn a_retry_gives_its_backoff_wait_for_an_outside_loop() {
         );
     }
 }
+
+#[tokio::test]
+async fn hedged_request_returns_fast_backup_when_primary_stalls() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(200)
+            .delay(Duration::from_millis(400))
+            .body("slow"),
+        testing::Response::new(200).body("fast"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(Retry::new(1).hedge(Duration::from_millis(25)))
+        .build()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let resp = session.get(server.url("/")).send().await.unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(resp.attempts(), 2);
+    assert_eq!(resp.text().await.unwrap(), "fast");
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "hedge should beat slow primary: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn hedged_request_does_not_fire_backup_when_primary_is_fast() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(200).body("primary"),
+        testing::Response::new(200).body("backup"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(Retry::new(1).hedge(Duration::from_millis(200)))
+        .build()
+        .unwrap();
+    let resp = session.get(server.url("/")).send().await.unwrap();
+    assert_eq!(resp.attempts(), 1);
+    assert_eq!(resp.text().await.unwrap(), "primary");
+    assert_eq!(server.requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn hedged_request_uses_backup_when_primary_returns_retryable_status() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(503)
+            .delay(Duration::from_millis(40))
+            .body("down"),
+        testing::Response::new(200)
+            .delay(Duration::from_millis(60))
+            .body("healthy"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(
+            Retry::new(1)
+                .backoff(Duration::from_secs(10), Duration::from_secs(10))
+                .hedge(Duration::from_millis(15)),
+        )
+        .build()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let resp = session.get(server.url("/")).send().await.unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.attempts(), 2);
+    assert_eq!(resp.text().await.unwrap(), "healthy");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "hedge should not wait for sequential retry backoff: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn hedged_request_skips_backup_when_before_send_changes_method_to_post() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(200)
+            .delay(Duration::from_millis(80))
+            .body("hooked-post"),
+        testing::Response::new(200).body("unexpected-backup"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(Retry::new(1).hedge(Duration::from_millis(15)))
+        .before_send(|req| {
+            *req.method_mut() = leyline::http::Method::POST;
+            Ok(())
+        })
+        .build()
+        .unwrap();
+    let resp = session.get(server.url("/")).send().await.unwrap();
+    assert_eq!(resp.attempts(), 1);
+    assert_eq!(resp.text().await.unwrap(), "hooked-post");
+    assert_eq!(server.requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn hedged_request_respects_idempotency_and_any_method() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(200)
+            .delay(Duration::from_millis(80))
+            .body("post-primary"),
+        testing::Response::new(200).body("post-backup"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(Retry::new(1).hedge(Duration::from_millis(15)))
+        .build()
+        .unwrap();
+    let resp = session
+        .post(server.url("/"))
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.attempts(), 1);
+    assert_eq!(resp.text().await.unwrap(), "post-primary");
+    assert_eq!(server.requests().await.len(), 1);
+
+    let server2 = testing::Server::http(queue([
+        testing::Response::new(200)
+            .delay(Duration::from_millis(300))
+            .body("post-slow"),
+        testing::Response::new(200).body("post-fast"),
+    ]))
+    .await
+    .unwrap();
+    let session2 = Session::builder()
+        .retry(
+            Retry::new(1)
+                .any_method(true)
+                .hedge(Duration::from_millis(20)),
+        )
+        .build()
+        .unwrap();
+    let resp2 = session2
+        .post(server2.url("/"))
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.attempts(), 2);
+    assert_eq!(resp2.text().await.unwrap(), "post-fast");
+}
+
+#[tokio::test]
+async fn hedged_request_does_not_hedge_streaming_body() {
+    let server = testing::Server::http(queue([
+        testing::Response::new(200)
+            .delay(Duration::from_millis(80))
+            .body("stream-primary"),
+        testing::Response::new(200).body("stream-backup"),
+    ]))
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(
+            Retry::new(1)
+                .any_method(true)
+                .hedge(Duration::from_millis(15)),
+        )
+        .build()
+        .unwrap();
+    let chunks =
+        futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"chunk"))]);
+    let resp = session
+        .put(server.url("/"))
+        .body(Body::stream(chunks, Some(5)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.attempts(), 1);
+    assert_eq!(resp.text().await.unwrap(), "stream-primary");
+    assert_eq!(server.requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn hedged_request_respects_retry_budget() {
+    let server = testing::Server::http(|req| {
+        if req.target() == "/drain" {
+            testing::Response::new(503)
+        } else {
+            testing::Response::new(200)
+                .delay(Duration::from_millis(80))
+                .body("unhedged")
+        }
+    })
+    .await
+    .unwrap();
+    let session = Session::builder()
+        .retry(
+            Retry::new(100)
+                .backoff(Duration::from_millis(0), Duration::from_millis(0))
+                .budget(0.0)
+                .hedge(Duration::from_millis(15)),
+        )
+        .build()
+        .unwrap();
+    let drained = session.get(server.url("/drain")).send().await.unwrap();
+    assert_eq!(drained.status().as_u16(), 503);
+
+    let before = server.requests().await.len();
+    let resp = session.get(server.url("/slow")).send().await.unwrap();
+    assert_eq!(resp.attempts(), 1);
+    assert_eq!(resp.text().await.unwrap(), "unhedged");
+    assert_eq!(server.requests().await.len(), before + 1);
+}

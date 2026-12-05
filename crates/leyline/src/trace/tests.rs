@@ -100,6 +100,42 @@ async fn order_is_connect_sent_head_done() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn tcp_info_event_fires_on_linux_connect() {
+    #[derive(Default)]
+    struct TcpRecorder {
+        cwnds: Mutex<Vec<u32>>,
+    }
+
+    impl Trace for TcpRecorder {
+        fn event(&self, event: &Event<'_>) {
+            if let Event::Tcp { cwnd, .. } = *event {
+                lock(&self.cwnds).push(cwnd);
+            }
+        }
+    }
+
+    let addr = serve(1).await;
+    let hook = Arc::new(TcpRecorder::default());
+    let session = Session::builder()
+        .trace(Arc::clone(&hook))
+        .build()
+        .expect("build traced session");
+
+    let resp = session
+        .get(format!("http://{addr}/tcp"))
+        .send()
+        .await
+        .expect("send request");
+    assert_eq!(resp.status().as_u16(), 200);
+    let cwnds = lock(&hook.cwnds).clone();
+    assert!(
+        !cwnds.is_empty() && cwnds[0] > 0,
+        "expected Linux Event::Tcp with cwnd > 0, got {cwnds:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_pooled_second_request_reports_reuse() {
     let addr = serve(2).await;

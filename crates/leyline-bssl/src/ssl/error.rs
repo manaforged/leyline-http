@@ -81,6 +81,7 @@ impl ErrorCode {
     #[corresponds(SSL_error_description)]
     #[must_use]
     pub fn description(self) -> Option<&'static str> {
+        // SAFETY: `SSL_error_description` returns null (checked) or a static NUL-terminated literal, so `'static` holds.
         unsafe {
             let msg = ffi::SSL_error_description(self.0);
             if msg.is_null() {

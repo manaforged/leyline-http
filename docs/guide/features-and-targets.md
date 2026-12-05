@@ -64,6 +64,21 @@ Leyline links next to `openssl-sys` or `boring-sys` in one binary:
 
 The crates have no `fips`, `mlkem`, or `rpk` feature.
 
+## Prebuilt BoringSSL archives
+
+Each GitHub Release attaches prebuilt static BoringSSL archives
+(`leyline-bssl-x86_64-unknown-linux-gnu.tar.gz` and
+`leyline-bssl-aarch64-apple-darwin.tar.gz`, with `.sha256` checksums) so CI
+jobs and Docker builds can link without compiling BoringSSL from source.
+Extract the archive and point `LEYLINE_BSSL_PATH` at the directory containing
+`libcrypto.a` and `libssl.a`:
+
+```sh
+mkdir -p /opt/leyline-bssl
+tar -xzf leyline-bssl-x86_64-unknown-linux-gnu.tar.gz -C /opt/leyline-bssl
+LEYLINE_BSSL_PATH=/opt/leyline-bssl cargo build --release
+```
+
 ## Documentation build
 
 `docs.rs` builds `leyline-http` for `x86_64-unknown-linux-gnu` only, which

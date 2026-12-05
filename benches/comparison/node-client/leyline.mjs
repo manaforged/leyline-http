@@ -22,8 +22,8 @@ await run('leyline-node', {
     browser: chrome ? `chrome${chrome}` : 'none',
     protocol,
     trustEnv: false,
-    verify: Boolean(certificate),
-    caFiles: certificate ? [certificate] : undefined,
+    verify: true,
+    caFiles: [certificate],
     headers,
   }),
   get: async (client, url) => {

@@ -68,6 +68,7 @@ doctest = false
 # small and avoid chasing style lints in code we don't own.
 [lints.clippy]
 all = { level = "allow", priority = -1 }
+undocumented_unsafe_blocks = "deny"
 pedantic = { level = "allow", priority = -1 }
 style = { level = "allow", priority = -1 }
 correctness = { level = "allow", priority = -1 }

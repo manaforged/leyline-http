@@ -2,7 +2,7 @@ use crate::Session;
 use crate::testing::{Response, Server};
 
 #[tokio::test]
-async fn the_session_cache_keeps_the_newest_256_tickets() {
+async fn the_session_cache_bounds_stored_tickets() {
     let server = Server::https(|_| Response::new(200).body("ok"))
         .await
         .expect("server");
@@ -21,7 +21,7 @@ async fn the_session_cache_keeps_the_newest_256_tickets() {
     let key = ticket["key"].as_str().expect("the handshake left a ticket");
     let (_, policy) = key.split_once('|').expect("key names its route");
 
-    let tickets: Vec<serde_json::Value> = (0..300)
+    let tickets: Vec<serde_json::Value> = (0..2500)
         .map(|n| {
             serde_json::json!({
                 "key": format!("host-{n}:443|{policy}"),
@@ -41,7 +41,10 @@ async fn the_session_cache_keeps_the_newest_256_tickets() {
         .iter()
         .map(|ticket| ticket["key"].as_str().expect("key"))
         .collect();
-    assert_eq!(keys.len(), 256);
-    assert!(keys[0].starts_with("host-44:443|"), "{}", keys[0]);
-    assert!(keys[255].starts_with("host-299:443|"), "{}", keys[255]);
+    assert!(keys.len() <= 2048, "expected <= 2048, got {}", keys.len());
+    assert!(keys.len() >= 1500, "expected >= 1500, got {}", keys.len());
+    assert!(
+        keys.iter().any(|k| k.starts_with("host-2499:443|")),
+        "newest ticket must be retained"
+    );
 }

@@ -28,7 +28,7 @@ pub(crate) async fn send(
     h2_config: &H2Config,
     route: Route,
     req: Prepared<'_>,
-) -> Result<Box<TransportResponse>> {
+) -> Result<TransportResponse> {
     match route {
         Route::Auto => send_auto(pool, connector, h2_config, req).await,
         Route::Http1 => send_http1(pool, connector, req).await,
@@ -43,12 +43,27 @@ async fn send_auto(
     connector: &FingerprintConnector,
     h2_config: &H2Config,
     req: Prepared<'_>,
-) -> Result<Box<TransportResponse>> {
+) -> Result<TransportResponse> {
     if Scheme::of(req.url) == Some(Scheme::Http) {
         return send_http1(pool, connector, req).await;
     }
     let (host, port) = crate::wire::host_port(req.url)?;
-    match negotiate(pool, connector, h2_config, host, port, req.proxy).await? {
+    if !pool.recalls(super::OriginFlag::H1Only, host, port, req.proxy) {
+        let mut key = pool.key(
+            Scheme::Https,
+            host,
+            port,
+            req.proxy,
+            crate::profile::Carrier::Tcp,
+        );
+        if let Some(opened) =
+            super::connect::try_checkout_warm_h2(pool, &mut key, std::time::Instant::now())
+        {
+            pool.note_checkout(super::types::Proto::H2, true);
+            return send_h2_or_fall_back(pool, connector, h2_config, req, opened).await;
+        }
+    }
+    match Box::pin(negotiate(pool, connector, h2_config, host, port, req.proxy)).await? {
         Negotiated::H2(opened) => {
             send_h2_or_fall_back(pool, connector, h2_config, req, opened).await
         }
@@ -62,7 +77,7 @@ async fn send_h2_or_fall_back(
     h2_config: &H2Config,
     req: Prepared<'_>,
     opened: Opened<H2Client>,
-) -> Result<Box<TransportResponse>> {
+) -> Result<TransportResponse> {
     let retry = req.body.try_clone().map(|body| req.again(body));
     match send_request(pool, connector, h2_config, req, Some(opened)).await? {
         H2Outcome::Response(response) => Ok(response),
@@ -86,7 +101,7 @@ async fn send_h1_or_upgrade(
     h2_config: &H2Config,
     req: Prepared<'_>,
     opened: Option<Opened<H1Slot>>,
-) -> Result<Box<TransportResponse>> {
+) -> Result<TransportResponse> {
     let retry = req.again(Body::default());
     match send_h1(pool, connector, Some((h2_config, ())), req, opened).await? {
         H1Outcome::Response(resp) => Ok(resp),

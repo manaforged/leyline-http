@@ -47,3 +47,25 @@ fn socket_setters_store_values_on_socket_config() {
     assert_eq!(cleared.socket_config.tcp_keepalive_retries, None);
     assert_eq!(cleared.socket_config.send_buffer_size, None);
 }
+
+#[test]
+fn outlier_ejection_stores_valid_config_and_rejects_invalid_args() {
+    let builder =
+        Session::builder().outlier_ejection(2, Duration::from_secs(5), Duration::from_secs(30));
+    let config = builder.socket_config.outliers.expect("outlier config set");
+    assert_eq!(config.failures, 2);
+    assert_eq!(config.base, Duration::from_secs(5));
+    assert_eq!(config.max, Duration::from_secs(30));
+
+    for (failures, base, max) in [
+        (0, Duration::from_secs(1), Duration::from_secs(5)),
+        (1, Duration::ZERO, Duration::from_secs(5)),
+        (2, Duration::from_secs(10), Duration::from_secs(5)),
+    ] {
+        let err = Session::builder()
+            .outlier_ejection(failures, base, max)
+            .build()
+            .unwrap_err();
+        assert_eq!(err.kind(), crate::Kind::Config, "{err:?}");
+    }
+}

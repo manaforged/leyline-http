@@ -1,6 +1,6 @@
 [package]
 name = "leyline-http"
-description = "Fast async HTTP/1.1, HTTP/2, and HTTP/3 client for Rust with batteries included for sessions, web crawling, proxies, resumable downloads, and browser TLS profiles."
+description = "An extremely fast HTTP client for Rust. Sessions, crawling, and browser profiles built in."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

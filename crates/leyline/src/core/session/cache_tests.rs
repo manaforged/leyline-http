@@ -23,6 +23,7 @@ fn proxy_headers_and_request_headers_cannot_collide_in_cache_key() {
         response: ResponseMode::Buffered,
         body_limit: BodyLimit::session(1024),
         stale_resend: false,
+        early_hints: None,
     };
     let req_origin_hdr = Prepared {
         method: &Method::GET,
@@ -33,6 +34,7 @@ fn proxy_headers_and_request_headers_cannot_collide_in_cache_key() {
         response: ResponseMode::Buffered,
         body_limit: BodyLimit::session(1024),
         stale_resend: false,
+        early_hints: None,
     };
 
     assert!(Key::of(&req_proxy_hdr) != Key::of(&req_origin_hdr));

@@ -15,7 +15,7 @@ def build():
         default_headers=HEADERS,
         http1_only=H1,
         http2_only=not H1,
-        verify=Path(CA) if CA else False,
+        verify=Path(CA),
         pool_max_idle_per_host=POOL,
         pool_max_size=POOL,
         no_proxy=True,

@@ -1,8 +1,11 @@
 use crate::bio::MemBioSlice;
 use crate::error::ErrorStack;
 use crate::ffi;
+#[cfg(test)]
 use crate::stack::StackRef;
-use crate::x509::{X509Object, X509Ref};
+#[cfg(test)]
+use crate::x509::X509Object;
+use crate::x509::X509Ref;
 use crate::{cvt, cvt_p};
 use foreign_types::{ForeignType, ForeignTypeRef};
 use openssl_macros::corresponds;
@@ -18,6 +21,7 @@ foreign_type_and_impl_send_sync! {
 
 impl X509StoreBuilder {
     pub fn new() -> Result<X509StoreBuilder, ErrorStack> {
+        // SAFETY: `X509_STORE_new` returns a new owned store or null, which `cvt_p` rejects.
         unsafe {
             ffi::init();
 
@@ -35,11 +39,14 @@ impl X509StoreBuilderRef {
     #[corresponds(X509_STORE_add_cert)]
     pub fn add_cert(&mut self, cert: impl AsRef<X509Ref>) -> Result<(), ErrorStack> {
         let cert = cert.as_ref();
+        // SAFETY: both pointers are live for the call, and the store takes its own reference to `cert`.
         unsafe { cvt(ffi::X509_STORE_add_cert(self.as_ptr(), cert.as_ptr())) }
     }
 
     #[corresponds(PEM_X509_INFO_read_bio)]
     pub fn add_pem(&mut self, pem: &[u8]) -> Result<usize, ErrorStack> {
+        // SAFETY: `bio` borrows `pem` for the read; the returned X509_INFO stack is owned here, read
+        // only at in-bounds indexes, then each element and the stack are freed once.
         unsafe {
             ffi::init();
             let bio = MemBioSlice::new(pem)?;
@@ -83,9 +90,7 @@ impl X509StoreBuilderRef {
 
     #[cfg(test)]
     pub fn objects_len(&self) -> usize {
-        unsafe {
-            StackRef::<X509Object>::from_ptr(ffi::X509_STORE_get0_objects(self.as_ptr())).len()
-        }
+        store_objects_len(self.as_ptr())
     }
 }
 
@@ -100,6 +105,7 @@ impl ToOwned for X509StoreRef {
     type Owned = X509Store;
 
     fn to_owned(&self) -> X509Store {
+        // SAFETY: `X509_STORE_up_ref` adds the reference that the new owned `X509Store` releases on drop.
         unsafe {
             ffi::X509_STORE_up_ref(self.as_ptr());
             X509Store::from_ptr(self.as_ptr())
@@ -114,21 +120,19 @@ impl Clone for X509Store {
 }
 
 impl X509StoreRef {
-    #[deprecated(
-        note = "This method is unsound https://github.com/sfackler/rust-openssl/issues/2096"
-    )]
-    #[corresponds(X509_STORE_get0_objects)]
-    #[must_use]
-    pub fn objects(&self) -> &StackRef<X509Object> {
-        unsafe { StackRef::from_ptr(ffi::X509_STORE_get0_objects(self.as_ptr())) }
-    }
-
     #[cfg(test)]
-    #[allow(deprecated)]
     #[must_use]
     pub fn objects_len(&self) -> usize {
-        self.objects().len()
+        store_objects_len(self.as_ptr())
     }
+}
+
+/// Counts the objects in a live store; the caller holds a borrow of it.
+#[cfg(test)]
+fn store_objects_len(store: *mut ffi::X509_STORE) -> usize {
+    // SAFETY: callers pass `as_ptr()` of a live store they borrow; `get0_objects` returns the store's
+    // own stack, read only for its length before that borrow ends.
+    unsafe { StackRef::<X509Object>::from_ptr(ffi::X509_STORE_get0_objects(store)).len() }
 }
 
 #[test]

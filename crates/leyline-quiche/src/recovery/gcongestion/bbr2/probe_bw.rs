@@ -408,7 +408,11 @@ impl ProbeBW {
         congestion_event: &BBRv2CongestionEvent,
         params: &Params,
     ) -> bool {
-        if self.has_cycle_lasted(self.cycle.probe_wait_time.unwrap(), congestion_event) {
+        if self
+            .cycle
+            .probe_wait_time
+            .is_some_and(|wait| self.has_cycle_lasted(wait, congestion_event))
+        {
             return true;
         }
 

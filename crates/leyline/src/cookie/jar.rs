@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -17,6 +18,7 @@ mod persist;
 #[derive(Clone)]
 pub struct Jar {
     inner: Arc<Mutex<JarInner>>,
+    total: Arc<AtomicUsize>,
     changes: Arc<watch::Sender<u64>>,
 }
 
@@ -34,8 +36,13 @@ impl Jar {
     fn from_buckets(cookies: HashMap<String, Vec<Cookie>>, total: usize) -> Self {
         Self {
             inner: Arc::new(Mutex::new(JarInner { cookies, total })),
+            total: Arc::new(AtomicUsize::new(total)),
             changes: Arc::new(watch::Sender::new(0)),
         }
+    }
+
+    pub(super) fn sync_total(&self, total: usize) {
+        self.total.store(total, Ordering::Release);
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
@@ -71,6 +78,7 @@ impl Jar {
         for cookie in incoming {
             jar.put(cookie, |_, _| true);
         }
+        self.sync_total(jar.total);
         drop(jar);
         self.changed();
     }
@@ -119,14 +127,19 @@ impl Jar {
         {
             return false;
         }
-        if cookie.is_expired() {
+        let changed = if cookie.is_expired() {
             let domain = cookie.domain.to_lowercase();
-            return jar.expire(&domain, &cookie, secure_origin);
+            jar.expire(&domain, &cookie, secure_origin)
+        } else {
+            jar.put(cookie, |held, new| {
+                new.creation_time = held.creation_time;
+                secure_origin || !held.secure
+            })
+        };
+        if changed {
+            self.sync_total(jar.total);
         }
-        jar.put(cookie, |held, new| {
-            new.creation_time = held.creation_time;
-            secure_origin || !held.secure
-        })
+        changed
     }
 
     pub(crate) fn store_response_cookies(&self, headers: &[&str], url: &Url) {
@@ -143,7 +156,7 @@ impl Jar {
     /// Returns the number of stored cookies in the jar, matching `all().len()`.
     #[must_use]
     pub fn len(&self) -> usize {
-        lock(&self.inner).total
+        self.total.load(Ordering::Acquire)
     }
 
     /// Returns `true` when the jar holds no stored cookies.
@@ -178,6 +191,9 @@ impl Jar {
         lax_allowed: bool,
     ) -> Option<String> {
         use crate::cookie::record::SameSite;
+        if self.is_empty() {
+            return None;
+        }
         let mut jar = lock(&self.inner);
         if jar.total == 0 {
             return None;
@@ -220,7 +236,14 @@ impl Jar {
 
     /// Removes every cookie with the given name on all domains and returns the count removed.
     pub fn remove_everywhere(&self, name: &str) -> usize {
-        let removed = lock(&self.inner).remove_where(|c| c.name == name);
+        let removed = {
+            let mut jar = lock(&self.inner);
+            let removed = jar.remove_where(|c| c.name == name);
+            if removed > 0 {
+                self.sync_total(jar.total);
+            }
+            removed
+        };
         self.changed_if(removed)
     }
 
@@ -230,8 +253,14 @@ impl Jar {
             return 0;
         };
         let host = url.host_str().unwrap_or("");
-        let removed =
-            lock(&self.inner).remove_where(|c| c.name == name && c.matches(host, &c.path, true));
+        let removed = {
+            let mut jar = lock(&self.inner);
+            let removed = jar.remove_where(|c| c.name == name && c.matches(host, &c.path, true));
+            if removed > 0 {
+                self.sync_total(jar.total);
+            }
+            removed
+        };
         self.changed_if(removed)
     }
 
@@ -273,7 +302,9 @@ impl Jar {
         let removed = {
             let mut jar = lock(&self.inner);
             jar.cookies.clear();
-            std::mem::take(&mut jar.total)
+            let removed = std::mem::take(&mut jar.total);
+            self.sync_total(0);
+            removed
         };
         self.changed_if(removed);
     }

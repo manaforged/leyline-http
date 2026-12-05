@@ -181,13 +181,13 @@ async fn deliver_is_once_only() {
 
     let got = rx.await.expect("sender delivered").expect("ok response");
     assert_eq!(got.status, 200);
-    assert!(matches!(got.body, TransportBody::Buffered(body) if body == b"hello"));
+    assert!(matches!(got.body, TransportBody::Buffered(body) if body.as_ref() == b"hello"));
 }
 
 #[test]
 fn cancelled_stream_ids_selects_only_dropped_receivers() {
-    let mut streams = HashMap::new();
-    let (tx_live, _rx_live) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let mut streams = H3Streams::default();
+    let (tx_live, _rx_live) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     streams.insert(
         1u64,
         H3Stream::new(
@@ -200,7 +200,7 @@ fn cancelled_stream_ids_selects_only_dropped_receivers() {
             crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
         ),
     );
-    let (tx_dead, rx_dead) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let (tx_dead, rx_dead) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     streams.insert(
         2u64,
         H3Stream::new(
@@ -225,7 +225,7 @@ fn cancelled_stream_ids_selects_only_dropped_receivers() {
 
 #[tokio::test]
 async fn cancellation_tracks_resp_then_body_receiver_across_the_head() {
-    let (tx, rx) = oneshot::channel::<Result<Box<TransportResponse>, H3SendError>>();
+    let (tx, rx) = oneshot::channel::<Result<TransportResponse, H3SendError>>();
     let (body_tx, terminal, body_rx) = crate::wire::body_channel();
     let mut s = H3Stream::new(
         tx,
@@ -277,7 +277,7 @@ fn only_provably_unsent_requests_are_retryable() {
 #[test]
 fn fail_all_drains_streams_and_pending_and_marks_closed() {
     let closed = AtomicBool::new(false);
-    let mut streams = HashMap::new();
+    let mut streams = H3Streams::default();
     let (tx, rx_stream) = oneshot::channel();
     streams.insert(
         1u64,
@@ -302,6 +302,7 @@ fn fail_all_drains_streams_and_pending_and_marks_closed() {
         mode: crate::wire::ResponseMode::Buffered,
         head_request: false,
         body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+        early_hints: None,
         resp_tx: tx2,
     });
 
@@ -341,11 +342,12 @@ fn fail_all_answers_queued_commands_as_not_sent() {
             mode: crate::wire::ResponseMode::Buffered,
             head_request: false,
             body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+            early_hints: None,
             resp_tx,
         })
         .unwrap();
     fail_all(
-        &mut HashMap::new(),
+        &mut H3Streams::default(),
         &mut VecDeque::new(),
         &mut commands,
         &closed,
@@ -366,6 +368,7 @@ fn a_queued_request_whose_caller_left_is_cancelled() {
         mode: crate::wire::ResponseMode::Buffered,
         head_request: false,
         body_limit: crate::error::BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
+        early_hints: None,
         resp_tx,
     };
     assert!(!command_is_cancelled(&cmd));
@@ -380,7 +383,7 @@ fn endless_informational_responses_fail_the_stream() {
     for _ in 0..16 {
         assert!(matches!(
             response_block(&mut state, &early),
-            Ok(ResponseBlock::Informational)
+            Ok(ResponseBlock::Informational { .. })
         ));
     }
     let Err(_) = response_block(&mut state, &early) else {

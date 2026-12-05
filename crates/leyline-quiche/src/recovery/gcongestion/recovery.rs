@@ -185,7 +185,7 @@ impl RecoveryEpoch {
         let mut spurious_pkt_thresh = None;
         let mut has_ack_eliciting = false;
 
-        let largest_ack_received = peer_sent_ack_ranges.last().unwrap();
+        let largest_ack_received = peer_sent_ack_ranges.last().ok_or(Error::InvalidFrame)?;
         let largest_acked = self
             .largest_acked_packet
             .unwrap_or(0)
@@ -277,7 +277,7 @@ impl RecoveryEpoch {
         let mut lost_bytes = 0;
         self.loss_time = None;
 
-        let lost_send_time = now.checked_sub(loss_delay).unwrap();
+        let lost_send_time = now.checked_sub(loss_delay);
         let largest_acked = self.largest_acked_packet.unwrap_or(0);
         let mut pmtud_lost_bytes = 0;
         let mut pmtud_lost_packets = SmallVec::new();
@@ -288,7 +288,7 @@ impl RecoveryEpoch {
             }
 
             if let SentStatus::Sent { time_sent, .. } = status {
-                let loss_by_time = *time_sent <= lost_send_time;
+                let loss_by_time = lost_send_time.is_some_and(|t| *time_sent <= t);
                 let loss_by_pkt = match pkt_thresh {
                     Some(pkt_thresh) => largest_acked >= *pkt_num + pkt_thresh,
                     None => false,
@@ -843,7 +843,10 @@ impl RecoveryOps for GRecovery {
 
         self.bytes_in_flight.saturating_subtract(acked_bytes, now);
 
-        let largest_newly_acked = self.newly_acked.last().unwrap();
+        let largest_newly_acked = self
+            .newly_acked
+            .last()
+            .expect("invariant: newly_acked.is_empty() returned early above");
 
         // Update `largest_acked_packet` based on the validated `newly_acked`
         // value.

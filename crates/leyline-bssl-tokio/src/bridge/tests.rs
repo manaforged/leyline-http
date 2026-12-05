@@ -51,7 +51,7 @@ fn a_record_header_and_body_come_from_one_socket_read() {
         reads: 0,
     });
     let mut cx = Context::from_waker(std::task::Waker::noop());
-    bridge.set_waker(Some(&mut cx));
+    bridge.set_waker(&mut cx);
     let mut header = [0u8; 5];
     let mut body = vec![0u8; 1200];
     bridge.read_exact(&mut header).unwrap();

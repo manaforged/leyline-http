@@ -21,6 +21,10 @@ use crate::string::OpensslString;
 use crate::{cvt, cvt_p};
 use openssl_macros::corresponds;
 
+const BN_ALLOC_FAILED: &str = "BigNum allocation failure";
+const BN_CTX_ALLOC_FAILED: &str = "BigNumContext allocation failure";
+const BN_DIV_FAILED: &str = "BigNum division by zero or allocation failure";
+
 /// Options for the most significant bits of a randomly generated `BigNum`.
 pub struct MsbOption(c_int);
 
@@ -50,6 +54,7 @@ impl BigNumContext {
     /// Returns a new `BigNumContext`.
     #[corresponds(BN_CTX_new)]
     pub fn new() -> Result<BigNumContext, ErrorStack> {
+        // SAFETY: `BN_CTX_new` returns an owned context or null, rejected by `cvt_p` before `BigNumContext` takes it.
         unsafe {
             ffi::init();
             cvt_p(ffi::BN_CTX_new()).map(|p| BigNumContext::from_ptr(p))
@@ -93,6 +98,7 @@ impl BigNumRef {
     /// This can be used to destroy sensitive data such as keys when they are no longer needed.
     #[corresponds(BN_clear)]
     pub fn clear(&mut self) {
+        // SAFETY: `self.as_ptr()` is a live BIGNUM borrowed mutably for the call.
         unsafe { ffi::BN_clear(self.as_ptr()) }
     }
 
@@ -101,6 +107,7 @@ impl BigNumRef {
     /// [`core::ops::Add`]: struct.BigNumRef.html#method.add
     #[corresponds(BN_add)]
     pub fn checked_add(&mut self, a: &BigNumRef, b: &BigNumRef) -> Result<(), ErrorStack> {
+        // SAFETY: all three BIGNUMs are live; `self` is borrowed mutably and only it is written.
         unsafe { cvt(ffi::BN_add(self.as_ptr(), a.as_ptr(), b.as_ptr())) }
     }
 
@@ -109,6 +116,7 @@ impl BigNumRef {
     /// [`core::ops::Sub`]: struct.BigNumRef.html#method.sub
     #[corresponds(BN_sub)]
     pub fn checked_sub(&mut self, a: &BigNumRef, b: &BigNumRef) -> Result<(), ErrorStack> {
+        // SAFETY: all three BIGNUMs are live; `self` is borrowed mutably and only it is written.
         unsafe { cvt(ffi::BN_sub(self.as_ptr(), a.as_ptr(), b.as_ptr())) }
     }
 
@@ -116,6 +124,7 @@ impl BigNumRef {
     #[corresponds(BN_lshift)]
     #[allow(clippy::useless_conversion)]
     pub fn lshift(&mut self, a: &BigNumRef, n: i32) -> Result<(), ErrorStack> {
+        // SAFETY: both BIGNUMs are live; `self` is borrowed mutably and only it is written; BoringSSL rejects a negative `n`.
         unsafe { cvt(ffi::BN_lshift(self.as_ptr(), a.as_ptr(), n.into())) }
     }
 
@@ -123,12 +132,14 @@ impl BigNumRef {
     #[corresponds(BN_rshift)]
     #[allow(clippy::useless_conversion)]
     pub fn rshift(&mut self, a: &BigNumRef, n: i32) -> Result<(), ErrorStack> {
+        // SAFETY: both BIGNUMs are live; `self` is borrowed mutably and only it is written; BoringSSL rejects a negative `n`.
         unsafe { cvt(ffi::BN_rshift(self.as_ptr(), a.as_ptr(), n.into())) }
     }
 
     /// Creates a new BigNum with the same value.
     #[corresponds(BN_dup)]
     pub fn to_owned(&self) -> Result<BigNum, ErrorStack> {
+        // SAFETY: `BN_dup` returns a new owned copy or null, rejected by `cvt_p` before `BigNum` takes it.
         unsafe { cvt_p(ffi::BN_dup(self.as_ptr())).map(|b| BigNum::from_ptr(b)) }
     }
 
@@ -136,6 +147,7 @@ impl BigNumRef {
     /// `self` positive.
     #[corresponds(BN_set_negative)]
     pub fn set_negative(&mut self, negative: bool) {
+        // SAFETY: `self.as_ptr()` is a live BIGNUM borrowed mutably for the call.
         unsafe { ffi::BN_set_negative(self.as_ptr(), c_int::from(negative)) }
     }
 
@@ -143,6 +155,7 @@ impl BigNumRef {
     #[corresponds(BN_is_negative)]
     #[must_use]
     pub fn is_negative(&self) -> bool {
+        // SAFETY: `self.as_ptr()` is a live BIGNUM, only read.
         unsafe { BN_is_negative(self.as_ptr()) == 1 }
     }
 
@@ -150,6 +163,7 @@ impl BigNumRef {
     #[corresponds(BN_num_bits)]
     #[must_use]
     pub fn num_bits(&self) -> i32 {
+        // SAFETY: `self.as_ptr()` is a live BIGNUM, only read.
         unsafe { ffi::BN_num_bits(self.as_ptr()) as i32 }
     }
 
@@ -186,6 +200,7 @@ impl BigNumRef {
     #[corresponds(BN_rand)]
     #[allow(clippy::useless_conversion)]
     pub fn rand(&mut self, bits: i32, msb: MsbOption, odd: bool) -> Result<(), ErrorStack> {
+        // SAFETY: `self.as_ptr()` is a live BIGNUM borrowed mutably; `msb.0` is one of the `BN_RAND_TOP_*` values `MsbOption` allows.
         unsafe {
             cvt(ffi::BN_rand(
                 self.as_ptr(),
@@ -207,6 +222,7 @@ impl BigNumRef {
         b: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all BIGNUMs and `ctx` are live; `self` and `ctx` are borrowed mutably and only they are written.
         unsafe {
             cvt(ffi::BN_mul(
                 self.as_ptr(),
@@ -228,6 +244,7 @@ impl BigNumRef {
         b: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all BIGNUMs and `ctx` are live; a null remainder output is allowed, and only `self` and `ctx` are written.
         unsafe {
             cvt(ffi::BN_div(
                 self.as_ptr(),
@@ -247,6 +264,7 @@ impl BigNumRef {
         b: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all BIGNUMs and `ctx` are live; a null quotient output is allowed, and only `self` and `ctx` are written.
         unsafe {
             cvt(ffi::BN_div(
                 ptr::null_mut(),
@@ -266,6 +284,7 @@ impl BigNumRef {
         p: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all BIGNUMs and `ctx` are live; `self` and `ctx` are borrowed mutably and only they are written.
         unsafe {
             cvt(ffi::BN_exp(
                 self.as_ptr(),
@@ -293,6 +312,7 @@ impl BigNumRef {
     pub fn to_vec(&self) -> Vec<u8> {
         let size = self.num_bytes() as usize;
         let mut v = Vec::with_capacity(size);
+        // SAFETY: `size` equals `BN_num_bytes(self)`, so `BN_bn2bin` initializes exactly `size` bytes of `v`'s capacity before `set_len`.
         unsafe {
             ffi::BN_bn2bin(self.as_ptr(), v.as_mut_ptr());
             v.set_len(size);
@@ -310,6 +330,7 @@ impl BigNumRef {
     /// ```
     #[corresponds(BN_bn2dec)]
     pub fn to_dec_str(&self) -> Result<OpensslString, ErrorStack> {
+        // SAFETY: `BN_bn2dec` returns a new `OPENSSL_malloc` ASCII string or null (rejected by `cvt_p`), which `OpensslString` owns and frees.
         unsafe {
             let buf = cvt_p(ffi::BN_bn2dec(self.as_ptr()))?;
             Ok(OpensslString::from_ptr(buf))
@@ -326,6 +347,7 @@ impl BigNumRef {
     /// ```
     #[corresponds(BN_bn2hex)]
     pub fn to_hex_str(&self) -> Result<OpensslString, ErrorStack> {
+        // SAFETY: `BN_bn2hex` returns a new `OPENSSL_malloc` ASCII string or null (rejected by `cvt_p`), which `OpensslString` owns and frees.
         unsafe {
             let buf = cvt_p(ffi::BN_bn2hex(self.as_ptr()))?;
             Ok(OpensslString::from_ptr(buf))
@@ -335,6 +357,7 @@ impl BigNumRef {
     /// Returns an `Asn1Integer` containing the value of `self`.
     #[corresponds(BN_to_ASN1_INTEGER)]
     pub fn to_asn1_integer(&self) -> Result<Asn1Integer, ErrorStack> {
+        // SAFETY: with a null output `BN_to_ASN1_INTEGER` returns a new owned integer, or null, rejected by `cvt_p`.
         unsafe {
             cvt_p(ffi::BN_to_ASN1_INTEGER(self.as_ptr(), ptr::null_mut()))
                 .map(|p| Asn1Integer::from_ptr(p))
@@ -346,6 +369,7 @@ impl BigNum {
     /// Creates a new `BigNum` with the value 0.
     #[corresponds(BN_new)]
     pub fn new() -> Result<BigNum, ErrorStack> {
+        // SAFETY: `BN_new` returns an owned BIGNUM or null, rejected by `cvt_p` before `BigNum` takes it.
         unsafe {
             ffi::init();
             let v = cvt_p(ffi::BN_new())?;
@@ -356,6 +380,7 @@ impl BigNum {
     /// Creates a new `BigNum` with the given value.
     #[corresponds(BN_set_word)]
     pub fn from_u32(n: u32) -> Result<BigNum, ErrorStack> {
+        // SAFETY: `v` is the live BIGNUM just created and owned here; `BN_set_word` only writes it.
         BigNum::new().and_then(|v| unsafe {
             cvt(ffi::BN_set_word(v.as_ptr(), ffi::BN_ULONG::from(n))).map(|_| v)
         })
@@ -375,6 +400,7 @@ impl BigNum {
     /// ```
     #[corresponds(BN_bin2bn)]
     pub fn from_slice(n: &[u8]) -> Result<BigNum, ErrorStack> {
+        // SAFETY: `n` is valid for `n.len()` bytes; with a null output `BN_bin2bn` returns a new owned BIGNUM, or null, rejected by `cvt_p`.
         unsafe {
             ffi::init();
             assert!(n.len() <= c_int::MAX as usize);
@@ -461,6 +487,7 @@ impl PartialOrd<BigNum> for BigNumRef {
 
 impl Ord for BigNumRef {
     fn cmp(&self, oth: &BigNumRef) -> Ordering {
+        // SAFETY: both BIGNUMs are live and only read.
         unsafe { ffi::BN_cmp(self.as_ptr(), oth.as_ptr()).cmp(&0) }
     }
 }
@@ -511,75 +538,91 @@ macro_rules! delegate {
     };
 }
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Add<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn add(self, oth: &BigNumRef) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.checked_add(self, oth).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_add(self, oth)
+            .expect("BigNum addition result too large or allocation failure");
         r
     }
 }
 
 delegate!(Add, add);
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Sub<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn sub(self, oth: &BigNumRef) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.checked_sub(self, oth).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_sub(self, oth)
+            .expect("BigNum subtraction result too large or allocation failure");
         r
     }
 }
 
 delegate!(Sub, sub);
 
+/// # Panics
+/// Panics if the result is too large for a BIGNUM or allocation fails.
 impl Mul<&BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn mul(self, oth: &BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_mul(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_mul(self, oth, &mut ctx)
+            .expect("BigNum multiplication result too large or allocation failure");
         r
     }
 }
 
 delegate!(Mul, mul);
 
+/// # Panics
+/// Panics if `oth` is zero or allocation fails.
 impl<'b> Div<&'b BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn div(self, oth: &'b BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_div(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_div(self, oth, &mut ctx).expect(BN_DIV_FAILED);
         r
     }
 }
 
 delegate!(Div, div);
 
+/// # Panics
+/// Panics if `oth` is zero or allocation fails.
 impl<'b> Rem<&'b BigNumRef> for &BigNumRef {
     type Output = BigNum;
 
     fn rem(self, oth: &'b BigNumRef) -> BigNum {
-        let mut ctx = BigNumContext::new().unwrap();
-        let mut r = BigNum::new().unwrap();
-        r.checked_rem(self, oth, &mut ctx).unwrap();
+        let mut ctx = BigNumContext::new().expect(BN_CTX_ALLOC_FAILED);
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.checked_rem(self, oth, &mut ctx).expect(BN_DIV_FAILED);
         r
     }
 }
 
 delegate!(Rem, rem);
 
+/// # Panics
+/// Panics if `n` is negative, the result is too large for a BIGNUM, or allocation fails.
 impl Shl<i32> for &BigNumRef {
     type Output = BigNum;
 
     fn shl(self, n: i32) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.lshift(self, n).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.lshift(self, n)
+            .expect("BigNum shift by a negative count, result too large or allocation failure");
         r
     }
 }
@@ -592,12 +635,15 @@ impl Shl<i32> for &BigNum {
     }
 }
 
+/// # Panics
+/// Panics if `n` is negative or allocation fails.
 impl Shr<i32> for &BigNumRef {
     type Output = BigNum;
 
     fn shr(self, n: i32) -> BigNum {
-        let mut r = BigNum::new().unwrap();
-        r.rshift(self, n).unwrap();
+        let mut r = BigNum::new().expect(BN_ALLOC_FAILED);
+        r.rshift(self, n)
+            .expect("BigNum shift by a negative count or allocation failure");
         r
     }
 }
@@ -610,11 +656,13 @@ impl Shr<i32> for &BigNum {
     }
 }
 
+/// # Panics
+/// Panics if allocation fails.
 impl Neg for &BigNumRef {
     type Output = BigNum;
 
     fn neg(self) -> BigNum {
-        self.to_owned().unwrap().neg()
+        self.to_owned().expect(BN_ALLOC_FAILED).neg()
     }
 }
 

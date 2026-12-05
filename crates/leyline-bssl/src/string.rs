@@ -51,6 +51,7 @@ impl Deref for OpensslStringRef {
     type Target = str;
 
     fn deref(&self) -> &str {
+        // SAFETY: `self.as_ptr()` is a live NUL-terminated string owned by the wrapper for `&self`, and the type's contract requires it to be UTF-8.
         unsafe {
             let slice = CStr::from_ptr(self.as_ptr()).to_bytes();
             str::from_utf8_unchecked(slice)
@@ -83,6 +84,7 @@ impl fmt::Debug for OpensslStringRef {
 }
 
 unsafe fn free(buf: *mut c_char) {
+    // SAFETY: the caller (the `OpensslString` drop) passes a string BoringSSL allocated with `OPENSSL_malloc`, freed once here.
     unsafe {
         crate::ffi::OPENSSL_free(buf.cast());
     }

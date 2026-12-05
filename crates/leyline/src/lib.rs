@@ -100,6 +100,8 @@ pub mod internals {
 
     pub use crate::core::saved::ConnectionState;
     pub use crate::net::NetError;
+    #[cfg(target_os = "linux")]
+    pub use crate::net::uring;
     pub use crate::profile::types::BrowserProfile;
     #[cfg(feature = "http3")]
     pub use crate::quic::H3Config;

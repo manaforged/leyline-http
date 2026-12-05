@@ -6,7 +6,7 @@ from harness import EXPECTED, H1, POOL, ca_path, headers, main
 
 VERSION = 11 if H1 else 20
 HEADERS = headers()
-VERIFY = ca_path() or False
+VERIFY = ca_path()
 
 
 def build():

@@ -29,6 +29,7 @@ impl fmt::Display for Asn1GeneralizedTimeRef {
         let bio = MemBio::new().ok();
         let msg = bio
             .as_ref()
+            // SAFETY: `mem_bio` is a live memory BIO and `self` a live time, both borrowed for the print call.
             .and_then(|mem_bio| unsafe {
                 cvt(ffi::ASN1_GENERALIZEDTIME_print(
                     mem_bio.as_ptr(),
@@ -81,6 +82,7 @@ impl Asn1TimeRef {
         let mut secs = 0;
         let other = compare.as_ptr();
 
+        // SAFETY: both out-pointers are live locals, and both times are live and borrowed for the call.
         let err = unsafe { ffi::ASN1_TIME_diff(&mut days, &mut secs, self.as_ptr(), other) };
 
         match err {
@@ -147,6 +149,7 @@ impl PartialOrd<Asn1Time> for &Asn1TimeRef {
 
 impl fmt::Display for Asn1TimeRef {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        // SAFETY: `mem_bio` and `self` are live for the call; on success `ASN1_TIME_print` writes only ASCII ("%s %2d %02d:%02d:%02d %d GMT", a_strex.cc), so the buffer is UTF-8.
         unsafe {
             let mem_bio = match MemBio::new() {
                 Err(_) => return f.write_str("error"),
@@ -172,6 +175,7 @@ impl Asn1Time {
     fn new() -> Result<Asn1Time, ErrorStack> {
         ffi::init();
 
+        // SAFETY: `ASN1_TIME_new` returns an owned time or null, rejected by `cvt_p` before `Asn1Time` takes it.
         unsafe {
             let handle = cvt_p(ffi::ASN1_TIME_new())?;
             Ok(Asn1Time::from_ptr(handle))
@@ -182,6 +186,7 @@ impl Asn1Time {
     fn from_period(period: c_long) -> Result<Asn1Time, ErrorStack> {
         ffi::init();
 
+        // SAFETY: with a null input `X509_gmtime_adj` allocates and returns an owned time, or null, rejected by `cvt_p`.
         unsafe {
             let handle = cvt_p(ffi::X509_gmtime_adj(ptr::null_mut(), period))?;
             Ok(Asn1Time::from_ptr(handle))
@@ -195,6 +200,7 @@ impl Asn1Time {
     #[corresponds(ASN1_TIME_set_string)]
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Result<Asn1Time, ErrorStack> {
+        // SAFETY: `s` is a NUL-terminated `CString` alive across the call, and `time` is an owned, live ASN1_TIME.
         unsafe {
             let s = CString::new(s).map_err(ErrorStack::internal_error)?;
 
@@ -257,6 +263,7 @@ foreign_type_and_impl_send_sync! {
 impl Asn1StringRef {
     #[corresponds(ASN1_STRING_to_UTF8)]
     pub fn as_utf8(&self) -> Result<OpensslString, ErrorStack> {
+        // SAFETY: on a non-negative return `ptr` is a new `OPENSSL_malloc` NUL-terminated UTF-8 string that `OpensslString` owns and frees.
         unsafe {
             let mut ptr = ptr::null_mut();
             let len = ffi::ASN1_STRING_to_UTF8(&mut ptr, self.as_ptr());
@@ -271,12 +278,20 @@ impl Asn1StringRef {
     #[corresponds(ASN1_STRING_get0_data)]
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
-        unsafe { slice::from_raw_parts(ASN1_STRING_get0_data(self.as_ptr()), self.len()) }
+        // SAFETY: a fresh empty ASN1_STRING has null data, which returns early; otherwise the data holds `len()` bytes borrowed from `self`.
+        unsafe {
+            let ptr = ASN1_STRING_get0_data(self.as_ptr());
+            if ptr.is_null() {
+                return &[];
+            }
+            slice::from_raw_parts(ptr, self.len())
+        }
     }
 
     #[corresponds(ASN1_STRING_length)]
     #[must_use]
     pub fn len(&self) -> usize {
+        // SAFETY: `self.as_ptr()` is a live ASN1_STRING borrowed for the call.
         unsafe { ffi::ASN1_STRING_length(self.as_ptr()) as usize }
     }
 
@@ -308,11 +323,13 @@ impl Asn1IntegerRef {
     #[deprecated(since = "0.10.6", note = "use to_bn instead")]
     #[must_use]
     pub fn get(&self) -> i64 {
+        // SAFETY: `self.as_ptr()` is a live ASN1_INTEGER borrowed for the call.
         unsafe { crate::ffi::ASN1_INTEGER_get(self.as_ptr()) as i64 }
     }
 
     #[corresponds(ASN1_INTEGER_to_BN)]
     pub fn to_bn(&self) -> Result<BigNum, ErrorStack> {
+        // SAFETY: with a null output `ASN1_INTEGER_to_BN` returns a new owned BIGNUM, or null, rejected by `cvt_p`.
         unsafe {
             cvt_p(crate::ffi::ASN1_INTEGER_to_BN(
                 self.as_ptr(),
@@ -324,6 +341,7 @@ impl Asn1IntegerRef {
 
     #[corresponds(ASN1_INTEGER_set)]
     pub fn set(&mut self, value: i32) -> Result<(), ErrorStack> {
+        // SAFETY: `self.as_ptr()` is a live ASN1_INTEGER borrowed mutably for the call.
         unsafe {
             cvt(crate::ffi::ASN1_INTEGER_set(
                 self.as_ptr(),
@@ -343,6 +361,7 @@ impl Asn1BitStringRef {
     #[corresponds(ASN1_STRING_get0_data)]
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: a bit string is an ASN1_STRING; null data returns early, else it holds `len()` bytes borrowed from `self`.
         unsafe {
             let ptr = ASN1_STRING_get0_data(self.as_ptr().cast());
             if ptr.is_null() {
@@ -361,6 +380,7 @@ impl Asn1BitStringRef {
     #[corresponds(ASN1_STRING_length)]
     #[must_use]
     pub fn len(&self) -> usize {
+        // SAFETY: `self.as_ptr()` is a live ASN1_BIT_STRING, an alias of ASN1_STRING, borrowed for the call.
         unsafe { ffi::ASN1_STRING_length(self.as_ptr().cast_const()) as usize }
     }
 
@@ -385,6 +405,7 @@ impl Asn1Object {
     #[corresponds(OBJ_txt2obj)]
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(txt: &str) -> Result<Asn1Object, ErrorStack> {
+        // SAFETY: `txt` is a NUL-terminated `CString` alive across the call; `OBJ_txt2obj` returns a new owned object or null, rejected by `cvt_p`.
         unsafe {
             ffi::init();
             let txt = CString::new(txt).map_err(ErrorStack::internal_error)?;
@@ -397,12 +418,14 @@ impl Asn1Object {
 impl Asn1ObjectRef {
     #[must_use]
     pub fn nid(&self) -> Nid {
+        // SAFETY: `self.as_ptr()` is a live ASN1_OBJECT borrowed for the call.
         unsafe { Nid::from_raw(ffi::OBJ_obj2nid(self.as_ptr())) }
     }
 }
 
 impl fmt::Display for Asn1ObjectRef {
     fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        // SAFETY: `OBJ_obj2txt` writes at most `buf.len()` bytes into `buf`; the returned length is range-checked by `get` before use.
         unsafe {
             let mut buf = [0u8; 80];
             let len = ffi::OBJ_obj2txt(

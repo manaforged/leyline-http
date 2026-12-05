@@ -1,3 +1,5 @@
+#[path = "../../harness.rs"]
+mod harness;
 #[path = "../../paced.rs"]
 mod paced;
 
@@ -22,7 +24,7 @@ impl Handler for Collector {
 
 struct Setup {
     url: String,
-    ca_file: Option<std::path::PathBuf>,
+    ca_file: std::path::PathBuf,
     expected: Arc<[u8]>,
     headers: Vec<String>,
     h1: bool,
@@ -93,13 +95,9 @@ fn easy(setup: &Setup) -> Easy2<Collector> {
     if let Some(limit) = request_timeout() {
         e.timeout(limit).expect("timeout");
     }
-    match &setup.ca_file {
-        Some(ca) => e.cainfo(ca).expect("CA certificate"),
-        None => {
-            e.ssl_verify_peer(false).expect("verify peer");
-            e.ssl_verify_host(false).expect("verify host");
-        }
-    }
+    e.cainfo(&setup.ca_file).expect("CA certificate");
+    e.ssl_verify_peer(true).expect("verify peer");
+    e.ssl_verify_host(true).expect("verify host");
     e
 }
 
@@ -257,32 +255,10 @@ fn connection(setup: Arc<Setup>, jobs: Receiver<(usize, usize)>, results: Sender
     }
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 fn main() {
-    let ca_file = env::var_os("CMP_CA").map(|path| {
-        let file = env::temp_dir().join(format!("curl-cmp-ca-{}.pem", std::process::id()));
-        fs::write(&file, pem(&fs::read(path).expect("read CA certificate"))).expect("write CA PEM");
-        file
-    });
-    let expected: Arc<[u8]> = match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    };
+    let ca_file = env::temp_dir().join(format!("curl-cmp-ca-{}.pem", std::process::id()));
+    fs::write(&ca_file, pem(&harness::ca())).expect("write CA PEM");
+    let expected = harness::expected_body();
     let args: Vec<String> = env::args().collect();
     let url = args
         .get(1)
@@ -319,7 +295,7 @@ fn main() {
         let body = &e.get_ref().0;
         println!(
             "EQUIV curl status={status} fnv={:016x} len={}",
-            fnv1a(body),
+            harness::fnv1a(body),
             body.len()
         );
         return;
@@ -328,9 +304,7 @@ fn main() {
     if let Some(plan) = paced::Plan::from_args(&args) {
         let rows = paced_lanes(&setup, plan);
         paced::report(&plan, rows);
-        if let Some(file) = &setup.ca_file {
-            drop(fs::remove_file(file));
-        }
+        drop(fs::remove_file(&setup.ca_file));
         return;
     }
 
@@ -405,9 +379,7 @@ fn main() {
         check(&mut e, &setup);
     }
     let cold_rps = cold_n as f64 / start.elapsed().as_secs_f64();
-    if let Some(file) = &setup.ca_file {
-        drop(fs::remove_file(file));
-    }
+    drop(fs::remove_file(&setup.ca_file));
 
     println!(
         "RESULT curl connections={connections} warm_rps={warm_rps:.3} conc_rps={conc_rps:.3} cold_rps={cold_rps:.3}{warm_lat}{conc_lat}"

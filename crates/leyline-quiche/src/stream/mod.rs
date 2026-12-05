@@ -397,6 +397,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the readable link was checked above, and that
+            // link is only ever inserted into self.readable, so ptr is in this tree.
             unsafe { self.readable.cursor_mut_from_ptr(ptr) }
         };
 
@@ -426,6 +428,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the writable link was checked above, and that
+            // link is only ever inserted into self.writable, so ptr is in this tree.
             unsafe { self.writable.cursor_mut_from_ptr(ptr) }
         };
 
@@ -449,6 +453,8 @@ impl<F: BufFactory> StreamMap<F> {
 
         let mut c = {
             let ptr = Arc::as_ptr(priority_key);
+            // SAFETY: is_linked() on the flushable link was checked above, and that
+            // link is only ever inserted into self.flushable, so ptr is in this tree.
             unsafe { self.flushable.cursor_mut_from_ptr(ptr) }
         };
 
@@ -597,6 +603,10 @@ impl<F: BufFactory> StreamMap<F> {
     /// This should only be called when Stream::is_complete() returns true for
     /// the given stream.
     pub fn collect(&mut self, stream_id: u64, local: bool) {
+        let Some(s) = self.streams.remove(&stream_id) else {
+            return;
+        };
+
         if !local {
             // If the stream was created by the peer, give back a max streams
             // credit.
@@ -607,8 +617,6 @@ impl<F: BufFactory> StreamMap<F> {
                 self.local_max_streams_uni_next = self.local_max_streams_uni_next.saturating_add(1);
             }
         }
-
-        let s = self.streams.remove(&stream_id).unwrap();
 
         self.remove_readable(&s.priority_key);
 

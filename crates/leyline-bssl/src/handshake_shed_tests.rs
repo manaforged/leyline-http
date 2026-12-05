@@ -53,6 +53,7 @@ fn clear_after_handshake(shed: bool) -> i32 {
     }
     let mut stream = ssl.connect(sock).unwrap();
     stream.write_all(b"ping").unwrap();
+    // SAFETY: `stream` owns the SSL and outlives this call; the test drops the stream next and never reuses the cleared session.
     let cleared = unsafe { ffi::SSL_clear(stream.ssl().as_ptr()) };
     drop(stream);
     server.join().unwrap();

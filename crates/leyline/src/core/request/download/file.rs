@@ -65,7 +65,12 @@ struct Data {
 }
 
 impl Partial {
-    pub(super) fn open(target: PathBuf, request: [u8; 32], resume: bool) -> Result<Self> {
+    pub(super) fn open(
+        target: PathBuf,
+        request: [u8; 32],
+        legacy_request: Option<[u8; 32]>,
+        resume: bool,
+    ) -> Result<Self> {
         let data_path = sidecar(&target, ".leyline.part")?;
         let metadata_path = sidecar(&target, ".leyline.part.json")?;
         let lock_path = sidecar(&target, ".leyline.lock")?;
@@ -78,7 +83,7 @@ impl Partial {
         };
         let actual_length = file.metadata()?.len();
         let metadata = metadata.filter(|meta| {
-            meta.request == request
+            (meta.request == request || legacy_request.is_some_and(|legacy| meta.request == legacy))
                 && meta.etag.as_deref().is_some_and(super::strong_etag)
                 && meta.total.is_none_or(|total| meta.offset <= total)
                 && meta.offset <= actual_length

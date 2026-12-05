@@ -192,19 +192,56 @@ impl PoolKey {
     }
 }
 
-pub struct H1Slot {
-    pub(crate) io: Box<dyn H1Io>,
-    pub(crate) buf: Vec<u8>,
-    pub(crate) opened_at: Instant,
+pub(crate) struct CachedH1Resp {
+    pub(crate) fields: std::sync::Arc<crate::wire::SharedFields>,
+    pub(crate) is_head: bool,
+    pub(crate) status: u16,
+    pub(crate) minor: u8,
+    pub(crate) framing: crate::wire::h1::BodyFraming,
 }
+
+pub(crate) struct H1SlotInner {
+    pub(crate) io: Box<dyn H1Io>,
+    pub(crate) buf: bytes::BytesMut,
+    pub(crate) opened_at: Instant,
+    pub(crate) last_resp: Option<CachedH1Resp>,
+    pub(crate) last_resp_hash: u64,
+}
+
+pub struct H1Slot {
+    pub(crate) inner: Box<H1SlotInner>,
+}
+
+const _: () = assert!(
+    size_of::<H1Slot>() == size_of::<usize>(),
+    "H1Slot stays one pointer so FastH1 and AttemptInner remain compact"
+);
 
 impl H1Slot {
     pub(crate) fn new(io: Box<dyn H1Io>) -> Self {
+        Self::from_parts(io, bytes::BytesMut::new(), Instant::now())
+    }
+
+    pub(crate) fn from_parts(io: Box<dyn H1Io>, buf: bytes::BytesMut, opened_at: Instant) -> Self {
         Self {
-            io,
-            buf: Vec::new(),
-            opened_at: Instant::now(),
+            inner: Box::new(H1SlotInner {
+                io,
+                buf,
+                opened_at,
+                last_resp: None,
+                last_resp_hash: 0,
+            }),
         }
+    }
+
+    pub(crate) fn into_parts(self) -> (Box<dyn H1Io>, bytes::BytesMut, Instant) {
+        let inner = *self.inner;
+        (inner.io, inner.buf, inner.opened_at)
+    }
+
+    #[inline]
+    pub(crate) fn opened_at(&self) -> Instant {
+        self.inner.opened_at
     }
 }
 
@@ -318,20 +355,142 @@ impl MuxClient for H3Client {
     }
 }
 
+const H1_IDLE_BUCKETS: usize = 16;
+
+#[repr(align(128))]
 #[derive(Default)]
-pub(crate) struct H1Idle(std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>);
+struct H1IdleBucket {
+    len: std::sync::atomic::AtomicUsize,
+    queue: std::sync::Mutex<VecDeque<(H1Slot, TlsInfo, Instant)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct H1Idle {
+    buckets: [H1IdleBucket; H1_IDLE_BUCKETS],
+}
+
+fn h1_idle_home() -> usize {
+    crate::util::thread_ticket() & (H1_IDLE_BUCKETS - 1)
+}
+
+impl H1IdleBucket {
+    fn pop_matching<F>(
+        &self,
+        queue: &mut VecDeque<(H1Slot, TlsInfo, Instant)>,
+        accept: &mut F,
+    ) -> Option<(H1Slot, TlsInfo, Instant)>
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        while let Some((slot, tls, returned_at)) = queue.pop_back() {
+            if accept(&slot, returned_at) {
+                self.len.store(queue.len(), Ordering::Release);
+                return Some((slot, tls, returned_at));
+            }
+        }
+        self.len.store(0, Ordering::Release);
+        None
+    }
+}
 
 impl H1Idle {
-    pub(crate) fn queue(&mut self) -> &mut VecDeque<(H1Slot, TlsInfo, Instant)> {
-        crate::util::get_mut(&mut self.0)
+    pub(crate) fn push(&self, item: (H1Slot, TlsInfo, Instant)) {
+        let home = h1_idle_home();
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            let bucket = &self.buckets[idx];
+            if let Ok(mut queue) = bucket.queue.try_lock() {
+                queue.push_back(item);
+                bucket.len.store(queue.len(), Ordering::Release);
+                return;
+            }
+        }
+        let bucket = &self.buckets[home];
+        let mut queue = crate::util::lock(&bucket.queue);
+        queue.push_back(item);
+        bucket.len.store(queue.len(), Ordering::Release);
+    }
+
+    pub(crate) fn pop_with<F>(&self, mut accept: F) -> Option<(H1Slot, TlsInfo, Instant)>
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        let home = h1_idle_home();
+        let mut contended = false;
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            let bucket = &self.buckets[idx];
+            if bucket.len.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            match bucket.queue.try_lock() {
+                Ok(mut queue) => {
+                    if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                        return Some(hit);
+                    }
+                }
+                Err(std::sync::TryLockError::WouldBlock) => contended = true,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let mut queue = poisoned.into_inner();
+                    if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+        if !contended {
+            return None;
+        }
+        for offset in 0..H1_IDLE_BUCKETS {
+            let idx = (home + offset) & (H1_IDLE_BUCKETS - 1);
+            let bucket = &self.buckets[idx];
+            if bucket.len.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            let mut queue = crate::util::lock(&bucket.queue);
+            if let Some(hit) = bucket.pop_matching(&mut queue, &mut accept) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn retain<F>(&self, mut keep: F) -> bool
+    where
+        F: FnMut(&H1Slot, Instant) -> bool,
+    {
+        let mut non_empty = false;
+        for bucket in &self.buckets {
+            let mut queue = crate::util::lock(&bucket.queue);
+            queue.retain(|(slot, _, returned_at)| keep(slot, *returned_at));
+            let len = queue.len();
+            bucket.len.store(len, Ordering::Release);
+            non_empty |= len > 0;
+        }
+        non_empty
     }
 
     pub(crate) fn len(&self) -> usize {
-        crate::util::lock(&self.0).len()
+        self.buckets
+            .iter()
+            .map(|bucket| bucket.len.load(Ordering::Relaxed))
+            .sum()
     }
 }
 
 pub(crate) struct Stamp(std::sync::atomic::AtomicU64);
+
+#[repr(align(128))]
+pub(crate) struct PaddedStamp(Stamp);
+
+impl std::ops::Deref for PaddedStamp {
+    type Target = Stamp;
+
+    #[inline]
+    fn deref(&self) -> &Stamp {
+        &self.0
+    }
+}
 
 const STAMP_RESOLUTION_NANOS: u64 = 1_000_000;
 
@@ -378,17 +537,68 @@ impl MuxEntry {
 
 pub(crate) struct H1Entry {
     pub(crate) idle: H1Idle,
-    pub(crate) last_use: Instant,
+    pub(crate) last_use: PaddedStamp,
+    pub(crate) permits: std::sync::Arc<crate::pool::permits::H1Permits>,
+    detached: std::sync::atomic::AtomicBool,
+}
+
+pub(crate) struct H1Permit {
+    entry: std::sync::Arc<H1Entry>,
+}
+
+impl H1Permit {
+    pub(crate) fn try_acquire(entry: std::sync::Arc<H1Entry>) -> Option<Self> {
+        entry.permits.try_acquire().then_some(Self { entry })
+    }
+
+    pub(crate) fn entry(&self) -> &std::sync::Arc<H1Entry> {
+        &self.entry
+    }
+}
+
+impl Drop for H1Permit {
+    fn drop(&mut self) {
+        self.entry.permits.release();
+    }
+}
+
+#[expect(dead_code, reason = "RAII guard held until the H1 leg finishes")]
+pub(crate) enum H1LegPermit {
+    Fast(H1Permit),
+    Owned(crate::pool::permits::H1OwnedPermit),
+}
+
+impl H1Entry {
+    pub(crate) fn new(
+        idle: H1Idle,
+        last_use: Stamp,
+        permits: std::sync::Arc<crate::pool::permits::H1Permits>,
+    ) -> Self {
+        Self {
+            idle,
+            last_use: PaddedStamp(last_use),
+            permits,
+            detached: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn detach(&self) {
+        self.detached.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_detached(&self) -> bool {
+        self.detached.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Entries {
-    pub(crate) h1: HashMap<PoolKey, H1Entry>,
+    pub(crate) h1: HashMap<PoolKey, std::sync::Arc<H1Entry>>,
     pub(crate) mux: HashMap<PoolKey, MuxEntry>,
 }
 
 pub(crate) enum Evicted {
-    H1 { _entry: H1Entry },
+    H1 { _entry: std::sync::Arc<H1Entry> },
     Mux { _entry: MuxEntry },
 }
 
@@ -405,14 +615,18 @@ impl Entries {
     pub(crate) fn evict_lru(&mut self, count: usize) -> Vec<Evicted> {
         let mut evicted = Vec::new();
         while evicted.len() < count {
-            let h1 = self.h1.iter().min_by_key(|(_, entry)| entry.last_use);
+            let h1 = self
+                .h1
+                .iter()
+                .map(|(key, entry)| (key, entry.last_use.get()))
+                .min_by_key(|(_, last_use)| *last_use);
             let mux = self
                 .mux
                 .iter()
                 .map(|(key, entry)| (key, entry.last_use.get()))
                 .min_by_key(|(_, last_use)| *last_use);
             let victim = match (h1, mux) {
-                (Some((key, entry)), Some((_, last_use))) if entry.last_use <= last_use => {
+                (Some((key, h1_use)), Some((_, mux_use))) if h1_use <= mux_use => {
                     Victim::H1(key.clone())
                 }
                 (_, Some((key, _))) => Victim::Mux(key.clone()),
@@ -420,9 +634,10 @@ impl Entries {
                 (None, None) => break,
             };
             match victim {
-                Victim::H1(key) => {
-                    evicted.extend(self.h1.remove(&key).map(|_entry| Evicted::H1 { _entry }))
-                }
+                Victim::H1(key) => evicted.extend(self.h1.remove(&key).map(|entry| {
+                    entry.detach();
+                    Evicted::H1 { _entry: entry }
+                })),
                 Victim::Mux(key) => {
                     evicted.extend(self.mux.remove(&key).map(|_entry| Evicted::Mux { _entry }))
                 }
@@ -474,43 +689,74 @@ impl Counter {
     const COUNT: usize = Self::Installs as usize + 1;
 }
 
+const COUNTER_SHARDS: usize = 32;
+
+#[repr(align(128))]
 #[derive(Default)]
-pub(crate) struct PoolCounters {
+struct CounterShard {
     hits: [AtomicU64; Proto::COUNT],
     misses: [AtomicU64; Proto::COUNT],
     events: [AtomicU64; Counter::COUNT],
 }
 
+pub(crate) struct PoolCounters {
+    shards: Box<[CounterShard]>,
+}
+
+impl Default for PoolCounters {
+    fn default() -> Self {
+        Self {
+            shards: (0..COUNTER_SHARDS)
+                .map(|_| CounterShard::default())
+                .collect(),
+        }
+    }
+}
+
+fn counter_shard_index() -> usize {
+    crate::util::thread_ticket() & (COUNTER_SHARDS - 1)
+}
+
 impl PoolCounters {
+    fn shard(&self) -> &CounterShard {
+        &self.shards[counter_shard_index()]
+    }
+
     pub(crate) fn add(&self, counter: Counter, n: u64) {
-        self.events[counter as usize].fetch_add(n, Ordering::Relaxed);
+        self.shard().events[counter as usize].fetch_add(n, Ordering::Relaxed);
     }
 
     pub(crate) fn checkout(&self, proto: Proto, hit: bool) {
-        let counts = if hit { &self.hits } else { &self.misses };
+        let shard = self.shard();
+        let counts = if hit { &shard.hits } else { &shard.misses };
         counts[proto as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn get(&self, counter: Counter) -> u64 {
-        self.events[counter as usize].load(Ordering::Relaxed)
+    fn sum_event(&self, counter: Counter) -> u64 {
+        self.shards
+            .iter()
+            .map(|shard| shard.events[counter as usize].load(Ordering::Relaxed))
+            .sum()
     }
 
     pub(crate) fn snapshot(&self) -> ConnectionStats {
+        let mut hits = [0u64; Proto::COUNT];
+        let mut misses = [0u64; Proto::COUNT];
+        for shard in &self.shards {
+            for proto in 0..Proto::COUNT {
+                hits[proto] += shard.hits[proto].load(Ordering::Relaxed);
+                misses[proto] += shard.misses[proto].load(Ordering::Relaxed);
+            }
+        }
         ConnectionStats {
-            hits: self
-                .hits
-                .each_ref()
-                .map(|count| count.load(Ordering::Relaxed)),
-            misses: self
-                .misses
-                .each_ref()
-                .map(|count| count.load(Ordering::Relaxed)),
-            evictions_idle: self.get(Counter::EvictionsIdle),
-            evictions_lru: self.get(Counter::EvictionsLru),
-            evictions_dead: self.get(Counter::EvictionsDead),
-            stale_probed: self.get(Counter::StaleProbed),
-            h2_ping_failures: self.get(Counter::H2PingFailures),
-            installs: self.get(Counter::Installs),
+            hits,
+            misses,
+            evictions_idle: self.sum_event(Counter::EvictionsIdle),
+            evictions_lru: self.sum_event(Counter::EvictionsLru),
+            evictions_dead: self.sum_event(Counter::EvictionsDead),
+            stale_probed: self.sum_event(Counter::StaleProbed),
+            h2_ping_failures: self.sum_event(Counter::H2PingFailures),
+            installs: self.sum_event(Counter::Installs),
             ..ConnectionStats::default()
         }
     }

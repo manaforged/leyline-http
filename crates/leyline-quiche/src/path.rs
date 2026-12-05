@@ -67,19 +67,6 @@ pub enum PathState {
     Validated,
 }
 
-impl PathState {
-    #[cfg(feature = "ffi")]
-    pub fn to_c(self) -> libc::ssize_t {
-        match self {
-            PathState::Failed => -1,
-            PathState::Unknown => 0,
-            PathState::Validating => 1,
-            PathState::ValidatingMTU => 2,
-            PathState::Validated => 3,
-        }
-    }
-}
-
 /// A path-specific event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

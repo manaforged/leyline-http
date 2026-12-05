@@ -58,6 +58,7 @@ pub fn parse(der: &[u8], password: &str) -> Result<ParsedPkcs12, ErrorStack> {
 
     // SAFETY: non-null outputs returned by PKCS12_parse are owned by the caller.
     let pkey = (!pkey_ptr.is_null()).then(|| unsafe { PKey::from_ptr(pkey_ptr) });
+    // SAFETY: a non-null certificate from PKCS12_parse is owned by the caller.
     let cert = (!cert_ptr.is_null()).then(|| unsafe { X509::from_ptr(cert_ptr) });
     let chain = if ca_ptr.is_null() {
         Vec::new()

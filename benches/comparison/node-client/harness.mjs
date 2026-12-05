@@ -5,13 +5,15 @@ import { join } from 'node:path';
 
 export function caPem() {
   const path = process.env.CMP_CA;
-  if (!path) return null;
+  if (!path) {
+    console.error('CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script');
+    process.exit(2);
+  }
   return new X509Certificate(readFileSync(path)).toString();
 }
 
 export function caPath() {
   const pem = caPem();
-  if (!pem) return null;
   const path = join(tmpdir(), `cmp-ca-${createHash('sha256').update(pem).digest('hex').slice(0, 16)}.pem`);
   writeFileSync(path, pem);
   return path;

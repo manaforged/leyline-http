@@ -801,8 +801,10 @@ impl Stream {
         let payload_len = self.state_len as u64;
 
         // TODO: properly propagate frame parsing errors.
-        let frame =
-            frame::Frame::from_bytes(self.frame_type.unwrap(), payload_len, &self.state_buf)?;
+        let frame_type = self.frame_type.expect(
+            "invariant: set_frame_type stores frame_type before the only path into FramePayload",
+        );
+        let frame = frame::Frame::from_bytes(frame_type, payload_len, &self.state_buf)?;
 
         self.state_transition(State::FrameType, 1, true)?;
 

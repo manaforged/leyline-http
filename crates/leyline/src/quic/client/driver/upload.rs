@@ -3,7 +3,7 @@ use super::*;
 pub(in crate::quic::client) fn write_pending_request_bodies(
     h3: &mut quiche::h3::Connection,
     conn: &mut quiche::Connection,
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
 ) {
     let mut failed = Vec::new();
     for (&stream_id, stream) in streams.iter_mut() {
@@ -79,7 +79,7 @@ fn send_queued_body(
 pub(in crate::quic::client) fn on_request_body_chunk(
     h3: &mut quiche::h3::Connection,
     conn: &mut quiche::Connection,
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     chunk: H3BodyChunk,
 ) {
     match chunk {

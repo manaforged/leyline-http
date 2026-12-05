@@ -69,6 +69,9 @@ impl SessionBuilder {
             host_limits: crate::core::config::HostGates::new(self.host_limits.clone()),
             extra_gates: None,
             header_id: crate::core::request_headers::HeaderId::default(),
+            bare_headers: crate::core::request_headers::BareHeaderCache::default(),
+            fast_h2_head: Default::default(),
+            fast_h1_head: Default::default(),
             inputs: self,
         };
         inner.pool = Arc::new(inner.pool.shared_view(inner.profile_hash()));
