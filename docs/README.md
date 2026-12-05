@@ -1,10 +1,10 @@
 # Leyline user guide
 
-Leyline (`leyline-http`, imported as `leyline`) is an extremely fast HTTP client
-for Rust. Sessions, crawling, and browser profiles come built in, along with
-proxies, retries, and resumable downloads.
+Leyline (`leyline-http`, imported as `leyline`) is an async HTTP/1.1, HTTP/2,
+and HTTP/3 client for Rust built on Tokio. It includes sessions, proxies,
+retries, resumable downloads, crawling, and browser TLS profiles.
 
-## Pick a session kind
+## Plain vs. browser sessions
 
 For APIs and services, use a plain session: `Session::new()`. To look like a
 real browser, use a browser session: `Session::from(Browser::default())`.
@@ -12,13 +12,13 @@ real browser, use a browser session: `Session::from(Browser::default())`.
 shows what each one sends. Build one `Session` and clone it across tasks; see
 [Share a session](guide/sessions.md#share-a-session).
 
-## Mental model: `Session`, `Tab`, and `Crawl`
+## Core types: `Session`, `Tab`, and `Crawl`
 
-| Type | Think of it as | Use it for |
-| --- | --- | --- |
-| `Session` | A browser profile or `requests.Session` | Sending requests, sharing connections, cookies, proxies, retries, and rate limits |
-| `Tab` | One browser tab (`session.tab()`) | Tracking the current page URL (`Referer`, `Origin`, `sec-fetch-*`) and submitting HTML forms (no JS) |
-| `Crawl` | A turnkey site spider (`session.crawl(seed)`) | Following links in scope with `robots.txt`, sitemaps, deduplication, and checkpoints |
+| Type | Purpose |
+| --- | --- |
+| `Session` | HTTP client holding connection pools, cookies, proxies, retries, and rate limits (like `requests.Session`) |
+| `Tab` | Browser-tab state (`session.tab()`) that tracks the current URL (`Referer`, `Origin`, `sec-fetch-*`) and submits HTML forms (no JS) |
+| `Crawl` | Site crawler (`session.crawl(seed)`) with `robots.txt`, sitemaps, deduplication, and checkpoints |
 
 > If you use a coding agent, point it at [`llms.txt`](llms.txt) (machine-readable index with module paths and pitfalls) or [`AGENTS.md`](https://github.com/manaforged/leyline-http/blob/main/AGENTS.md) in the repository root.
 

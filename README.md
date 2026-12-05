@@ -44,11 +44,11 @@ async fn main() -> leyline::Result<()> {
 }
 ```
 
-That one `Session` pools connections, tracks cookies, retries failed requests, and enforces timeouts. You can also run it in blocking mode, pin one runtime per CPU core (`run_per_core`), or opt into Linux kTLS (`Tls::ktls`).
+A `Session` pools connections and stores cookies by default. You can also run it in blocking mode, pin one runtime per CPU core (`run_per_core`), or enable Linux kTLS (`Tls::ktls`).
 
-## Three types cover the API
+## Sessions, tabs, and crawling
 
-- **`Session`** sends requests and shares connections, cookies, cache, retries, timeouts, and proxy pools across your app.
+- **`Session`** sends requests and shares connections, cookies, cache, retries, timeouts, and proxy pools.
 - **`Tab`** (`session.tab()`) acts like a browser tab: it tracks the current URL (`Referer`, `Origin`, `sec-fetch-*`), follows links, and submits HTML forms.
 - **`Crawl`** (`session.crawl(url)`) walks a site while respecting `robots.txt`, sitemaps, per-host rate limits, and checkpoints:
 
@@ -65,11 +65,11 @@ while let Some(page) = crawl.next().await {
 # }
 ```
 
-Leyline also supports encrypted DNS (DoH), TLS 1.3 Encrypted Client Hello (ECH), mTLS, certificate pinning, Unix domain sockets, interface binding, `103 Early Hints`, server-sent events (SSE), and WebSocket.
+For TLS and DNS, Leyline supports encrypted DNS (DoH), TLS 1.3 Encrypted Client Hello (ECH), mTLS, and certificate pinning. It also handles WebSocket, server-sent events (SSE), `103 Early Hints`, Unix domain sockets, and interface binding.
 
-## Browser profiles
+## Browser TLS profiles
 
-Turn on a browser profile to send the TLS (JA3/JA4), HTTP/2, HTTP/3, TCP (JA4T), and header order captured from Chrome, Firefox, Safari, Edge, Opera, or Brave:
+Enable a browser profile to match the TLS (JA3/JA4), HTTP/2, HTTP/3, TCP (JA4T), and header fingerprints of Chrome, Firefox, Safari, Edge, Opera, or Brave:
 
 ```rust,no_run
 use leyline::{Browser, Session};
@@ -81,11 +81,11 @@ let session = Session::builder().browser(Browser::Chrome158).build()?;
 # }
 ```
 
-Browser profiles send larger headers, so they cost 4% to 21% of raw throughput. With profiles on at 256 in flight, Leyline handles 1.55× the requests per second of `wreq` and 5.79× those of `tls-client`, at 0.39× and 0.12× their client CPU per request.
+Browser profiles send larger headers, so they cost 4% to 21% of raw throughput. With 256 in-flight requests, Leyline handles 1.55× the requests per second of `wreq` (at 39% of its client CPU) and 5.79× those of `tls-client` (at 12% of its CPU); see [BENCHMARKS.md](BENCHMARKS.md) for the workload setup.
 
 ## Performance
 
-Leyline uses BoringSSL for the TLS handshake and a Rust TLS 1.3 record layer after that. Across our API-shaped benchmarks (Ryzen 9 9950X3D, verified TLS 1.3, 8 KiB and 32 KiB bodies with six per-response headers, measured 2026-12-01 at `2d6997ba`), it uses the lowest client CPU per request in every workload—20% to 39% less CPU than the runner-up (`req/s` higher is better; `µs CPU` lower is better):
+Leyline uses BoringSSL for the TLS handshake and a Rust TLS 1.3 record layer afterward. In our local TLS 1.3 benchmarks (Ryzen 9 9950X3D, 8 KiB and 32 KiB bodies with six response headers, measured 2026-12-01 at `2d6997ba`), it uses 20% to 39% less client CPU per request than the runner-up in every workload (`req/s` higher is better; `µs CPU` lower is better):
 
 | Workload | **Leyline** (`req/s` / `µs CPU`) | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -113,7 +113,7 @@ To isolate client overhead from body size, we also benchmarked 10-byte TLS 1.3 l
 | libcurl | 48,412 | 793,204 | 125 µs |
 | Go net/http | 42,896 | 615,231 | — |
 
-With `run_per_core`, Leyline reaches 921k HTTP/1.1 req/s and **28 µs** open-loop HTTP/1.1 p99. Full tables, 95% confidence intervals, WAN runs, and reproduction commands live in [BENCHMARKS.md](BENCHMARKS.md).
+With `run_per_core`, Leyline reaches 921k HTTP/1.1 req/s and **28 µs** open-loop HTTP/1.1 p99. See [BENCHMARKS.md](BENCHMARKS.md) for full tables, 95% confidence intervals, WAN runs, and reproduction commands.
 
 ## Building and requirements
 
@@ -126,14 +126,14 @@ BoringSSL is pinned to Chrome's stable release and checked against upstream advi
 - [User guide](https://manaforged.github.io/leyline-http/): task-by-task guides for sessions, TLS, proxies, crawling, and throughput
 - [API reference](https://docs.rs/leyline-http): rustdoc for every public type and method
 - [Examples](crates/leyline/examples/): 20 runnable programs (`cargo run --example api_client`)
-- [For coding agents](AGENTS.md): concise patterns and type map for coding agents
+- [AGENTS.md](AGENTS.md): patterns and type map for coding agents
 - [Benchmarks](BENCHMARKS.md): full tables, 95% confidence intervals, WAN runs, and reproduction scripts
 - [Upgrade guide](UPGRADE.md): 1-to-1 migration tables for breaking changes
 - [Changelog](CHANGELOG.md): release notes, breaking changes, and benchmark highlights
 - [Qualification](QUALIFICATION.md): what is proved, tested, and measured under failure and load
 - [Security](SECURITY.md): vulnerability reporting, BoringSSL provenance, and upstream CVE tracking
 
-Before `1.0`, breaking changes are limited to clear correctness or ergonomic fixes, and every one is mapped in [UPGRADE.md](UPGRADE.md).
+Leyline is pre-1.0; breaking changes are documented in [UPGRADE.md](UPGRADE.md).
 
 ## License
 
