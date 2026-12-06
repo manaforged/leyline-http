@@ -13,8 +13,9 @@ const GOAWAY_NOT_SENT: &str = "server sent GOAWAY: request not sent";
 struct Drain<'a> {
     h3: &'a mut quiche::h3::Connection,
     conn: &'a mut quiche::Connection,
-    streams: &'a mut HashMap<u64, H3Stream>,
+    streams: &'a mut H3Streams,
     scratch: &'a mut [u8],
+    body_slab: &'a mut bytes::BytesMut,
     admit: &'a mut Option<usize>,
     draining: bool,
 }
@@ -29,7 +30,7 @@ impl H3Driver {
 pub(super) fn start_pending(
     h3: &mut quiche::h3::Connection,
     conn: &mut quiche::Connection,
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     pending: &mut VecDeque<H3Command>,
     body_chunk_tx: &mpsc::Sender<H3BodyChunk>,
     admit_cap: Option<usize>,
@@ -64,6 +65,7 @@ pub(super) fn start_pending(
                     mode,
                     head_request,
                     body_limit,
+                    early_hints,
                     resp_tx,
                     ..
                 }) = pending.pop_front()
@@ -79,6 +81,7 @@ pub(super) fn start_pending(
                     head_request,
                     body_limit,
                 );
+                stream.early_hints = early_hints;
                 stream.upload =
                     body_stream.map(|body| Upload::start(stream_id, body, body_chunk_tx.clone()));
                 if !write_request_body(h3, conn, stream_id, &mut stream) {
@@ -191,7 +194,7 @@ fn on_body_read_error(
 }
 
 fn caller_gone(
-    resp_tx: Option<&oneshot::Sender<Result<Box<TransportResponse>, H3SendError>>>,
+    resp_tx: Option<&oneshot::Sender<Result<TransportResponse, H3SendError>>>,
     stream_tx: Option<&mpsc::Sender<std::io::Result<Bytes>>>,
 ) -> bool {
     match resp_tx {
@@ -209,7 +212,7 @@ pub(super) fn command_is_cancelled(cmd: &H3Command) -> bool {
     caller_gone(Some(resp_tx), None)
 }
 
-pub(super) fn cancelled_stream_ids(streams: &HashMap<u64, H3Stream>) -> Vec<u64> {
+pub(super) fn cancelled_stream_ids(streams: &H3Streams) -> Vec<u64> {
     streams
         .iter()
         .filter(|(_, s)| stream_is_cancelled(s))
@@ -220,7 +223,7 @@ pub(super) fn cancelled_stream_ids(streams: &HashMap<u64, H3Stream>) -> Vec<u64>
 pub(super) fn sweep_cancelled_streams(
     h3: &mut quiche::h3::Connection,
     conn: &mut quiche::Connection,
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     pending: &mut VecDeque<H3Command>,
 ) {
     pending.retain(|cmd| !command_is_cancelled(cmd));
@@ -239,7 +242,7 @@ pub(super) fn sweep_cancelled_streams(
 
 #[cfg(test)]
 pub(super) fn fail_all(
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     pending: &mut VecDeque<H3Command>,
     commands: &mut mpsc::Receiver<H3Command>,
     closed: &AtomicBool,
@@ -256,7 +259,7 @@ pub(super) fn fail_all(
 }
 
 pub(super) fn fail_all_with(
-    streams: &mut HashMap<u64, H3Stream>,
+    streams: &mut H3Streams,
     pending: &mut VecDeque<H3Command>,
     commands: &mut mpsc::Receiver<H3Command>,
     closed: &AtomicBool,

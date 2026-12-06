@@ -4,20 +4,29 @@ Start with one shared multi-threaded Tokio runtime and one cloned `Session`.
 When a single process needs maximum throughput or lowest tail latency, choose
 between the three layouts below:
 
-| Layout | Entry point | Best for | v0.3.0 loopback benchmark (`BENCHMARKS.md`) |
-| --- | --- | --- | --- |
-| Default async | `Session::builder().build()?` on multi-threaded Tokio | Most apps, Axum/Tonic services, single-origin HTTP/2 | 1.44M req/s (8 H2 conns × 256 streams) |
-| Per-core async | `SessionBuilder::run_per_core(\|s\| ...)` | Standalone high-rate workers, lowest open-loop p99 latency, high-concurrency H1 | 921k req/s (64 concurrent H1 conns); 28 µs p99 H1 (20k/s), 78 µs p99 H2 (50k/s) |
-| Blocking per thread | `SessionBuilder::build_blocking()?` | Sync threads, low-concurrency direct H1 | 423k req/s (8 concurrent H1 conns) |
+| Layout | Entry point | Best for |
+| --- | --- | --- |
+| Default async | `Session::builder().build()?` on multi-threaded Tokio | Most apps, Axum/Tonic services, peak HTTP/2 and HTTP/1.1 throughput |
+| Per-core async | `SessionBuilder::run_per_core(\|s\| ...)` | Standalone worker processes chasing the lowest open-loop tail latency |
+| Blocking per thread | `SessionBuilder::build_blocking()?` | Sync threads, low-concurrency direct HTTP/1.1 |
 
 In an Axum or Tonic service, use Default async: keep one cloned `Session` in
-your state. Use `run_per_core` only for standalone worker processes.
+your state. Default `Session::builder().build()?` leads peak 8×256 HTTP/2
+throughput on standard multi-threaded Tokio. Use `run_per_core` only for
+standalone worker processes where avoiding cross-thread wakeups matters more
+than sharing one runtime.
 
 ## One runtime per core
 
-`SessionBuilder::run_per_core` starts one single-threaded runtime per CPU core,
+`SessionBuilder::run_per_core` starts one single-threaded runtime per allowed
+CPU core (sizing via `std::thread::available_parallelism()`, and on Linux
+pinning each worker thread to a distinct CPU via `sched_setaffinity` when the
+worker count matches the allowed CPU set),
 runs your closure with a core-local `Session`, and returns each core's result.
-It blocks the calling thread until every core finishes, so call it from `main`
+Use `SessionBuilder::run_per_core_with(workers, work)` to cap the worker count
+explicitly (for example, in a containerized pod); passing `0` returns
+`Kind::Config`.
+It blocks the calling thread until every worker finishes, so call it from `main`
 or a plain thread rather than async code.
 
 | State under `run_per_core` | Scope |
@@ -51,8 +60,7 @@ fn main() -> leyline::Result<()> {
 ```
 
 The closure's future does not need to be `Send`. Each request runs on one
-thread, so no wake-up crosses threads. That is where the lower p99 in the
-table above comes from. See
+thread, so no wake-up crosses threads, which lowers open-loop tail latency. See
 [BENCHMARKS.md](https://github.com/manaforged/leyline-http/blob/main/BENCHMARKS.md)
 for the method.
 
@@ -101,3 +109,12 @@ for example with `tikv-jemallocator`:
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 ```
+
+## Low-latency tuning
+
+For latency-sensitive workloads (trading gateways, real-time APIs, or low-p99 workers), combine these built-in options:
+
+- **Pin DNS off the hot path:** pass `SessionBuilder::resolve(host, addrs)` so requests never stall on a resolver lookup.
+- **Pre-warm connections:** call `session.preconnect(url).await?` at startup so the TCP and TLS handshakes finish before the first request fires.
+- **Tune sockets:** enable `tcp_nodelay(true)`, `tcp_user_timeout(Duration::from_secs(5))`, and on Linux `tcp_quickack(true)` (re-armed per drained read batch) and `tcp_busy_poll(Duration::from_micros(50))` (see [Network and proxies](network.md#socket-options) for kernel privilege details).
+- **Keep connections warm on Linux:** set `net.ipv4.tcp_slow_start_after_idle = 0` via `sysctl` so quiet periods do not collapse the TCP congestion window on multi-packet bursts (>14 KB).

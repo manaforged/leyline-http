@@ -21,19 +21,21 @@ if "--vs" in args:
     i=args.index("--vs")
     if i+1>=len(args): sys.exit("--vs needs a library name")
     vs=args[i+1]; del args[i:i+2]
-runs=[];dirs=[];paced_runs=[]
+runs=[];dirs=[];paced_runs=[];win=collections.defaultdict(list)
 for path in args:
     run=collections.defaultdict(dict); paced=collections.defaultdict(dict)
     for l in open(path):
         p=l.split()
         if len(p)==15:
             r,cell,lib,rate,secs,done,rps,c50,c99,c999,_,_,_,kib,task=p
-            sent=int(rate)*(int(secs)+1)
+            sent=max(int(done)+int(rate),1)
             paced[(cell,lib)][r]=(float(c50),float(c99),float(c999),float(task)*1000/sent,float(rps)/int(rate),int(kib)/1024,int(rate))
             continue
-        if len(p)!=11: continue
-        r,cell,lib,m,ia,ca,wa,m2,ib,cb,wb=p; dn=int(m2)-int(m)
-        run[(cell,lib)][r]=(dn*1e9/(int(wb)-int(wa)),(float(ib)-float(ia))/dn,(float(cb)-float(ca))*1000/dn)
+        if len(p) not in (11,12): continue
+        r,cell,lib,m,ia,ca,wa,m2,ib,cb,wb=p[:11]; dn=int(m2)-int(m)
+        if int(wb)<=int(wa) or float(cb)<=float(ca):
+            print(f"{path}: round {r} {cell} {lib}: 2m run not slower than m run; window too short, left out",file=sys.stderr); continue
+        run[(cell,lib)][r]=(dn*1e9/(int(wb)-int(wa)),(float(ib)-float(ia))/dn,(float(cb)-float(ca))*1000/dn); win[(cell,lib)].append((int(wb)-int(wa))/1e9)
     if paced: paced_runs.append(paced)
     if run or paced: runs.append(run); dirs.append(path)
     else: print(f"{path}: no rows; left out",file=sys.stderr)
@@ -75,16 +77,16 @@ med=lambda k,i:st.median(x[i] for x in pooled[k])
 def spread(k):
     s=[100*(max(v)-min(v))/st.median(v) for v in ([x[0] for x in run[k].values()] for run in runs if k in run)]
     return st.median(s)
-if keys: print(f"{len(runs)} runs; req/s = (2m - m) / (wall_2m - wall_m); medians pooled over runs and rounds; spread = median within-run (max - min) / median")
+if keys: print(f"{len(runs)} runs; req/s = (2m - m) / (wall_2m - wall_m); medians pooled over runs and rounds; spread = median within-run (max - min) / median; min_win_s = shortest measured window (wall_2m - wall_m)")
 for c in cells:
     libs=[l for (cc,l) in keys if cc==c]
     base="h2" if (c,"h2") in pooled else "floor" if (c,"floor") in pooled else None
     floor=med((c,base),1) if base else None
-    print(f"\n{c:6} {'lib':15} {'req/s':>10} {'spread':>7} {'instr/req':>10} {'over '+(base or '-'):>10} {'cpu_us/req':>10} {'rss_MiB':>8} {'rounds':>6} {'conns':>5}")
+    print(f"\n{c:6} {'lib':15} {'req/s':>10} {'spread':>7} {'instr/req':>10} {'over '+(base or '-'):>10} {'cpu_us/req':>10} {'rss_MiB':>8} {'rounds':>6} {'conns':>5} {'min_win_s':>9}")
     for l in sorted(libs,key=lambda l:-med((c,l),0)):
         v=pooled[(c,l)]; ins=med((c,l),1)
         over=f"{ins-floor:+10.0f}" if base else f"{'-':>10}"
-        print(f"{'':6} {l:15} {med((c,l),0):10.0f} {spread((c,l)):6.1f}% {ins:10.0f} {over} {med((c,l),2):10.2f} {rss((c,l))} {len(v):6} {'/'.join(conns.get((c,l),['-'])):>5}")
+        print(f"{'':6} {l:15} {med((c,l),0):10.0f} {spread((c,l)):6.1f}% {ins:10.0f} {over} {med((c,l),2):10.2f} {rss((c,l))} {len(v):6} {'/'.join(conns.get((c,l),['-'])):>5} {min(win[(c,l)]):9.3f}")
 
 def ratio_ci(ours,theirs,i,runs=runs):
     logs=[[math.log(run[ours][r][i]/run[theirs][r][i]) for r in run[ours] if r in run[theirs]] for run in runs if ours in run and theirs in run]

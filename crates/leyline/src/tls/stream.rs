@@ -10,6 +10,8 @@ use crate::net::BlockingTcp;
 pub(crate) enum TlsIo {
     Boring(leyline_bssl_tokio::SslStream<TcpStream>),
     Records(Box<leyline_bssl_tokio::RecordStream<TcpStream>>),
+    #[cfg(target_os = "linux")]
+    Ktls(Box<leyline_bssl_tokio::KtlsStream>),
     Blocking(Box<leyline_bssl_tokio::RecordStream<BlockingTcp>>),
     Nested(Box<leyline_bssl_tokio::SslStream<TlsIo>>),
     #[cfg(unix)]
@@ -26,6 +28,19 @@ impl TlsIo {
             other => Ok(other),
         }
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        match self {
+            TlsIo::Boring(s) => Some(s.get_ref().as_raw_fd()),
+            TlsIo::Records(s) => Some(s.get_ref().as_raw_fd()),
+            TlsIo::Ktls(s) => Some(s.get_ref().as_raw_fd()),
+            TlsIo::Blocking(s) => Some(s.get_ref().raw_fd()),
+            TlsIo::Nested(s) => s.get_ref().raw_fd(),
+            TlsIo::Unix(_) => None,
+        }
+    }
 }
 
 impl AsyncRead for TlsIo {
@@ -38,6 +53,8 @@ impl AsyncRead for TlsIo {
         match self.get_mut() {
             TlsIo::Boring(s) => Pin::new(s).poll_read(cx, buf),
             TlsIo::Records(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             TlsIo::Blocking(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             TlsIo::Nested(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
             #[cfg(unix)]
@@ -56,10 +73,40 @@ impl AsyncWrite for TlsIo {
         match self.get_mut() {
             TlsIo::Boring(s) => Pin::new(s).poll_write(cx, buf),
             TlsIo::Records(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
             TlsIo::Blocking(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
             TlsIo::Nested(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
             #[cfg(unix)]
             TlsIo::Unix(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            TlsIo::Records(s) => s.is_write_vectored(),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => s.is_write_vectored(),
+            TlsIo::Blocking(s) => s.is_write_vectored(),
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            TlsIo::Records(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
+            TlsIo::Blocking(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
+            other => {
+                let first = bufs.iter().find(|b| !b.is_empty()).map_or(&[][..], |b| b);
+                Pin::new(other).poll_write(cx, first)
+            }
         }
     }
 
@@ -68,6 +115,8 @@ impl AsyncWrite for TlsIo {
         match self.get_mut() {
             TlsIo::Boring(s) => Pin::new(s).poll_flush(cx),
             TlsIo::Records(s) => Pin::new(s.as_mut()).poll_flush(cx),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => Pin::new(s.as_mut()).poll_flush(cx),
             TlsIo::Blocking(s) => Pin::new(s.as_mut()).poll_flush(cx),
             TlsIo::Nested(s) => Pin::new(s.as_mut()).poll_flush(cx),
             #[cfg(unix)]
@@ -80,6 +129,8 @@ impl AsyncWrite for TlsIo {
         match self.get_mut() {
             TlsIo::Boring(s) => Pin::new(s).poll_shutdown(cx),
             TlsIo::Records(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+            #[cfg(target_os = "linux")]
+            TlsIo::Ktls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             TlsIo::Blocking(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             TlsIo::Nested(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
             #[cfg(unix)]

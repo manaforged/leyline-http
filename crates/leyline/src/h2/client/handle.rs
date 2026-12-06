@@ -7,7 +7,8 @@ use crate::h2::error::ErrorCode;
 
 use crate::h2::H2Error;
 
-use super::driver::{CommandTx, DriverCommand, Head, ResponseSink};
+use super::driver::{CommandTx, DriverCommand, Head, RequestHead, ResponseSink};
+use super::slot::{ResponseRx, response_slot};
 use crate::wire::Body;
 use crate::wire::ResponseMode;
 use crate::wire::TransportResponse;
@@ -15,6 +16,17 @@ use crate::wire::TransportResponse;
 #[derive(Clone)]
 pub struct H2Client {
     pub(super) shared: Arc<Shared>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WeakH2Client {
+    shared: std::sync::Weak<Shared>,
+}
+
+impl WeakH2Client {
+    pub(crate) fn upgrade(&self) -> Option<H2Client> {
+        self.shared.upgrade().map(|shared| H2Client { shared })
+    }
 }
 
 const _: () = assert!(
@@ -34,6 +46,12 @@ impl H2Client {
     /// Returns whether both handles drive the same connection.
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakH2Client {
+        WeakH2Client {
+            shared: Arc::downgrade(&self.shared),
+        }
     }
 
     /// Returns the streams open or reserved on this connection.
@@ -70,8 +88,42 @@ impl H2Client {
         head: Arc<Head>,
         body: Body,
         mode: impl Into<ResponseMode>,
-    ) -> impl std::future::Future<Output = Result<Box<TransportResponse>, H2Error>> {
+    ) -> impl std::future::Future<Output = Result<TransportResponse, H2Error>> {
         self.send_reserved(head, body, mode.into(), None)
+    }
+
+    pub(crate) fn try_send_buffered(
+        &self,
+        head: RequestHead,
+        body: Body,
+        slot: Option<Slot>,
+    ) -> std::result::Result<ResponseRx, (RequestHead, Body)> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err((head, body));
+        }
+        let (response_tx, response_rx) = response_slot();
+        let cmd = DriverCommand::SendRequest {
+            head,
+            body,
+            sink: ResponseSink::Buffered(response_tx),
+            slot,
+        };
+        match self.shared.tx.try_send(cmd) {
+            Ok(()) => Ok(response_rx),
+            Err(
+                super::driver::CommandSendError::Closed(DriverCommand::SendRequest {
+                    head,
+                    body,
+                    ..
+                })
+                | super::driver::CommandSendError::Full(DriverCommand::SendRequest {
+                    head,
+                    body,
+                    ..
+                }),
+            ) => Err((head, body)),
+            Err(_) => unreachable!("only SendRequest was sent"),
+        }
     }
 
     pub(crate) async fn send_reserved(
@@ -80,13 +132,12 @@ impl H2Client {
         body: Body,
         mode: ResponseMode,
         slot: Option<Slot>,
-    ) -> Result<Box<TransportResponse>, H2Error> {
+    ) -> Result<TransportResponse, H2Error> {
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(H2Error::NotSent);
         }
 
-        let (response_tx, response_rx) =
-            oneshot::channel::<Result<Box<TransportResponse>, H2Error>>();
+        let (response_tx, response_rx) = response_slot();
         let (sink, stream_body_rx) = match mode {
             ResponseMode::Buffered => (ResponseSink::Buffered(response_tx), None),
             ResponseMode::Streamed => {
@@ -100,7 +151,7 @@ impl H2Client {
         };
 
         let cmd = DriverCommand::SendRequest {
-            head,
+            head: RequestHead::Shared(head),
             body,
             sink,
             slot,
@@ -110,14 +161,9 @@ impl H2Client {
             H2Error::NotSent
         })?;
 
-        match response_rx.await {
-            Ok(Ok(resp)) => Ok(resp.streamed(mode, stream_body_rx)),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(H2Error::Connection {
-                code: ErrorCode::NoError,
-                reason: "driver dropped response sender".into(),
-            }),
-        }
+        response_rx
+            .await
+            .map(|resp| resp.streamed(mode, stream_body_rx))
     }
 
     pub fn is_closed(&self) -> bool {
@@ -146,6 +192,10 @@ impl H2Client {
                 reason: format!("driver task has exited: {e}"),
             })?;
         Ok(ack_rx)
+    }
+
+    pub(crate) fn has_unanswered_timeout(&self) -> bool {
+        self.shared.unanswered_timeout.load(Ordering::Acquire)
     }
 
     pub(crate) fn take_unanswered_timeout(&self) -> bool {

@@ -512,7 +512,7 @@ impl<'a> Header<'a> {
 
             Type::Retry => {
                 // Retry packets don't have a token length.
-                out.put_bytes(self.token.as_ref().unwrap())?;
+                out.put_bytes(self.token.as_ref().ok_or(Error::InvalidPacket)?)?;
             }
 
             _ => (),
@@ -1098,7 +1098,7 @@ impl PktNumManager {
             // Never overwrite skip_pn until the previous one has been verified
             debug_assert!(self.skip_pn.is_none());
             // The skip_pn_counter should be expired
-            debug_assert_eq!(self.skip_pn_counter.unwrap(), 0);
+            debug_assert_eq!(self.skip_pn_counter, Some(0));
         }
 
         self.skip_pn = skip_pn;

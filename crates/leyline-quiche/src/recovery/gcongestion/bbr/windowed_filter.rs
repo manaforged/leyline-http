@@ -81,6 +81,12 @@ where
         self.estimates = [None, None, None];
     }
 
+    fn estimate(&self, index: usize) -> Sample<T, I> {
+        self.estimates[index].expect(
+            "invariant: reset() fills all three estimates and update() resets first when estimates[0] is None",
+        )
+    }
+
     pub fn update(&mut self, new_sample: T, new_time: I) {
         // Reset all estimates if they have not yet been initialized, if new
         // sample is a new best, or if the newest recorded estimate is too
@@ -88,18 +94,18 @@ where
         if match &self.estimates[0] {
             None => true,
             Some(best) if new_sample > best.sample => true,
-            _ => new_time - self.estimates[2].as_ref().unwrap().time > self.window_length,
+            _ => new_time - self.estimate(2).time > self.window_length,
         } {
             return self.reset(new_sample, new_time);
         }
 
-        if new_sample > self.estimates[1].unwrap().sample {
+        if new_sample > self.estimate(1).sample {
             self.estimates[1] = Some(Sample {
                 sample: new_sample,
                 time: new_time,
             });
             self.estimates[2] = self.estimates[1];
-        } else if new_sample > self.estimates[2].unwrap().sample {
+        } else if new_sample > self.estimate(2).sample {
             self.estimates[2] = Some(Sample {
                 sample: new_sample,
                 time: new_time,
@@ -107,7 +113,7 @@ where
         }
 
         // Expire and update estimates as necessary.
-        if new_time - self.estimates[0].unwrap().time > self.window_length {
+        if new_time - self.estimate(0).time > self.window_length {
             // The best estimate hasn't been updated for an entire window, so
             // promote second and third best estimates.
             self.estimates[0] = self.estimates[1];
@@ -118,15 +124,15 @@ where
             });
             // The new best estimate may also be stale. Check it once more. The
             // check at the start of the method handles further stale samples.
-            if new_time - self.estimates[0].unwrap().time > self.window_length {
+            if new_time - self.estimate(0).time > self.window_length {
                 self.estimates[0] = self.estimates[1];
                 self.estimates[1] = self.estimates[2];
             }
             return;
         }
 
-        if self.estimates[1].unwrap().sample == self.estimates[0].unwrap().sample
-            && new_time - self.estimates[1].unwrap().time > self.window_length / 4
+        if self.estimate(1).sample == self.estimate(0).sample
+            && new_time - self.estimate(1).time > self.window_length / 4
         {
             // No better sample arrived for a quarter of the window, so take the
             // second-best estimate from the second quarter.
@@ -138,8 +144,8 @@ where
             return;
         }
 
-        if self.estimates[2].unwrap().sample == self.estimates[1].unwrap().sample
-            && new_time - self.estimates[2].unwrap().time > self.window_length / 2
+        if self.estimate(2).sample == self.estimate(1).sample
+            && new_time - self.estimate(2).time > self.window_length / 2
         {
             // We've passed a half of the window without a better estimate, so
             // take a third-best estimate from the second half of the

@@ -57,7 +57,7 @@ impl Drain<'_> {
             return;
         }
         if stream.is_streaming() {
-            if forward_stream_body(self.h3, self.conn, id, stream, self.scratch) {
+            if forward_stream_body(self.h3, self.conn, id, stream, self.body_slab) {
                 self.streams.remove(&id);
             }
             return;

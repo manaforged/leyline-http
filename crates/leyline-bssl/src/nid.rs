@@ -52,6 +52,7 @@ impl Nid {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn signature_algorithms(&self) -> Option<SignatureAlgorithms> {
+        // SAFETY: both out-pointers point at live stack integers that `OBJ_find_sigid_algs` only writes.
         unsafe {
             let mut digest = 0;
             let mut pkey = 0;

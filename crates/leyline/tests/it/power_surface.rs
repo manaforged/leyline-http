@@ -788,3 +788,179 @@ async fn a_status_error_is_retryable_when_the_retry_rule_would_retry_it() -> Che
     assert_eq!(retryable, [false, true, false, true, true, true]);
     Ok(())
 }
+
+#[cfg(feature = "http3")]
+#[tokio::test]
+async fn preconnect_is_a_noop_for_http3_only_sessions() -> Check {
+    let session = Session::builder()
+        .browser(leyline::Browser::Chrome158)
+        .protocol(leyline::Protocol::Http3)
+        .build()?;
+    session.preconnect("https://127.0.0.1:1/").await?;
+    session.preconnect("http://127.0.0.1:1/").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn preconnect_rejects_plain_http_for_http2_only_sessions() -> Check {
+    let session = Session::builder()
+        .protocol(leyline::Protocol::Http2)
+        .build()?;
+    let err = session
+        .preconnect("http://127.0.0.1:1/")
+        .await
+        .expect_err("HTTP/2-only preconnect must reject http://");
+    assert_eq!(err.kind(), Kind::Config);
+    Ok(())
+}
+
+#[test]
+fn many_repeated_headers_build_without_panicking() -> Check {
+    let session = Session::new();
+    let mut req = session.get("https://example.com/");
+    for _ in 0..33_000 {
+        req = req.header("x-repeat", "1");
+    }
+    let built = req.build()?;
+    assert_eq!(built.headers().get_all("x-repeat").iter().count(), 33_000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn low_latency_socket_options_send_and_reuse_h1_requests() -> Check {
+    let server = testing::Server::http(|_| ok("fast")).await?;
+    let session = Session::builder()
+        .tcp_nodelay(true)
+        .tcp_quickack(true)
+        .tcp_busy_poll(std::time::Duration::from_micros(50))
+        .build()?;
+    session.preconnect(server.url("/")).await?;
+    let first = session.get(server.url("/one")).text().await?;
+    let second = session.get(server.url("/two")).text().await?;
+    assert_eq!(first, "fast");
+    assert_eq!(second, "fast");
+    assert_eq!(server.requests().await.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_h1_preconnects_respect_max_connections_per_host() -> Check {
+    let server = testing::Server::http(|_| ok("warm")).await?;
+    let session = Session::builder().max_connections_per_host(1).build()?;
+    let url = server.url("/");
+    let (a, b, c) = tokio::join!(
+        session.preconnect(&url),
+        session.preconnect(&url),
+        session.preconnect(&url),
+    );
+    a?;
+    b?;
+    c?;
+    assert_eq!(session.stats().installs(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hook_that_replaces_a_single_original_header_keeps_its_position() -> Check {
+    let server = testing::Server::http(|_| ok("ok")).await?;
+    let session = Session::builder()
+        .before_send(|req| {
+            req.headers_mut().remove("x-first");
+            req.headers_mut().insert(
+                leyline::http::header::HeaderName::from_static("x-second"),
+                leyline::http::HeaderValue::from_static("v"),
+            );
+            req.headers_mut().append(
+                leyline::http::header::HeaderName::from_static("x-first"),
+                leyline::http::HeaderValue::from_static("v1"),
+            );
+            req.headers_mut().append(
+                leyline::http::header::HeaderName::from_static("x-first"),
+                leyline::http::HeaderValue::from_static("v2"),
+            );
+            Ok(())
+        })
+        .build()?;
+    session
+        .get(server.url("/"))
+        .header("x-first", "orig")
+        .await?;
+    let seen = server.requests().await;
+    let head = seen[0].head().to_ascii_lowercase();
+    let first1 = head.find("x-first: v1").expect("x-first: v1");
+    let second = head.find("x-second: v").expect("x-second: v");
+    let first2 = head.find("x-first: v2").expect("x-first: v2");
+    assert!(first1 < second && second < first2, "{head}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hook_that_adds_multiple_headers_to_a_single_header_request_keeps_order() -> Check {
+    let server = testing::Server::http(|_| ok("ok")).await?;
+    let session = Session::builder()
+        .before_send(|req| {
+            req.headers_mut().insert(
+                leyline::http::header::HeaderName::from_static("x-timestamp"),
+                leyline::http::HeaderValue::from_static("1700000000"),
+            );
+            req.headers_mut().insert(
+                leyline::http::header::HeaderName::from_static("x-signature"),
+                leyline::http::HeaderValue::from_static("sig123"),
+            );
+            Ok(())
+        })
+        .build()?;
+    session
+        .get(server.url("/"))
+        .header("x-origin-id", "req-1")
+        .await?;
+    let seen = server.requests().await;
+    let head = seen[0].head().to_ascii_lowercase();
+    let orig = head.find("x-origin-id: req-1").expect("x-origin-id");
+    let ts = head.find("x-timestamp: 1700000000").expect("x-timestamp");
+    let sig = head.find("x-signature: sig123").expect("x-signature");
+    assert!(orig < ts && ts < sig, "{head}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn preconnect_does_not_dial_direct_when_proxy_pool_is_configured() -> Check {
+    let server = testing::Server::http(|_| ok("direct")).await?;
+    let proxy = leyline::Proxy::list(["http://127.0.0.1:1"]);
+    let session = Session::builder().proxy(proxy).build()?;
+    session.preconnect(server.url("/")).await?;
+    assert_eq!(session.stats().installs(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn preconnect_does_not_hang_when_streaming_response_holds_sole_slot() -> Check {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut req = [0u8; 1024];
+        drop(socket.read(&mut req).await);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nstream")
+            .await
+            .expect("write head");
+        drop(release_rx.await);
+        socket.write_all(b"ed").await.expect("write tail");
+        drop(socket.shutdown().await);
+    });
+    let session = Session::builder().max_connections_per_host(1).build()?;
+    let url = format!("http://{addr}/");
+    let resp = session.get(&url).stream().await?;
+    tokio::time::timeout(std::time::Duration::from_secs(1), session.preconnect(&url))
+        .await
+        .map_err(|err| {
+            format!("preconnect hung while streaming response held sole H1 slot: {err}")
+        })??;
+    release_tx.send(()).expect("release server");
+    assert_eq!(resp.text().await?, "streamed");
+    server.await?;
+    Ok(())
+}

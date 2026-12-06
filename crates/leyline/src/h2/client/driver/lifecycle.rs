@@ -60,13 +60,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 return Ok(());
             }
             self.run_ready_work()?;
-            if self
-                .output
-                .coalesce(self.writer.has_output() && self.streams.len() > 1)
-            {
-                tokio::task::yield_now().await;
-                continue;
-            }
             let Some(tick_fired) = self.wait_event(&mut sweep_tick, &mut flush_tick).await? else {
                 return Ok(());
             };
@@ -100,27 +93,67 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
 
+    pub(super) async fn dispatch_read_header(
+        &mut self,
+        header: Result<Option<crate::h2::frame::FrameHeader>, H2Error>,
+    ) -> Result<ControlFlow<()>, H2Error> {
+        let header = match header {
+            Ok(Some(h)) => h,
+            other => {
+                return Ok(match self.on_read_sync(other.map(|_| None))? {
+                    ControlFlow::Break(()) => ControlFlow::Break(()),
+                    ControlFlow::Continue(_) => ControlFlow::Continue(()),
+                });
+            }
+        };
+        if self.can_inline_headers(&header) {
+            let len = header.length as usize;
+            let mut stack = [0u8; super::recv::INLINE_HEADERS_MAX];
+            self.reader.consume_inline_payload(&mut stack, len);
+            let end_stream = (header.flags & flags::END_STREAM) != 0;
+            self.on_headers_inline(header.stream_id, end_stream, &stack[..len])?;
+            self.drain_pending();
+            return Ok(ControlFlow::Continue(()));
+        }
+        let frame = self.reader.parse_buffered_payload(header);
+        match self.on_read_sync(frame.map(Some))? {
+            ControlFlow::Break(()) => Ok(ControlFlow::Break(())),
+            ControlFlow::Continue(None) => Ok(ControlFlow::Continue(())),
+            ControlFlow::Continue(Some(slow)) => {
+                Box::pin(self.on_inbound_frame_slow(slow)).await?;
+                self.drain_pending();
+                Ok(ControlFlow::Continue(()))
+            }
+        }
+    }
+
     async fn read_buffered_frames(&mut self) -> Result<ControlFlow<()>, H2Error> {
         for _ in 0..128 {
-            if !self.reader.buffered() || self.writer.saturated() {
+            if self.writer.saturated() {
                 break;
             }
-            let frame = self.reader.next(&mut self.io).await;
-            if self.on_read(frame).await?.is_break() {
+            let Some(header) = self.reader.try_next_buffered_header() else {
+                break;
+            };
+            if self
+                .dispatch_read_header(header.map(Some))
+                .await?
+                .is_break()
+            {
                 return Ok(ControlFlow::Break(()));
             }
         }
         Ok(ControlFlow::Continue(()))
     }
 
-    pub(super) async fn on_read(
+    pub(super) fn on_read_sync(
         &mut self,
         frame: Result<Option<Frame>, H2Error>,
-    ) -> Result<ControlFlow<()>, H2Error> {
+    ) -> Result<ControlFlow<(), Option<Frame>>, H2Error> {
         let frame = match frame {
             Err(err @ H2Error::Stream { stream_id, code }) => {
                 self.reset_stream(stream_id, err, code)?;
-                return Ok(ControlFlow::Continue(()));
+                return Ok(ControlFlow::Continue(None));
             }
             other => other?,
         };
@@ -133,9 +166,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 reason: "peer closed connection".into(),
             });
         };
-        self.on_inbound_frame(frame).await?;
-        self.drain_pending();
-        Ok(ControlFlow::Continue(()))
+        let slow = self.on_inbound_frame_sync(frame)?;
+        if slow.is_none() {
+            self.drain_pending();
+        }
+        Ok(ControlFlow::Continue(slow))
     }
 
     fn take_queued_body_chunks(&mut self) -> Result<(), H2Error> {
@@ -175,6 +210,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             };
             self.on_command(next);
         }
+        self.command_rx.flush_taken();
     }
 
     pub(super) fn send_ping(&mut self, (ack_tx, deadline): Ping) {
@@ -302,7 +338,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.streams.unpark(stream_id);
         }
         if let Some(actor) = self.streams.get_mut(stream_id)
-            && !actor.stalled.is_empty()
+            && actor.has_stalled()
         {
             actor.remote_done = true;
             return Ok(());
@@ -319,6 +355,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 self.maybe_top_up_stream_window(sid);
             }
         }
+        self.maybe_top_up_conn_window();
     }
 
     pub(super) fn complete_stream(&mut self, stream_id: u32) {

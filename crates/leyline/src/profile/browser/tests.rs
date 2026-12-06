@@ -76,7 +76,7 @@ fn host_resolves_to_the_running_platform() {
 fn a_bare_profile_edit_does_not_change_a_browser_profile_id() {
     let browser = Browser::Chrome146;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
-    let shared: Vec<Vec<u8>> = ["brands.toml", "headers.toml", "platforms.toml"]
+    let shared: Vec<Vec<u8>> = ["headers.toml", "platforms.toml"]
         .into_iter()
         .map(|name| std::fs::read(root.join(name)).unwrap())
         .collect();
@@ -84,6 +84,11 @@ fn a_bare_profile_edit_does_not_change_a_browser_profile_id() {
     let mut parts: Vec<&[u8]> = shared.iter().map(Vec::as_slice).collect();
     parts.push(source.as_bytes());
     assert_eq!(browser.profile_digest(), super::digest(&parts));
+
+    let brands = std::fs::read(root.join("brands.toml")).unwrap();
+    let mut with_brands = vec![brands.as_slice()];
+    with_brands.extend_from_slice(&parts);
+    assert_ne!(browser.profile_digest(), super::digest(&with_brands));
 
     let bare = std::fs::read(root.join("bare.toml")).unwrap();
     let mut with_bare = vec![bare.as_slice()];

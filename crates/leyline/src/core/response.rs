@@ -23,40 +23,65 @@ pub(crate) use link::parse_links;
 pub(crate) use prefix::StopReason;
 
 pub(crate) enum ResponseBody {
-    Buffered(Vec<u8>),
+    Buffered(bytes::Bytes),
     Streaming(Box<BodyStream>),
     Taken,
 }
 
 #[doc = include_str!("../../docs/response.md")]
 pub struct Response {
-    pub(crate) parts: Box<Parts>,
+    pub(crate) parts: crate::util::SlabBox<Parts>,
+}
+
+impl crate::util::SlabItem for Parts {
+    fn slab() -> &'static std::thread::LocalKey<std::cell::RefCell<crate::util::SlabPool<Self>>> {
+        thread_local! {
+            static PARTS_SLAB: std::cell::RefCell<crate::util::SlabPool<Parts>> =
+                const { std::cell::RefCell::new(crate::util::SlabPool::new()) };
+        }
+        &PARTS_SLAB
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ResponseExtras {
+    pub(crate) trailers: Option<Box<HeaderMap>>,
+    pub(crate) redirect_chain: Vec<Url>,
+    pub(crate) request_headers: Vec<(String, String)>,
+    pub(crate) request_method: Option<http::Method>,
+    pub(crate) audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
+    pub(crate) audit_cache: OnceLock<Box<crate::audit::Fingerprint>>,
+    pub(crate) proxy: Option<Box<Url>>,
+    pub(crate) block: Option<Box<crate::core::block::Block>>,
 }
 
 pub(crate) struct Parts {
     pub(crate) status: StatusCode,
     pub(crate) version: http::Version,
     pub(crate) headers: crate::wire::Fields,
-    pub(crate) trailers: Option<Box<HeaderMap>>,
     pub(crate) body: ResponseBody,
-    pub(crate) url: Arc<Url>,
-    pub(crate) redirect_chain: Vec<Url>,
-    pub(crate) request_headers: Vec<(String, String)>,
+    pub(crate) url: crate::core::into_url::TargetUrl,
+    pub(crate) url_cache: OnceLock<Arc<Url>>,
     pub(crate) tls: Option<crate::wire::TlsInfo>,
-    pub(crate) request_method: Option<http::Method>,
     pub(crate) timing: ResponseTiming,
-    pub(crate) audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
-    pub(crate) audit_cache: OnceLock<crate::audit::Fingerprint>,
     pub(crate) compression: crate::core::BodyRules,
     pub(crate) attempts: u32,
-    pub(crate) proxy: Option<Url>,
-    pub(crate) block: Option<crate::core::block::Block>,
+    pub(crate) extras: Option<Box<ResponseExtras>>,
+}
+
+impl Parts {
+    #[inline]
+    pub(crate) fn extras_mut(&mut self) -> &mut ResponseExtras {
+        self.extras
+            .get_or_insert_with(|| Box::new(ResponseExtras::default()))
+    }
 }
 
 impl Response {
+    #[inline]
     pub(crate) fn from_parts(parts: Parts) -> Self {
         Self {
-            parts: Box::new(parts),
+            parts: crate::util::SlabBox::new(parts),
         }
     }
 
@@ -125,26 +150,46 @@ impl Response {
 
     /// Returns the redacted proxy URL the response came through.
     pub fn proxy(&self) -> Option<&Url> {
-        self.parts.proxy.as_ref()
+        self.parts
+            .extras
+            .as_deref()
+            .and_then(|e| e.proxy.as_deref())
     }
 
     pub(crate) fn set_proxy(&mut self, proxy: Option<&str>) {
-        self.parts.proxy = proxy.and_then(crate::util::parse_redacted_url);
+        if let Some(url) = proxy.and_then(crate::util::parse_redacted_url) {
+            self.parts.extras_mut().proxy = Some(Box::new(url));
+        } else if let Some(extras) = self.parts.extras.as_deref_mut() {
+            extras.proxy = None;
+        }
+    }
+
+    pub(crate) fn set_block(&mut self, block: crate::core::block::Block) {
+        self.parts.extras_mut().block = Some(Box::new(block));
     }
 
     /// Returns the block detected in the response, if any.
     pub fn block(&self) -> Option<&crate::core::block::Block> {
-        self.parts.block.as_ref()
+        self.parts
+            .extras
+            .as_deref()
+            .and_then(|e| e.block.as_deref())
     }
 
     /// Returns the final URL after redirects.
     pub fn url(&self) -> &Url {
-        &self.parts.url
+        match &self.parts.url {
+            crate::core::into_url::TargetUrl::Full(u) => u,
+            fast => self.parts.url_cache.get_or_init(|| fast.to_url()),
+        }
     }
 
     /// Returns the URLs of each redirect followed, in order.
     pub fn redirect_chain(&self) -> &[Url] {
-        &self.parts.redirect_chain
+        self.parts
+            .extras
+            .as_deref()
+            .map_or(&[], |e| e.redirect_chain.as_slice())
     }
 
     /// Returns the response headers.
@@ -155,14 +200,16 @@ impl Response {
     /// Returns the response trailers received with a buffered response.
     pub fn trailers(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
         self.parts
-            .trailers
-            .iter()
+            .extras
+            .as_deref()
+            .and_then(|e| e.trailers.as_deref())
+            .into_iter()
             .flat_map(|trailers| trailers.iter())
     }
 
     /// Parses each `Set-Cookie` header of the response into a cookie.
     pub fn cookies(&self) -> impl Iterator<Item = crate::cookie::Cookie> + '_ {
-        let url = &self.parts.url;
+        let url = self.url();
         self.parts
             .headers
             .map()
@@ -200,10 +247,16 @@ impl Response {
             .and_then(|tls| tls.peer_cert_der.as_deref())
     }
 
+    fn request_headers_slice(&self) -> &[(String, String)] {
+        self.parts
+            .extras
+            .as_deref()
+            .map_or(&[], |e| e.request_headers.as_slice())
+    }
+
     /// Returns the headers that were sent with the request.
     pub fn request_headers(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.parts
-            .request_headers
+        self.request_headers_slice()
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
     }
@@ -229,45 +282,48 @@ impl Response {
         Some(
             Error::new(Kind::Status)
                 .with_status(self.parts.status)
-                .with_url(Url::clone(&self.parts.url))
+                .with_url(self.url().clone())
                 .with_headers(self.parts.headers.map().clone())
-                .with_trail(self.parts.attempts, self.parts.proxy.clone()),
+                .with_trail(self.parts.attempts, self.proxy().cloned()),
         )
     }
 
     /// Returns the request fingerprints, or `None` when auditing is off.
     pub fn fingerprint(&self) -> Option<&crate::audit::Fingerprint> {
-        let tls = self.parts.audit_tls.as_ref()?;
-        Some(self.parts.audit_cache.get_or_init(|| {
-            tls.for_request(
-                self.parts
-                    .request_method
-                    .as_ref()
-                    .map_or("", http::Method::as_str),
-                self.parts.version,
-                &self.parts.request_headers,
+        let extras = self.parts.extras.as_deref()?;
+        let tls = extras.audit_tls.as_ref()?;
+        Some(extras.audit_cache.get_or_init(|| {
+            Box::new(
+                tls.for_request(
+                    extras
+                        .request_method
+                        .as_ref()
+                        .map_or("", http::Method::as_str),
+                    self.parts.version,
+                    &extras.request_headers,
+                ),
             )
         }))
     }
 
     /// Returns the named header value as text, or `None` when it is absent or not visible ASCII.
     pub fn header(&self, name: &str) -> Option<&str> {
-        crate::util::header_str(self.parts.headers.map(), name)
+        self.parts.headers.get_str(name)
     }
 }
 
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let chain: Vec<String> = self
-            .parts
-            .redirect_chain
+            .redirect_chain()
             .iter()
             .map(|url| redact(url.as_str()))
             .collect();
+        let req_headers = self.request_headers_slice();
         f.debug_struct("Response")
             .field("status", &self.parts.status)
             .field("version", &self.parts.version)
-            .field("url", &redact(self.parts.url.as_str()))
+            .field("url", &redact(self.url().as_str()))
             .field("redirect_chain", &chain)
             .field(
                 "headers",
@@ -281,26 +337,15 @@ impl fmt::Debug for Response {
             )
             .field(
                 "trailers",
-                &masked(
-                    self.parts
-                        .trailers
-                        .iter()
-                        .flat_map(|trailers| trailers.iter())
-                        .map(|(k, v)| (k.as_str(), v.as_bytes())),
-                ),
+                &masked(self.trailers().map(|(k, v)| (k.as_str(), v.as_bytes()))),
             )
             .field(
                 "request_headers",
-                &masked(
-                    self.parts
-                        .request_headers
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_bytes())),
-                ),
+                &masked(req_headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes()))),
             )
             .field("timing", &self.parts.timing)
             .field("attempts", &self.parts.attempts)
-            .field("proxy", &self.parts.proxy.as_ref().map(Url::as_str))
+            .field("proxy", &self.proxy().map(Url::as_str))
             .finish_non_exhaustive()
     }
 }

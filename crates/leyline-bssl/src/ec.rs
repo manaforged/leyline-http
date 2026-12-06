@@ -24,6 +24,7 @@ foreign_type_and_impl_send_sync! {
 impl EcGroup {
     #[corresponds(EC_GROUP_new)]
     pub fn from_curve_name(nid: Nid) -> Result<EcGroup, ErrorStack> {
+        // SAFETY: `EC_GROUP_new_by_curve_name` returns an owned group or null, rejected by `cvt_p` before `EcGroup` takes it.
         unsafe {
             init();
             cvt_p(ffi::EC_GROUP_new_by_curve_name(nid.as_raw())).map(|p| EcGroup::from_ptr(p))
@@ -36,6 +37,7 @@ impl EcGroupRef {
     #[allow(clippy::unnecessary_cast)]
     #[must_use]
     pub fn degree(&self) -> u32 {
+        // SAFETY: `self.as_ptr()` is a live EC_GROUP borrowed for the call.
         unsafe { ffi::EC_GROUP_get_degree(self.as_ptr()) as u32 }
     }
 
@@ -45,6 +47,7 @@ impl EcGroupRef {
         order: &mut BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: the group is borrowed, and `order` and `ctx` are live and borrowed mutably, so BoringSSL may write them.
         unsafe {
             cvt(ffi::EC_GROUP_get_order(
                 self.as_ptr(),
@@ -57,6 +60,7 @@ impl EcGroupRef {
     #[corresponds(EC_GROUP_get_curve_name)]
     #[must_use]
     pub fn curve_name(&self) -> Option<Nid> {
+        // SAFETY: `self.as_ptr()` is a live EC_GROUP borrowed for the call.
         let nid = unsafe { ffi::EC_GROUP_get_curve_name(self.as_ptr()) };
         if nid > 0 {
             Some(Nid::from_raw(nid))
@@ -82,6 +86,7 @@ impl EcPointRef {
         b: &EcPointRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all pointers are live; `self` is borrowed mutably so it cannot alias `a` or `b`, and BoringSSL rejects points from another group.
         unsafe {
             cvt(ffi::EC_POINT_add(
                 group.as_ptr(),
@@ -101,6 +106,7 @@ impl EcPointRef {
         m: &BigNumRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<(), ErrorStack> {
+        // SAFETY: all pointers are live and `self` is borrowed mutably so it cannot alias `q`; the null generator scalar is allowed, and BoringSSL rejects points from another group.
         unsafe {
             cvt(ffi::EC_POINT_mul(
                 group.as_ptr(),
@@ -120,6 +126,7 @@ impl EcPointRef {
         form: PointConversionForm,
         ctx: &mut BigNumContextRef,
     ) -> Result<Vec<u8>, ErrorStack> {
+        // SAFETY: the first call with a null buffer only reports the length; the second writes at most `len` bytes into `buf`, which holds exactly `len`.
         unsafe {
             let len = ffi::EC_POINT_point2oct(
                 group.as_ptr(),
@@ -151,6 +158,7 @@ impl EcPointRef {
 
     #[corresponds(EC_POINT_dup)]
     pub fn to_owned(&self, group: &EcGroupRef) -> Result<EcPoint, ErrorStack> {
+        // SAFETY: `EC_POINT_dup` returns an owned copy or null, rejected by `cvt_p` before `EcPoint` takes it.
         unsafe {
             cvt_p(ffi::EC_POINT_dup(self.as_ptr(), group.as_ptr())).map(|p| EcPoint::from_ptr(p))
         }
@@ -162,6 +170,7 @@ impl EcPointRef {
         other: &EcPointRef,
         ctx: &mut BigNumContextRef,
     ) -> Result<bool, ErrorStack> {
+        // SAFETY: the group and both points are live and only read; `ctx` is borrowed mutably as scratch space.
         unsafe {
             let res = cvt_n(ffi::EC_POINT_cmp(
                 group.as_ptr(),
@@ -177,6 +186,7 @@ impl EcPointRef {
 impl EcPoint {
     #[corresponds(EC_POINT_new)]
     pub fn new(group: &EcGroupRef) -> Result<EcPoint, ErrorStack> {
+        // SAFETY: `group` is live; `EC_POINT_new` returns an owned point or null, rejected by `cvt_p`.
         unsafe { cvt_p(ffi::EC_POINT_new(group.as_ptr())).map(|p| EcPoint::from_ptr(p)) }
     }
 
@@ -187,6 +197,7 @@ impl EcPoint {
         ctx: &mut BigNumContextRef,
     ) -> Result<EcPoint, ErrorStack> {
         let point = EcPoint::new(group)?;
+        // SAFETY: `point` is owned here and was created for `group`; `buf` is valid for `buf.len()` bytes.
         unsafe {
             cvt(ffi::EC_POINT_oct2point(
                 group.as_ptr(),
@@ -252,6 +263,7 @@ where
     #[corresponds(EC_KEY_get0_group)]
     #[must_use]
     pub fn group(&self) -> &EcGroupRef {
+        // SAFETY: `HasParams` keys always have a group, so the `get0` result is non-null and borrowed from `self`.
         unsafe {
             let ptr = ffi::EC_KEY_get0_group(self.as_ptr());
             EcGroupRef::from_ptr(ptr.cast_mut())
@@ -263,6 +275,7 @@ impl<T> ToOwned for EcKeyRef<T> {
     type Owned = EcKey<T>;
 
     fn to_owned(&self) -> EcKey<T> {
+        // SAFETY: `self` is a live EC_KEY; the asserted `EC_KEY_up_ref` adds the reference the new owned `EcKey` releases on drop.
         unsafe {
             let r = ffi::EC_KEY_up_ref(self.as_ptr());
             assert!(r == 1);
@@ -274,6 +287,7 @@ impl<T> ToOwned for EcKeyRef<T> {
 impl EcKey<Params> {
     #[corresponds(EC_KEY_new_by_curve_name)]
     pub fn from_curve_name(nid: Nid) -> Result<EcKey<Params>, ErrorStack> {
+        // SAFETY: `EC_KEY_new_by_curve_name` returns an owned key with its group set, or null, rejected by `cvt_p`.
         unsafe {
             init();
             cvt_p(ffi::EC_KEY_new_by_curve_name(nid.as_raw())).map(|p| EcKey::from_ptr(p))
@@ -300,6 +314,7 @@ impl EcKey<Public> {
 
 impl EcKey<Private> {
     pub fn generate(group: &EcGroupRef) -> Result<EcKey<Private>, ErrorStack> {
+        // SAFETY: the null-checked key is owned by `EcKey` and freed on any error; `EC_KEY_set_group` copies `group`, which is only borrowed.
         unsafe {
             cvt_p(ffi::EC_KEY_new())
                 .map(|p| EcKey::from_ptr(p))

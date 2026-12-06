@@ -1,4 +1,34 @@
 #![forbid(unsafe_code)]
+
+pub(crate) mod slab;
+pub(crate) use slab::{SlabBox, SlabItem, SlabPool};
+
+pub(crate) fn thread_ticket() -> usize {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static TICKET: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+    TICKET.with(|cell| {
+        let id = cell.get();
+        if id != usize::MAX {
+            return id;
+        }
+        let assigned = NEXT.fetch_add(1, Ordering::Relaxed);
+        cell.set(assigned);
+        assigned
+    })
+}
+
+pub(crate) fn set_waker(slot: &mut Option<std::task::Waker>, waker: &std::task::Waker) {
+    match slot {
+        Some(existing) if existing.will_wake(waker) => {}
+        Some(existing) => existing.clone_from(waker),
+        None => *slot = Some(waker.clone()),
+    }
+}
 /// Returns the URL with its credentials and query masked as `***` and its fragment removed.
 pub fn redact(raw: &str) -> String {
     let Ok(parsed) = url::Url::parse(raw) else {
@@ -125,6 +155,22 @@ pub(crate) fn header_position<K: AsRef<str>, V>(headers: &[(K, V)], name: &str) 
         .position(|(k, _)| k.as_ref().eq_ignore_ascii_case(name))
 }
 
+#[inline]
+pub(crate) fn parse_decimal_u64(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut n = 0u64;
+    for &b in bytes {
+        let d = b.wrapping_sub(b'0');
+        if d > 9 {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(u64::from(d))?;
+    }
+    Some(n)
+}
+
 pub(crate) fn content_length(value: &str) -> Option<u64> {
     content_length_value(value.as_bytes())
 }
@@ -133,10 +179,7 @@ fn content_length_value(bytes: &[u8]) -> Option<u64> {
     let blank = |b: &u8| matches!(b, b' ' | b'\t');
     let start = bytes.iter().position(|b| !blank(b))?;
     let end = bytes.iter().rposition(|b| !blank(b))?;
-    bytes[start..=end].iter().try_fold(0u64, |n, &b| {
-        let digit = b.checked_sub(b'0').filter(|d| *d < 10)?;
-        n.checked_mul(10)?.checked_add(u64::from(digit))
-    })
+    parse_decimal_u64(&bytes[start..=end])
 }
 
 pub(crate) fn header_contains_token<K: AsRef<str>, V: AsRef<[u8]>>(

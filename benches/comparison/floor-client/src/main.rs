@@ -1,3 +1,6 @@
+#[path = "../../harness.rs"]
+mod harness;
+
 use std::env;
 use std::fs;
 use std::sync::{Arc, Barrier};
@@ -19,12 +22,6 @@ fn request_headers() -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
 }
 
 #[tokio::main]
@@ -74,7 +71,7 @@ fn main() {
             .expect("request");
         println!(
             "EQUIV floor status={status} fnv={:016x} len={}",
-            fnv1a(&body),
+            harness::fnv1a(&body),
             body.len()
         );
         return;

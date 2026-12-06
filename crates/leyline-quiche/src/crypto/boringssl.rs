@@ -26,8 +26,11 @@ pub(crate) struct AES_KEY {
 impl Algorithm {
     fn get_evp_aead(self) -> *const EVP_AEAD {
         match self {
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_AEAD.
             Algorithm::AES128_GCM => unsafe { EVP_aead_aes_128_gcm_tls13() },
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_AEAD.
             Algorithm::AES256_GCM => unsafe { EVP_aead_aes_256_gcm_tls13() },
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_AEAD.
             Algorithm::ChaCha20_Poly1305 => unsafe { EVP_aead_chacha20_poly1305() },
         }
     }
@@ -85,6 +88,8 @@ impl PacketKey {
 
         let nonce = make_nonce(&self.nonce, counter);
 
+        // SAFETY: self.ctx is the live AEAD ctx owned by PacketKey; open runs in
+        // place (out == in is allowed), out has max_out_len = buf.len() - tag_len bytes.
         let rc = unsafe {
             EVP_AEAD_CTX_open(
                 self.ctx.as_ptr(),  // ctx
@@ -132,21 +137,25 @@ impl PacketKey {
 
         let nonce = make_nonce(&self.nonce, counter);
 
+        let base = buf.as_mut_ptr();
+        // SAFETY: self.ctx is live and exclusively borrowed; out, out_tag and inp all
+        // derive from `base`, and the check above keeps in_len, and tag_len +
+        // extra_in_len after it, inside buf; seal runs in place.
         let rc = unsafe {
             EVP_AEAD_CTX_seal_scatter(
-                self.ctx.as_ptr(),          // ctx
-                buf.as_mut_ptr(),           // out
-                buf[in_len..].as_mut_ptr(), // out_tag
-                &mut out_tag_len,           // out_tag_len
-                tag_len + extra_in_len,     // max_out_tag_len
-                nonce[..].as_ptr(),         // nonce
-                nonce.len(),                // nonce_len
-                buf.as_ptr(),               // inp
-                in_len,                     // in_len
-                extra_in_ptr,               // extra_in
-                extra_in_len,               // extra_in_len
-                ad.as_ptr(),                // ad
-                ad.len(),                   // ad_len
+                self.ctx.as_ptr(),      // ctx
+                base,                   // out
+                base.add(in_len),       // out_tag
+                &mut out_tag_len,       // out_tag_len
+                tag_len + extra_in_len, // max_out_tag_len
+                nonce[..].as_ptr(),     // nonce
+                nonce.len(),            // nonce_len
+                base.cast_const(),      // inp
+                in_len,                 // in_len
+                extra_in_ptr,           // extra_in
+                extra_in_len,           // extra_in_len
+                ad.as_ptr(),            // ad
+                ad.len(),               // ad_len
             )
         };
 
@@ -160,11 +169,16 @@ impl PacketKey {
 
 // PacketKey uniquely owns the context. Its API requires exclusive access for
 // stateful seal operations, while open operations support shared access.
+// SAFETY: PacketKey uniquely owns its heap EVP_AEAD_CTX, which has no thread
+// affinity, so it can be moved to and freed on another thread.
 unsafe impl Send for PacketKey {}
+// SAFETY: seal mutates ctx state and takes &mut self; open takes &self and
+// EVP_AEAD_CTX_open takes a const ctx, so concurrent shared opens do not race.
 unsafe impl Sync for PacketKey {}
 
 impl Drop for PacketKey {
     fn drop(&mut self) {
+        // SAFETY: PacketKey owns the ctx from EVP_AEAD_CTX_new and frees it once.
         unsafe { EVP_AEAD_CTX_free(self.ctx.as_ptr()) }
     }
 }
@@ -179,7 +193,12 @@ pub(crate) enum HeaderProtectionKey {
 
 impl HeaderProtectionKey {
     pub fn new(alg: Algorithm, hp_key: Vec<u8>) -> Result<Self> {
+        if hp_key.len() != alg.key_len() {
+            return Err(Error::CryptoFail);
+        }
         match alg {
+            // SAFETY: hp_key is alg.key_len() bytes (checked above), matching
+            // key_len_bits; assume_init runs only after AES_set_encrypt_key returns 0.
             Algorithm::AES128_GCM | Algorithm::AES256_GCM => unsafe {
                 let key_len_bits = alg.key_len() as u32 * 8;
 
@@ -200,18 +219,19 @@ impl HeaderProtectionKey {
     }
 
     pub fn new_mask(&self, sample: &[u8]) -> Result<HeaderProtectionMask> {
+        if sample.len() < 16 {
+            return Err(Error::CryptoFail);
+        }
         match self {
             Self::Aes(aes_key) => {
                 let mut block = [0_u8; 16];
 
+                // SAFETY: AES_ecb_encrypt reads one 16-byte block of `sample`, which
+                // is at least 16 bytes (checked above), and `block` is 16 writable bytes.
                 unsafe { AES_ecb_encrypt(sample.as_ptr(), block.as_mut_ptr(), aes_key as _, 1) };
 
-                // Downsize the encrypted block to the size of the header
-                // protection mask.
-                //
-                // The length of the slice will always match the size of
-                // `HeaderProtectionMask` so the `unwrap()` is safe.
-                let new_mask = HeaderProtectionMask::try_from(&block[..HP_MASK_LEN]).unwrap();
+                let new_mask = HeaderProtectionMask::try_from(&block[..HP_MASK_LEN])
+                    .expect("invariant: the slice is HP_MASK_LEN bytes, the mask's array length");
                 Ok(new_mask)
             }
 
@@ -222,6 +242,9 @@ impl HeaderProtectionKey {
 
                 let counter = u32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
 
+                // SAFETY: out/in are HP_MASK_LEN bytes each; `key` is the 32-byte
+                // ChaCha key (length checked in `new`) and sample[4..] holds at least
+                // the 12-byte nonce of a sample of at least 16 bytes (checked above).
                 unsafe {
                     CRYPTO_chacha_20(
                         new_mask.as_mut_ptr(),
@@ -240,6 +263,11 @@ impl HeaderProtectionKey {
 }
 
 fn make_aead_ctx(alg: Algorithm, key: &[u8]) -> Result<NonNull<EVP_AEAD_CTX>> {
+    if key.len() != alg.key_len() {
+        return Err(Error::CryptoFail);
+    }
+    // SAFETY: `aead` is a static EVP_AEAD; `key` is exactly alg.key_len() bytes
+    // (checked above); the returned ctx is owned (checked non-null below).
     let ctx = unsafe {
         let aead = alg.get_evp_aead();
 
@@ -257,6 +285,8 @@ pub(crate) fn hkdf_extract(
 ) -> Result<()> {
     let mut out_len = out.len();
 
+    // SAFETY: every ptr/len pair comes from the same slice; the digest is a static
+    // EVP_MD; callers size `out` to at least the digest length HKDF_extract writes.
     let rc = unsafe {
         HKDF_extract(
             out.as_mut_ptr(),
@@ -282,6 +312,8 @@ pub(crate) fn hkdf_expand(
     secret: &[u8],
     info: &[u8],
 ) -> Result<()> {
+    // SAFETY: every ptr/len pair comes from the same slice, so HKDF_expand writes
+    // exactly out.len() bytes; the digest is a static EVP_MD.
     let rc = unsafe {
         HKDF_expand(
             out.as_mut_ptr(),

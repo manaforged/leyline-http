@@ -2,6 +2,7 @@ use super::mut_only::MutOnly;
 use super::{
     ClientHello, GetSessionPendingError, PrivateKeyMethod, PrivateKeyMethodError, SelectCertError,
     Ssl, SslAlert, SslContextBuilder, SslRef, SslSession, SslSignatureAlgorithm,
+    EX_INDEX_INVARIANT,
 };
 use crate::ex_data::Index;
 use std::convert::identity;
@@ -31,16 +32,16 @@ pub type BoxCustomVerifyFinish = Box<dyn FnOnce(&mut SslRef) -> Result<(), SslAl
 pub type ExDataFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 pub(crate) static TASK_WAKER_INDEX: LazyLock<Index<Ssl, Option<Waker>>> =
-    LazyLock::new(|| Ssl::new_ex_index().unwrap());
+    LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_CERT_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxSelectCertFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_PRIVATE_KEY_METHOD_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxPrivateKeyMethodFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 pub(crate) static SELECT_GET_SESSION_FUTURE_INDEX: LazyLock<
     Index<Ssl, MutOnly<Option<BoxGetSessionFuture>>>,
-> = LazyLock::new(|| Ssl::new_ex_index().unwrap());
+> = LazyLock::new(|| Ssl::new_ex_index().expect(EX_INDEX_INVARIANT));
 
 impl SslContextBuilder {
     pub fn set_async_select_certificate_callback<F>(&mut self, callback: F)
@@ -74,6 +75,9 @@ impl SslContextBuilder {
         self.set_private_key_method(AsyncPrivateKeyMethodBridge(Box::new(method)));
     }
 
+    /// # Safety
+    ///
+    /// Every session the callback returns must belong to this context, or to a context that shares its session cache.
     pub unsafe fn set_async_get_session_callback<F>(&mut self, callback: F)
     where
         F: Fn(&mut SslRef, &[u8]) -> Option<BoxGetSessionFuture> + Send + Sync + 'static,
@@ -94,6 +98,7 @@ impl SslContextBuilder {
             }
         };
 
+        // SAFETY: this function is `unsafe` with the same contract as `set_get_session_callback` (returned sessions must belong to this context), which the caller upholds.
         unsafe {
             self.set_get_session_callback(async_callback);
         }
@@ -213,7 +218,10 @@ fn with_ex_data_future<H, R, T, E>(
     let mut ctx = Context::from_waker(&waker);
 
     if let Some(data @ Some(_)) = ssl.ex_data_mut(index).map(MutOnly::get_mut) {
-        let fut_result = into_result(ready!(data.as_mut().unwrap().as_mut().poll(&mut ctx)));
+        let fut = data
+            .as_mut()
+            .expect("invariant: the `data @ Some(_)` pattern matched");
+        let fut_result = into_result(ready!(fut.as_mut().poll(&mut ctx)));
 
         *data = None;
 

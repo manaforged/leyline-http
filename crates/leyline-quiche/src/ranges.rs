@@ -370,7 +370,10 @@ impl PartialEq<Range<u64>> for RangeSet {
         }
 
         // Get the first and only range in the set.
-        let range = self.iter().next().unwrap();
+        let range = self
+            .iter()
+            .next()
+            .expect("invariant: len() == 1 was checked above");
         range == *other
     }
 }

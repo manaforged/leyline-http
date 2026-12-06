@@ -2,6 +2,8 @@ use std::convert::Infallible;
 use std::env;
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -69,6 +71,16 @@ async fn main() {
     };
     let log = env::var("CMP_LOG_PROTO").as_deref() == Ok("1");
     let log_headers = env::var("CMP_LOG_HEADERS").as_deref() == Ok("1");
+    let dynamic_headers = env::var("CMP_DYNAMIC_HEADERS").as_deref() == Ok("1");
+    let slow_every: u64 = env::var("CMP_SLOW_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let slow_ms: u64 = env::var("CMP_SLOW_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let seq = Arc::new(AtomicU64::new(0));
     println!(
         "LISTENING https://{}/",
         listener.local_addr().expect("address")
@@ -78,6 +90,7 @@ async fn main() {
         socket.set_nodelay(true).expect("TCP_NODELAY");
         let acceptor = acceptor.clone();
         let body = body.clone();
+        let seq = Arc::clone(&seq);
         drop(spawn(async move {
             let stream = match acceptor.accept(socket).await {
                 Ok(stream) => stream,
@@ -100,6 +113,7 @@ async fn main() {
             }
             let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let body = body.clone();
+                let seq = Arc::clone(&seq);
                 async move {
                     if log {
                         eprintln!("PROTO {:?}", request.version());
@@ -107,12 +121,26 @@ async fn main() {
                     if log_headers {
                         println!("HEADERS {}", map_order(request.headers()));
                     }
-                    Ok::<_, Infallible>(
-                        Response::builder()
-                            .header("content-type", "text/plain")
-                            .body(Full::new(body))
-                            .expect("response"),
-                    )
+                    let id = if dynamic_headers || slow_every > 0 {
+                        seq.fetch_add(1, Ordering::Relaxed) + 1
+                    } else {
+                        0
+                    };
+                    if slow_every > 0 && slow_ms > 0 && id % slow_every == 0 {
+                        tokio::time::sleep(Duration::from_millis(slow_ms)).await;
+                    }
+                    let mut builder = Response::builder().header("content-type", "text/plain");
+                    if dynamic_headers {
+                        let sec = (id / 1000) % 60;
+                        builder = builder
+                            .header("date", format!("Sat, 28 Nov 2026 12:00:{sec:02} GMT"))
+                            .header("x-request-id", format!("req-{id:012}"))
+                            .header("etag", format!("\"v-{id}\""))
+                            .header("cache-control", "private, max-age=0")
+                            .header("x-cache", "MISS")
+                            .header("vary", "accept-encoding");
+                    }
+                    Ok::<_, Infallible>(builder.body(Full::new(body)).expect("response"))
                 }
             });
             let served = if h1 {

@@ -45,15 +45,15 @@ pub(crate) struct HeaderEntry {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct HeaderList {
-    inner: Vec<HeaderEntry>,
+    first: Option<HeaderEntry>,
+    rest: Vec<HeaderEntry>,
 }
 
 impl std::fmt::Debug for HeaderList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
             .entries(crate::util::masked(
-                self.inner
-                    .iter()
+                self.entries()
                     .map(|entry| (entry.name.as_str(), entry.value.as_bytes())),
             ))
             .finish()
@@ -63,6 +63,55 @@ impl std::fmt::Debug for HeaderList {
 impl HeaderList {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.first.is_some()) + self.rest.len()
+    }
+
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        let extra = additional.saturating_sub(usize::from(self.first.is_none()));
+        if extra > 0 {
+            self.rest.reserve(extra);
+        }
+    }
+
+    pub(crate) fn has_anchors(&self) -> bool {
+        self.entries().any(|entry| entry.anchor.is_some())
+    }
+
+    pub(crate) fn drain_entries(&mut self) -> impl Iterator<Item = HeaderEntry> + '_ {
+        self.first.take().into_iter().chain(self.rest.drain(..))
+    }
+
+    pub(crate) fn push_raw(
+        &mut self,
+        name: HeaderName,
+        value: HeaderValue,
+        anchor: Option<HeaderPosition>,
+    ) {
+        let entry = HeaderEntry {
+            name,
+            value,
+            anchor,
+        };
+        if self.first.is_none() {
+            self.first = Some(entry);
+        } else {
+            self.rest.push(entry);
+        }
+    }
+
+    pub(crate) fn move_first_to_front(&mut self, name: &HeaderName) {
+        if self.first.as_ref().is_some_and(|e| e.name == name) {
+            return;
+        }
+        if let Some(idx) = self.rest.iter().position(|e| e.name == name) {
+            let found = self.rest.remove(idx);
+            if let Some(old_first) = self.first.replace(found) {
+                self.rest.insert(0, old_first);
+            }
+        }
     }
 
     pub(crate) fn from_pairs<N, V>(headers: Vec<(N, V)>) -> Result<Self>
@@ -78,7 +127,7 @@ impl HeaderList {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+        self.first.is_none()
     }
 
     fn push(
@@ -87,11 +136,7 @@ impl HeaderList {
         v: impl TryInto<HeaderValue>,
         anchor: Option<HeaderPosition>,
     ) -> Result<()> {
-        self.inner.push(HeaderEntry {
-            name: name(n)?,
-            value: value(v)?,
-            anchor,
-        });
+        self.push_raw(name(n)?, value(v)?, anchor);
         Ok(())
     }
 
@@ -111,11 +156,7 @@ impl HeaderList {
         let name = name(n)?;
         let value = value(v)?;
         self.remove_all(name.as_str());
-        self.inner.push(HeaderEntry {
-            name,
-            value,
-            anchor: None,
-        });
+        self.push_raw(name, value, None);
         Ok(())
     }
 
@@ -129,27 +170,42 @@ impl HeaderList {
     }
 
     pub(crate) fn remove_all(&mut self, name: &str) {
-        self.inner
-            .retain(|entry| !entry.name.as_str().eq_ignore_ascii_case(name));
+        self.remove_where(|n| n.as_str().eq_ignore_ascii_case(name));
     }
 
     pub(crate) fn remove_where(&mut self, drop: impl Fn(&HeaderName) -> bool) {
-        self.inner.retain(|entry| !drop(&entry.name));
+        self.rest.retain(|entry| !drop(&entry.name));
+        if self.first.as_ref().is_some_and(|e| drop(&e.name)) {
+            self.first = if self.rest.is_empty() {
+                None
+            } else {
+                Some(self.rest.remove(0))
+            };
+        }
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&HeaderValue> {
-        self.inner
-            .iter()
+        self.entries()
             .find(|entry| entry.name.as_str().eq_ignore_ascii_case(name))
             .map(|entry| &entry.value)
     }
 
+    #[inline]
+    pub(crate) fn contains_lower(&self, lower: &str) -> bool {
+        if let Some(first) = self.first.as_ref()
+            && first.name.as_str() == lower
+        {
+            return true;
+        }
+        self.rest.iter().any(|entry| entry.name.as_str() == lower)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
-        self.inner.iter().map(|entry| (&entry.name, &entry.value))
+        self.entries().map(|entry| (&entry.name, &entry.value))
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = &HeaderEntry> {
-        self.inner.iter()
+        self.first.iter().chain(self.rest.iter())
     }
 }
 

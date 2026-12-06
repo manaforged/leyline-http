@@ -456,7 +456,7 @@ impl Frame {
 
                 let mut it = ranges.iter().rev();
 
-                let first = it.next().unwrap();
+                let first = it.next().ok_or(Error::InvalidFrame)?;
                 let ack_block = (first.end - 1) - first.start;
 
                 b.put_varint(first.end - 1)?;
@@ -661,7 +661,9 @@ impl Frame {
             } => {
                 let mut it = ranges.iter().rev();
 
-                let first = it.next().unwrap();
+                let first = it.next().expect(
+                    "invariant: ACK frames are only built by parse_ack_frame, which inserts the first range, and by send_single when recv_pkt_need_ack is non-empty",
+                );
                 let ack_block = (first.end - 1) - first.start;
 
                 let mut len = 1 + // frame type

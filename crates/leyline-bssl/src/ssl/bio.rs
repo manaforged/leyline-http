@@ -32,7 +32,9 @@ impl BioMethod {
     }
 }
 
+// SAFETY: the wrapped BIO_METHOD is fully initialized in `new` and only read afterwards, so shared access from many threads is sound.
 unsafe impl Sync for BioMethod {}
+// SAFETY: the BIO_METHOD heap allocation has no thread affinity and is freed once by whichever thread drops the owner.
 unsafe impl Send for BioMethod {}
 
 pub fn new<S: Read + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorStack> {
@@ -45,6 +47,7 @@ pub fn new<S: Read + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorSta
         dtls_mtu_size: 0,
     });
 
+    // SAFETY: `method` outlives the BIO because it is returned beside it; the BIO takes ownership of the boxed `StreamState<S>`, which `destroy::<S>` frees with the same type.
     unsafe {
         let bio = cvt_p(BIO_new(method.0.get()))?;
         BIO_set_data(bio, Box::into_raw(state).cast());
@@ -55,6 +58,7 @@ pub fn new<S: Read + Write>(stream: S) -> Result<(*mut BIO, BioMethod), ErrorSta
 }
 
 pub unsafe fn take_error<S>(bio: *mut BIO) -> Option<io::Error> {
+    // SAFETY: the caller passes a BIO built by `new::<S>` whose data is a live `StreamState<S>`.
     unsafe {
         let state = state::<S>(bio);
         state.error.take()
@@ -62,6 +66,7 @@ pub unsafe fn take_error<S>(bio: *mut BIO) -> Option<io::Error> {
 }
 
 pub unsafe fn take_panic<S>(bio: *mut BIO) -> Option<Box<dyn Any + Send>> {
+    // SAFETY: the caller passes a BIO built by `new::<S>` whose data is a live `StreamState<S>`.
     unsafe {
         let state = state::<S>(bio);
         state.panic.take()
@@ -69,15 +74,18 @@ pub unsafe fn take_panic<S>(bio: *mut BIO) -> Option<Box<dyn Any + Send>> {
 }
 
 pub unsafe fn get_ref<'a, S: 'a>(bio: *mut BIO) -> &'a S {
+    // SAFETY: the caller passes a BIO built by `new::<S>` and keeps it alive, with no mutable alias, for `'a`.
     unsafe { &state(bio).stream }
 }
 
 pub unsafe fn get_mut<'a, S: 'a>(bio: *mut BIO) -> &'a mut S {
+    // SAFETY: the caller passes a BIO built by `new::<S>` and keeps it alive, with no other alias, for `'a`.
     unsafe { &mut state(bio).stream }
 }
 
 pub unsafe extern "C" fn take_stream<S>(bio: *mut BIO) -> S {
     assert!(!bio.is_null());
+    // SAFETY: `bio` is non-null and built by `new::<S>`, so its non-null data is the `Box<StreamState<S>>` from `new`; it is cleared so `destroy` does not free it again.
     unsafe {
         let data = BIO_get_data(bio);
 
@@ -92,6 +100,7 @@ pub unsafe extern "C" fn take_stream<S>(bio: *mut BIO) -> S {
 }
 
 unsafe fn state<'a, S: 'a>(bio: *mut BIO) -> &'a mut StreamState<S> {
+    // SAFETY: the caller passes a live BIO built by `new::<S>`, so non-null data (asserted) is its `StreamState<S>`, unaliased for `'a`.
     unsafe {
         let data = BIO_get_data(bio).cast::<StreamState<S>>();
 
@@ -102,6 +111,7 @@ unsafe fn state<'a, S: 'a>(bio: *mut BIO) -> &'a mut StreamState<S> {
 }
 
 unsafe extern "C" fn bwrite<S: Write>(bio: *mut BIO, buf: *const c_char, len: c_int) -> c_int {
+    // SAFETY: BoringSSL calls this only on BIOs of the `BIO_METHOD::new::<S>` method, so `bio` holds a `StreamState<S>`, and `buf` is readable for `len` bytes (non-negative after the check).
     unsafe {
         BIO_clear_retry_flags(bio);
 
@@ -130,6 +140,7 @@ unsafe extern "C" fn bwrite<S: Write>(bio: *mut BIO, buf: *const c_char, len: c_
 }
 
 unsafe extern "C" fn bread<S: Read>(bio: *mut BIO, buf: *mut c_char, len: c_int) -> c_int {
+    // SAFETY: BoringSSL calls this only on BIOs of the `BIO_METHOD::new::<S>` method, so `bio` holds a `StreamState<S>`, and `buf` is writable for `len` bytes (non-negative after the check).
     unsafe {
         BIO_clear_retry_flags(bio);
 
@@ -166,6 +177,7 @@ fn retriable_error(err: &io::Error) -> bool {
 }
 
 unsafe extern "C" fn bputs<S: Write>(bio: *mut BIO, s: *const c_char) -> c_int {
+    // SAFETY: BoringSSL passes a NUL-terminated `s`, so `strlen(s)` bytes are readable, and `bio` is one of this method's BIOs.
     unsafe { bwrite::<S>(bio, s, strlen(s) as c_int) }
 }
 
@@ -175,6 +187,7 @@ unsafe extern "C" fn ctrl<S: Write>(
     _num: c_long,
     _ptr: *mut c_void,
 ) -> c_long {
+    // SAFETY: BoringSSL calls this only on BIOs of the `BIO_METHOD::new::<S>` method, so `bio` holds a live `StreamState<S>`.
     unsafe {
         let state = state::<S>(bio);
 
@@ -203,6 +216,7 @@ unsafe extern "C" fn ctrl<S: Write>(
 }
 
 unsafe extern "C" fn create(bio: *mut BIO) -> c_int {
+    // SAFETY: BoringSSL calls `create` with the freshly allocated, valid BIO; the setters only write its fields.
     unsafe {
         BIO_set_init(bio, 0);
         BIO_set_num(bio, 0);
@@ -217,6 +231,7 @@ unsafe extern "C" fn destroy<S>(bio: *mut BIO) -> c_int {
         return 0;
     }
 
+    // SAFETY: `bio` is non-null and of this method, so non-null data is the `Box<StreamState<S>>` from `new`, freed once and then cleared.
     unsafe {
         let data = BIO_get_data(bio);
 
@@ -240,6 +255,7 @@ struct BIO_METHOD(*mut ffi::BIO_METHOD);
 
 impl BIO_METHOD {
     fn new<S: Read + Write>() -> BIO_METHOD {
+        // SAFETY: the name is a static C string; `ptr` is asserted non-null and owned by `ret`, and each callback has the signature `bio_method_st` expects for type `S`.
         unsafe {
             let ptr = ffi::BIO_meth_new(ffi::BIO_TYPE_NONE, c"rust".as_ptr().cast());
             assert!(!ptr.is_null());
@@ -261,6 +277,7 @@ impl BIO_METHOD {
 
 impl Drop for BIO_METHOD {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the owned non-null method from `BIO_meth_new`, freed once; BIOs using it are freed before their `BioMethod` owner.
         unsafe {
             ffi::BIO_meth_free(self.0);
         }

@@ -8,7 +8,7 @@ from harness import EXPECTED, H1, POOL, ca_path, headers, main
 HTTP_VERSION = "v1" if H1 else "v2tls"
 WIRE_VERSION = CurlHttpVersion.V1_1 if H1 else CurlHttpVersion.V2_0
 HEADERS = headers()
-VERIFY = ca_path() or False
+VERIFY = ca_path()
 
 
 def build():

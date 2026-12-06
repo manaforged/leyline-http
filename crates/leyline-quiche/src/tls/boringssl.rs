@@ -92,6 +92,7 @@ pub(super) static QUICHE_STREAM_METHOD: SSL_QUIC_METHOD = SSL_QUIC_METHOD {
 
 impl Context {
     pub fn set_early_data_enabled(&mut self, _enabled: bool) {
+        // SAFETY: the SSL_CTX owned by Context is live and exclusively borrowed.
         unsafe {
             SSL_CTX_set_early_data_enabled(self.as_mut_ptr(), i32::from(_enabled));
         }
@@ -100,12 +101,16 @@ impl Context {
 
 impl Handshake {
     pub fn set_quic_early_data_context(&mut self, context: &[u8]) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL for &mut self; ptr/len come from
+        // `context`, which BoringSSL copies before returning.
         map_result(unsafe {
             SSL_set_quic_early_data_context(self.as_mut_ptr(), context.as_ptr(), context.len())
         })
     }
 
     pub fn set_session(&mut self, session: &[u8]) -> Result<()> {
+        // SAFETY: self.ptr is a live SSL; its SSL_CTX is a null-checked borrow;
+        // from_bytes returns an owned session that SSL_set_session refs, so we free ours.
         unsafe {
             let ctx = SSL_get_SSL_CTX(self.as_ptr());
 
@@ -127,10 +132,13 @@ impl Handshake {
     }
 
     pub fn reset_early_data_reject(&mut self) {
+        // SAFETY: self.ptr is a live SSL exclusively borrowed for &mut self.
         unsafe { SSL_reset_early_data_reject(self.as_mut_ptr()) };
     }
 
     pub fn curve(&self) -> Option<String> {
+        // SAFETY: self.ptr is a live SSL; BoringSSL returns a static NUL-terminated
+        // name, or null for an unknown id, which is checked before `CStr::from_ptr`.
         let curve = unsafe {
             let curve_id = SSL_get_curve_id(self.as_ptr());
             if curve_id == 0 {
@@ -138,6 +146,9 @@ impl Handshake {
             }
 
             let curve_name = SSL_get_curve_name(curve_id);
+            if curve_name.is_null() {
+                return None;
+            }
             match ffi::CStr::from_ptr(curve_name).to_str() {
                 Ok(v) => v,
 
@@ -149,6 +160,8 @@ impl Handshake {
     }
 
     pub fn sigalg(&self) -> Option<String> {
+        // SAFETY: self.ptr is a live SSL; BoringSSL returns a static NUL-terminated
+        // name, or null for an unknown id, which is checked before `CStr::from_ptr`.
         let sigalg = unsafe {
             let sigalg_id = SSL_get_peer_signature_algorithm(self.as_ptr());
             if sigalg_id == 0 {
@@ -156,6 +169,9 @@ impl Handshake {
             }
 
             let sigalg_name = SSL_get_signature_algorithm_name(sigalg_id, 1);
+            if sigalg_name.is_null() {
+                return None;
+            }
             match ffi::CStr::from_ptr(sigalg_name).to_str() {
                 Ok(v) => v,
 
@@ -167,6 +183,8 @@ impl Handshake {
     }
 
     pub fn peer_cert_chain(&self) -> Option<Vec<&[u8]>> {
+        // SAFETY: get0 borrows the peer's CRYPTO_BUFFER stack from the live SSL;
+        // i < sk_num and each slice of CRYPTO_BUFFER_len bytes borrows &self.
         let cert_chain = unsafe {
             let chain = map_result_ptr(SSL_get0_peer_certificates(self.as_ptr())).ok()?;
 
@@ -197,6 +215,8 @@ impl Handshake {
     }
 
     pub fn peer_cert(&self) -> Option<&[u8]> {
+        // SAFETY: get0 borrows the peer's CRYPTO_BUFFER stack from the live SSL;
+        // index 0 is checked against sk_num and the slice borrows &self.
         let peer_cert = unsafe {
             let chain = map_result_ptr(SSL_get0_peer_certificates(self.as_ptr())).ok()?;
             if sk_num(chain) == 0 {
@@ -258,22 +278,29 @@ impl Handshake {
             complete: Some(failing_complete),
         };
 
+        // SAFETY: self.ptr is a live SSL; QUICHE_PRIVATE_KEY_METHOD is a static,
+        // so it outlives the SSL as SSL_set_private_key_method requires.
         unsafe {
             SSL_set_private_key_method(self.as_mut_ptr(), &QUICHE_PRIVATE_KEY_METHOD);
         }
     }
 
     pub fn is_in_early_data(&self) -> bool {
+        // SAFETY: self.ptr is a live SSL for &self; SSL_in_early_data only reads it.
         unsafe { SSL_in_early_data(self.as_ptr()) == 1 }
     }
 
     pub fn early_data_reason(&self) -> u32 {
+        // SAFETY: self.ptr is a live SSL for &self; the reason is returned by
+        // value as a #[repr(transparent)] c_uint.
         let reuse_reason_status = unsafe { SSL_get_early_data_reason(self.as_ptr()) };
         reuse_reason_status.0
     }
 }
 
 pub(super) fn get_session_bytes(session: *mut SSL_SESSION) -> Result<Vec<u8>> {
+    // SAFETY: `session` is the live session BoringSSL passed to new_session; on
+    // success we own `out_len` bytes at `out`, copy them, then OPENSSL_free them.
     let session_bytes = unsafe {
         let mut out: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 0;

@@ -11,11 +11,12 @@ impl fmt::Debug for RequestBuilder {
         let overrides = self.draft.carry.overrides();
         let build = self.draft.build_extras();
         let query = build.map_or(&[][..], |b| b.query_params.as_slice());
+        let url_arc = self.draft.url();
         f.debug_struct("RequestBuilder")
             .field("method", &self.draft.method)
             .field(
                 "url",
-                &redact(self.draft.url.as_deref().map_or("", url::Url::as_str)),
+                &redact(url_arc.as_deref().map_or("", url::Url::as_str)),
             )
             .field("query", &masked_query(query))
             .field(

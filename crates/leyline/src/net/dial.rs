@@ -40,6 +40,11 @@ impl Dialer {
     }
 
     pub(crate) fn with_socket(mut self, socket: SocketOptions) -> Self {
+        self.outliers = Arc::new(
+            socket
+                .outliers
+                .map_or_else(Outliers::default, Outliers::with_config),
+        );
         self.socket = socket;
         self
     }
@@ -51,6 +56,10 @@ impl Dialer {
 
     pub(crate) fn tcp_profile(&self) -> &TcpProfile {
         &self.tcp
+    }
+
+    pub(crate) fn tcp_quickack(&self) -> bool {
+        self.socket.tcp_quickack == Some(true)
     }
 
     #[cfg(feature = "http3")]

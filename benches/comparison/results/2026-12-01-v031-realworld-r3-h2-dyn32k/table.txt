@@ -1,0 +1,11 @@
+1 runs; req/s = (2m - m) / (wall_2m - wall_m); medians pooled over runs and rounds; spread = median within-run (max - min) / median; min_win_s = shortest measured window (wall_2m - wall_m)
+
+dyn32k lib                  req/s  spread  instr/req    over h2 cpu_us/req  rss_MiB rounds conns min_win_s
+       reqwest             371619    4.8%     113228     +40451      29.45     54.5      3     8     5.719
+       h2                  356882    8.6%      72777         +0      25.75     49.0      3     8     5.386
+       pingora             355945    7.3%      78021      +5244      27.61     63.4      3    18     5.572
+       leyline             337804    6.1%      50254     -22523      20.16     56.0      3     8     5.951
+       hyper               333940   17.8%      87446     +14669      29.92     50.9      3     8     5.109
+
+geometric-mean paired ratio (same run, same round); 95% t-interval on log ratio: across per-run means with >=3 runs, across rounds of one run otherwise (single-run, not cross-run evidence)
+dyn32k leyline           vs reqwest    req/s 0.916 [0.801, 1.048] tie; CPU/req 0.687 [0.575, 0.820] less CPU; single-run, 3 rounds

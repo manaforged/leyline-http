@@ -19,11 +19,7 @@ def handle(target, left, lat):
     c.setopt(pycurl.HTTPHEADER, HEADERS)
     c.setopt(pycurl.NOSIGNAL, 1)
     c.setopt(pycurl.PROXY, "")
-    if CA:
-        c.setopt(pycurl.CAINFO, CA)
-    else:
-        c.setopt(pycurl.SSL_VERIFYPEER, 0)
-        c.setopt(pycurl.SSL_VERIFYHOST, 0)
+    c.setopt(pycurl.CAINFO, CA)
     c.chunks = []
     c.setopt(pycurl.WRITEFUNCTION, c.chunks.append)
     c.left = left

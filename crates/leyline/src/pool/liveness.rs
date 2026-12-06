@@ -16,6 +16,14 @@ pub const DEFAULT_H2_PING_TIMEOUT: Duration = Duration::from_secs(2);
 /// The ACK of a PING sent ahead of a request on a connection that sat idle.
 pub(crate) type Probe = oneshot::Receiver<()>;
 
+pub(crate) fn checkout_warm_h2(
+    pool: &Pool,
+    key: &PoolKey,
+    now: std::time::Instant,
+) -> Option<(H2Client, TlsInfo)> {
+    pool.checkout_mux_warm(key, now, pool.config().h2_ping_after_idle)
+}
+
 pub(crate) async fn checkout_live_h2(
     pool: &Arc<Pool>,
     key: &PoolKey,
@@ -29,6 +37,17 @@ pub(crate) async fn checkout_live_h2(
     if !suspect && idle < after_idle {
         return Some((handle, tls, None));
     }
+    Box::pin(probe_h2(pool, key, handle, tls, suspect)).await
+}
+
+#[cold]
+async fn probe_h2(
+    pool: &Arc<Pool>,
+    key: &PoolKey,
+    handle: H2Client,
+    tls: TlsInfo,
+    suspect: bool,
+) -> Option<(H2Client, TlsInfo, Option<Probe>)> {
     let probe = handle.probe(pool.config().h2_ping_timeout).await;
     match probe {
         Ok(probe) if !suspect => Some((handle, tls, Some(probe))),

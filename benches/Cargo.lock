@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "leyline-bssl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bitflags",
  "foreign-types",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "leyline-bssl-sys"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cc",
  "fslock",
@@ -1127,16 +1127,17 @@ dependencies = [
 
 [[package]]
 name = "leyline-bssl-tokio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "leyline-bssl",
  "leyline-bssl-sys",
+ "libc",
  "tokio",
 ]
 
 [[package]]
 name = "leyline-http"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "brotli",
@@ -1176,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "leyline-quiche"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "debug_panic",

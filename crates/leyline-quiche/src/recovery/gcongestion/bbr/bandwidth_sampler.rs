@@ -531,8 +531,11 @@ impl BandwidthSampler {
                 self.recent_ack_points
                     .update(sent_time, self.total_bytes_acked);
                 self.a0_candidates.clear();
-                self.a0_candidates
-                    .push_back(self.recent_ack_points.most_recent().unwrap());
+                self.a0_candidates.push_back(
+                    self.recent_ack_points.most_recent().expect(
+                        "invariant: update() on the line above stores the most recent point",
+                    ),
+                );
             }
 
             self.total_bytes_sent_at_last_acked_packet = self.total_bytes_sent;
@@ -695,7 +698,7 @@ impl BandwidthSampler {
             self.a0_candidates.push_back(
                 self.recent_ack_points
                     .less_recent_point(self.choose_a0_point_fix)
-                    .unwrap(),
+                    .expect("invariant: newly acked bytes mean on_packet_acknowledged stored an ack point, since overestimate_avoidance is fixed at construction"),
             );
         }
 

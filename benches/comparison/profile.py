@@ -69,11 +69,11 @@ def read_sizes(path):
 
 def allocs(short_run, long_run, requests):
     low, high = read_sizes(short_run), read_sizes(long_run)
-    per = {size: (high[size] - low[size]) / requests for size in high}
-    per = {size: count for size, count in per.items() if count >= 0.05}
+    all_pos = {size: (high[size] - low[size]) / requests for size in high if high[size] > low[size]}
+    major = {size: count for size, count in all_pos.items() if count >= 0.05}
     print(
-        f"allocations/req {sum(per.values()):.2f}  bytes/req {sum(s * c for s, c in per.items()):.0f}  "
-        + "sizes: " + " ".join(f"{size}x{count:.2g}" for size, count in sorted(per.items()))
+        f"allocations/req {sum(all_pos.values()):.3f}  bytes/req {sum(s * c for s, c in all_pos.items()):.0f}  "
+        + "sizes(>=0.05): " + " ".join(f"{size}x{count:.2g}" for size, count in sorted(major.items()))
     )
 
 

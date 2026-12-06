@@ -12972,6 +12972,8 @@ fn server_qlog() {
     pipe.server.qlog_streamer().unwrap().finish_log().unwrap();
 
     let raw = pipe.server.qlog_streamer().unwrap().writer();
+    // SAFETY: the writer installed by set_qlog above is a Box<Cursor<Vec<u8>>>,
+    // so the boxed value behind `raw` really is that Cursor.
     #[allow(clippy::borrowed_box)]
     let w: &Box<std::io::Cursor<Vec<u8>>> = unsafe { std::mem::transmute(raw) };
     let bytes = w.get_ref().clone();

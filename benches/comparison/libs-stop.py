@@ -22,7 +22,7 @@ def main(path, ref):
     runs = collections.defaultdict(dict)
     for line in open(path):
         p = line.split()
-        if len(p) != 11:
+        if len(p) not in (11, 12):
             continue
         added = int(p[7]) - int(p[3])
         rate = added * 1e9 / (int(p[10]) - int(p[6]))

@@ -6,7 +6,7 @@ if (process.env.CMP_PROTO !== 'h1') {
 }
 
 const ca = caPem();
-const tls = ca ? { ca } : { rejectUnauthorized: false };
+const tls = { ca };
 const headers = requestHeaders();
 const concC = Number.parseInt(process.argv[6] ?? '', 10) || 64;
 

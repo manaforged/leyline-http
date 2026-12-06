@@ -403,7 +403,7 @@ compiled for, or `Windows` for an unrecognized target. The platform drives
 
 Edge and Opera are `Browser` variants built on the Chrome captures:
 `Browser::Edge145` to `Browser::Edge158`, and `Browser::Opera129` to
-`Browser::Opera140`. The TLS and HTTP/2 fingerprint stays Chrome's, and the
+`Browser::Opera141`. The TLS and HTTP/2 fingerprint stays Chrome's, and the
 `User-Agent` and `sec-ch-ua` brand list change. Edge also leaves out the
 trust anchors extension of the ClientHello.
 
@@ -490,12 +490,12 @@ match serde_json::from_str::<SessionBuilder>(&saved)?.build() {
 
 ## Keep connections warm
 
-`preconnect(url)` opens the TCP, proxy, TLS, and HTTP/2 connection for an
-`https` origin and stores it in the pool, so the first request skips the
-handshake. It does nothing for an `http` URL or under
-`Protocol::Http1`. If the origin speaks only HTTP/1.1, the session
-records that and returns `Ok`. To warm a connection through another proxy,
-call `session.to_builder().proxy(proxy).build()?.preconnect(url)`.
+`preconnect(url)` opens the TCP, proxy, TLS, and HTTP/2 or HTTP/1.1 connection
+for an origin (resolving relative paths against `base_url`) and stores it in the
+pool, so the first request skips the handshake. To warm a connection through
+another proxy, bind the derived session (`let via_proxy =
+session.to_builder().proxy(proxy).build()?;`) and use `via_proxy` for both
+`via_proxy.preconnect(url).await?` and the subsequent requests.
 
 Before the pool reuses an HTTP/2 connection idle for 10 seconds, it sends a
 PING, as Chrome does. Without an answer in 2 seconds it drops the connection

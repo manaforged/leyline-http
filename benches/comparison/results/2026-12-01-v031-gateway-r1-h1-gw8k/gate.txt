@@ -1,0 +1,16 @@
+warmup1 gw8k leyline busy_pct=0 waited_s=1 loadavg=19.13
+warmup1 gw8k pingora busy_pct=0 waited_s=1 loadavg=18.64
+warmup1 gw8k hyper busy_pct=0 waited_s=0 loadavg=18.13
+warmup1 gw8k reqwest busy_pct=0 waited_s=0 loadavg=17.75
+1 gw8k pingora busy_pct=0 waited_s=1 loadavg=17.60
+1 gw8k hyper busy_pct=0 waited_s=0 loadavg=16.73
+1 gw8k reqwest busy_pct=0 waited_s=1 loadavg=17.37
+1 gw8k leyline busy_pct=0 waited_s=0 loadavg=16.67
+2 gw8k hyper busy_pct=0 waited_s=0 loadavg=17.89
+2 gw8k reqwest busy_pct=1 waited_s=0 loadavg=16.26
+2 gw8k leyline busy_pct=1 waited_s=0 loadavg=15.25
+2 gw8k pingora busy_pct=1 waited_s=0 loadavg=14.70
+3 gw8k reqwest busy_pct=0 waited_s=1 loadavg=15.37
+3 gw8k leyline busy_pct=1 waited_s=0 loadavg=13.95
+3 gw8k pingora busy_pct=0 waited_s=1 loadavg=15.23
+3 gw8k hyper busy_pct=0 waited_s=0 loadavg=15.40

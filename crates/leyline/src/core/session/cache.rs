@@ -1,11 +1,12 @@
+use std::hash::{BuildHasher, Hasher};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use foldhash::fast::FixedState;
 use http::header::{self, HeaderName};
 use http::{HeaderMap, Method, Request, StatusCode};
 use http_cache_semantics::{AfterResponse, BeforeRequest, CacheOptions, CachePolicy};
 use lru::LruCache;
-use sha2::{Digest, Sha256};
 
 use super::header_merge::apply_extra_headers;
 use super::{Protocol, Session};
@@ -23,7 +24,7 @@ pub(super) struct Cache {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     url: String,
-    context: [u8; 32],
+    context: [u64; 2],
 }
 
 struct Store {
@@ -39,7 +40,7 @@ struct Lookup {
 
 struct Entry {
     policy: CachePolicy,
-    body: Vec<u8>,
+    body: bytes::Bytes,
     version: http::Version,
     tls: Option<crate::wire::TlsInfo>,
     cost: usize,
@@ -55,13 +56,18 @@ const VOLATILE: [HeaderName; 3] = [
 
 impl Key {
     fn of(request: &Prepared<'_>) -> Self {
-        let mut hash = Sha256::new();
+        let mut h1 = FixedState::with_seed(0x517c_c1b7_2722_0a95).build_hasher();
+        let mut h2 = FixedState::with_seed(0x9e37_79b9_7f4a_7c15).build_hasher();
+        let mut feed = |bytes: &[u8]| {
+            h1.write(bytes);
+            h2.write(bytes);
+        };
         let proxy = request
             .proxy
             .map(crate::net::ProxyUrl::identity)
             .unwrap_or_default();
-        hash.update((proxy.len() as u64).to_be_bytes());
-        hash.update(proxy.as_bytes());
+        feed(&(proxy.len() as u64).to_be_bytes());
+        feed(proxy.as_bytes());
         for (name, value) in &request.headers {
             if [header::CACHE_CONTROL, header::PRAGMA]
                 .iter()
@@ -69,17 +75,17 @@ impl Key {
             {
                 continue;
             }
-            hash.update((name.len() as u64).to_be_bytes());
+            feed(&(name.len() as u64).to_be_bytes());
             for byte in name.as_bytes() {
-                hash.update([byte.to_ascii_lowercase()]);
+                feed(&[byte.to_ascii_lowercase()]);
             }
             let val = value.as_str().as_bytes();
-            hash.update((val.len() as u64).to_be_bytes());
-            hash.update(val);
+            feed(&(val.len() as u64).to_be_bytes());
+            feed(val);
         }
         Self {
             url: request.url[..url::Position::AfterQuery].to_owned(),
-            context: hash.finalize().into(),
+            context: [h1.finish(), h2.finish()],
         }
     }
 }
@@ -168,7 +174,7 @@ impl Session {
         mut req: Prepared<'_>,
         cache: &Cache,
         protocol: Protocol,
-    ) -> Result<Box<TransportResponse>> {
+    ) -> Result<TransportResponse> {
         let request = request(&req)?;
         let key = Key::of(&req);
         if !eligible(&request, &req) {
@@ -210,7 +216,7 @@ impl Session {
         req: Prepared<'_>,
         cache: &Cache,
         protocol: Protocol,
-    ) -> Result<Box<TransportResponse>> {
+    ) -> Result<TransportResponse> {
         let method = req.method.clone();
         let uri = req.url[..url::Position::AfterQuery].to_owned();
         let response = self.send_transport(req, protocol).await?;
@@ -306,9 +312,9 @@ fn finish(
     cache: &Cache,
     key: Key,
     request: &Request<()>,
-    mut response: Box<TransportResponse>,
+    mut response: TransportResponse,
     lookup: Lookup,
-) -> Result<Box<TransportResponse>> {
+) -> Result<TransportResponse> {
     let mut headers = response.headers.map().clone();
     for name in VOLATILE {
         headers.remove(name);
@@ -401,8 +407,8 @@ impl Entry {
         })
     }
 
-    fn response(&self, parts: http::response::Parts) -> Box<TransportResponse> {
-        Box::new(TransportResponse {
+    fn response(&self, parts: http::response::Parts) -> TransportResponse {
+        TransportResponse {
             status: parts.status,
             headers: parts.headers.into(),
             trailers: None,
@@ -410,20 +416,20 @@ impl Entry {
             version: self.version,
             tls: self.tls.clone(),
             timing: ResponseTiming::default().cached(),
-        })
+        }
     }
 }
 
-fn cache_miss() -> Box<TransportResponse> {
-    Box::new(TransportResponse {
+fn cache_miss() -> TransportResponse {
+    TransportResponse {
         status: StatusCode::GATEWAY_TIMEOUT,
         headers: HeaderMap::new().into(),
         trailers: None,
-        body: TransportBody::Buffered(Vec::new()),
+        body: TransportBody::Buffered(bytes::Bytes::new()),
         version: http::Version::HTTP_11,
         tls: None,
         timing: Default::default(),
-    })
+    }
 }
 
 #[cfg(test)]

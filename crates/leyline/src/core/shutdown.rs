@@ -1,47 +1,148 @@
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
-
-use tokio::sync::Notify;
-use tokio::sync::futures::Notified;
 
 const SHARDS: usize = 32;
 const COARSE_TICK: Duration = Duration::from_millis(250);
+const NO_DEADLINE: u64 = u64::MAX;
 const TICKER_IDLE: u8 = 0;
 const TICKER_QUIET: u8 = 1;
 const TICKER_ACTIVE: u8 = 2;
+const TLS_WAITER_CAP: usize = 32;
+
+static EPOCH: std::sync::LazyLock<tokio::time::Instant> =
+    std::sync::LazyLock::new(tokio::time::Instant::now);
+
+static NEXT_SHUTDOWN_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) type Stopped = Pin<Box<dyn Future<Output = ()> + Send + Sync>>;
 
-#[repr(align(64))]
-#[derive(Default)]
-struct PaddedNotify(Notify);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wake {
-    Stopped,
-    Tick,
+#[repr(align(128))]
+struct WaiterSlot {
+    shutdown_id: u64,
+    shard: usize,
+    armed: AtomicBool,
+    deadline_ms: AtomicU64,
+    waker: Mutex<Option<Waker>>,
 }
 
-#[derive(Default)]
+impl WaiterSlot {
+    fn new(shutdown_id: u64, shard: usize) -> Self {
+        Self {
+            shutdown_id,
+            shard,
+            armed: AtomicBool::new(false),
+            deadline_ms: AtomicU64::new(NO_DEADLINE),
+            waker: Mutex::new(None),
+        }
+    }
+}
+
+thread_local! {
+    static WAITER_SLOTS: RefCell<Vec<Arc<WaiterSlot>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn pop_tls_waiter(shutdown_id: u64) -> Option<Arc<WaiterSlot>> {
+    WAITER_SLOTS
+        .try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            let pos = pool.iter().rposition(|s| s.shutdown_id == shutdown_id)?;
+            Some(pool.swap_remove(pos))
+        })
+        .ok()
+        .flatten()
+}
+
+fn push_tls_waiter(slot: Arc<WaiterSlot>) {
+    if WAITER_SLOTS
+        .try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < TLS_WAITER_CAP {
+                pool.push(slot);
+            }
+        })
+        .is_err()
+    {}
+}
+
+#[repr(align(128))]
+struct PaddedShard {
+    slots: Mutex<Vec<Weak<WaiterSlot>>>,
+    next_deadline_ms: AtomicU64,
+}
+
+impl Default for PaddedShard {
+    fn default() -> Self {
+        Self {
+            slots: Mutex::new(Vec::new()),
+            next_deadline_ms: AtomicU64::new(NO_DEADLINE),
+        }
+    }
+}
+
 pub(crate) struct Shutdown {
+    id: u64,
     stopped: AtomicBool,
     ticker: AtomicU8,
-    wake: [PaddedNotify; SHARDS],
+    shards: [PaddedShard; SHARDS],
+}
+
+impl Default for Shutdown {
+    fn default() -> Self {
+        Self {
+            id: NEXT_SHUTDOWN_ID.fetch_add(1, Ordering::Relaxed),
+            stopped: AtomicBool::new(false),
+            ticker: AtomicU8::new(TICKER_IDLE),
+            shards: std::array::from_fn(|_| PaddedShard::default()),
+        }
+    }
+}
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        for shard in &self.shards {
+            let mut slots = crate::util::lock(&shard.slots);
+            for weak in slots.drain(..) {
+                if let Some(slot) = weak.upgrade() {
+                    *crate::util::lock(&slot.waker) = None;
+                }
+            }
+        }
+    }
 }
 
 impl Shutdown {
+    fn instant_ms(at: tokio::time::Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(*EPOCH).as_millis()).unwrap_or(NO_DEADLINE - 1)
+    }
+
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         self.wake_all();
     }
 
     fn wake_all(&self) {
-        for slot in &self.wake {
-            slot.0.notify_waiters();
+        let mut wakers = Vec::new();
+        for shard in &self.shards {
+            let mut slots = crate::util::lock(&shard.slots);
+            slots.retain(|weak| {
+                let Some(slot) = weak.upgrade() else {
+                    return false;
+                };
+                if let Some(waker) = crate::util::lock(&slot.waker).take()
+                    && slot.armed.load(Ordering::Acquire)
+                {
+                    wakers.push(waker);
+                }
+                true
+            });
+        }
+        for waker in wakers {
+            waker.wake();
         }
     }
 
@@ -50,11 +151,9 @@ impl Shutdown {
     }
 
     pub(crate) fn wait(&self) -> Wait<'_> {
-        let idx = shard();
         Wait {
             shutdown: self,
-            shard: idx,
-            notified: self.wake[idx].0.notified(),
+            slot: WaitSlot::new(),
         }
     }
 
@@ -63,7 +162,27 @@ impl Shutdown {
         Box::pin(async move { shutdown.wait().await })
     }
 
-    pub(crate) fn note_coarse(self: &Arc<Self>) {
+    fn acquire_slot(&self) -> Arc<WaiterSlot> {
+        if let Some(slot) = pop_tls_waiter(self.id) {
+            return slot;
+        }
+        let idx = shard();
+        let slot = Arc::new(WaiterSlot::new(self.id, idx));
+        let mut slots = crate::util::lock(&self.shards[idx].slots);
+        slots.retain(|weak| weak.strong_count() > 0);
+        slots.push(Arc::downgrade(&slot));
+        slot
+    }
+
+    pub(crate) fn note_coarse(self: &Arc<Self>, idx: usize, deadline_ms: u64) {
+        if deadline_ms != NO_DEADLINE {
+            let shard = &self.shards[idx];
+            if deadline_ms < shard.next_deadline_ms.load(Ordering::Relaxed) {
+                shard
+                    .next_deadline_ms
+                    .fetch_min(deadline_ms, Ordering::Release);
+            }
+        }
         match self.ticker.load(Ordering::Relaxed) {
             TICKER_ACTIVE => {}
             TICKER_QUIET => self.mark_active_or_start(),
@@ -107,6 +226,7 @@ impl Shutdown {
         };
         handle.spawn(async move {
             let mut idle_ticks = 0u8;
+            let mut wakers = Vec::new();
             loop {
                 tokio::time::sleep(COARSE_TICK).await;
                 let Some(shutdown) = weak.upgrade() else {
@@ -116,8 +236,50 @@ impl Shutdown {
                     return;
                 }
                 let prev = shutdown.ticker.swap(TICKER_QUIET, Ordering::AcqRel);
-                shutdown.wake_all();
-                if prev == TICKER_ACTIVE {
+                let now_ms = Self::instant_ms(tokio::time::Instant::now());
+                let mut any_pending = false;
+                for shard in &shutdown.shards {
+                    let due = shard.next_deadline_ms.load(Ordering::Acquire);
+                    if due == NO_DEADLINE {
+                        continue;
+                    }
+                    if due <= now_ms {
+                        shard.next_deadline_ms.store(NO_DEADLINE, Ordering::Release);
+                        let mut min_remaining = NO_DEADLINE;
+                        let mut slots = crate::util::lock(&shard.slots);
+                        slots.retain(|weak| {
+                            let Some(slot) = weak.upgrade() else {
+                                return false;
+                            };
+                            if !slot.armed.load(Ordering::Acquire) {
+                                *crate::util::lock(&slot.waker) = None;
+                                return true;
+                            }
+                            let dl = slot.deadline_ms.load(Ordering::Acquire);
+                            if dl <= now_ms {
+                                if let Some(waker) = crate::util::lock(&slot.waker).take() {
+                                    wakers.push(waker);
+                                }
+                            } else if dl < min_remaining {
+                                min_remaining = dl;
+                            }
+                            true
+                        });
+                        drop(slots);
+                        if min_remaining != NO_DEADLINE {
+                            shard
+                                .next_deadline_ms
+                                .fetch_min(min_remaining, Ordering::Release);
+                            any_pending = true;
+                        }
+                    } else {
+                        any_pending = true;
+                    }
+                }
+                for waker in wakers.drain(..) {
+                    waker.wake();
+                }
+                if prev == TICKER_ACTIVE || any_pending {
                     idle_ticks = 0;
                     continue;
                 }
@@ -166,59 +328,76 @@ impl Drop for TickerGuard {
 }
 
 fn shard() -> usize {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    thread_local! {
-        static SHARD: usize = NEXT.fetch_add(1, Ordering::Relaxed) & (SHARDS - 1);
-    }
-    SHARD.with(|shard| *shard)
+    crate::util::thread_ticket() & (SHARDS - 1)
 }
 
-pin_project_lite::pin_project! {
-    pub(crate) struct Wait<'a> {
-        shutdown: &'a Shutdown,
-        shard: usize,
-        #[pin]
-        notified: Notified<'a>,
+pub(crate) struct WaitSlot {
+    shard: usize,
+    deadline_ms: u64,
+    slot: Option<Arc<WaiterSlot>>,
+}
+
+impl WaitSlot {
+    pub(crate) fn new() -> Self {
+        Self::with_deadline(NO_DEADLINE)
+    }
+
+    pub(crate) fn coarse(at: tokio::time::Instant) -> Self {
+        Self::with_deadline(Shutdown::instant_ms(at))
+    }
+
+    fn with_deadline(deadline_ms: u64) -> Self {
+        Self {
+            shard: shard(),
+            deadline_ms,
+            slot: None,
+        }
+    }
+
+    pub(crate) fn shard(&self) -> usize {
+        self.slot.as_ref().map_or(self.shard, |s| s.shard)
+    }
+
+    pub(crate) fn deadline_ms(&self) -> u64 {
+        self.deadline_ms
+    }
+
+    pub(crate) fn poll_wake(&mut self, shutdown: &Shutdown, cx: &mut Context<'_>) -> Poll<()> {
+        if shutdown.is_stopped() {
+            return Poll::Ready(());
+        }
+        let slot = self.slot.get_or_insert_with(|| shutdown.acquire_slot());
+        let mut waker = crate::util::lock(&slot.waker);
+        if shutdown.is_stopped() {
+            return Poll::Ready(());
+        }
+        crate::util::set_waker(&mut waker, cx.waker());
+        slot.deadline_ms.store(self.deadline_ms, Ordering::Release);
+        slot.armed.store(true, Ordering::Release);
+        Poll::Pending
     }
 }
 
-impl<'a> Wait<'a> {
-    pub(crate) fn shutdown(&self) -> &'a Shutdown {
-        self.shutdown
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.armed.store(false, Ordering::Release);
+            push_tls_waiter(slot);
+        }
     }
+}
 
-    pub(crate) fn poll_wake(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Wake> {
-        let mut this = self.project();
-        if this.shutdown.is_stopped() {
-            return Poll::Ready(Wake::Stopped);
-        }
-        match this.notified.as_mut().poll(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(()) => {
-                if this.shutdown.is_stopped() {
-                    Poll::Ready(Wake::Stopped)
-                } else {
-                    let shard = *this.shard;
-                    let shutdown = *this.shutdown;
-                    this.notified.set(shutdown.wake[shard].0.notified());
-                    Poll::Ready(Wake::Tick)
-                }
-            }
-        }
-    }
+pub(crate) struct Wait<'a> {
+    shutdown: &'a Shutdown,
+    slot: WaitSlot,
 }
 
 impl Future for Wait<'_> {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        loop {
-            match self.as_mut().poll_wake(cx) {
-                Poll::Ready(Wake::Stopped) => return Poll::Ready(()),
-                Poll::Ready(Wake::Tick) => continue,
-                Poll::Pending => return Poll::Pending,
-            }
-        }
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        this.slot.poll_wake(this.shutdown, cx)
     }
 }
 

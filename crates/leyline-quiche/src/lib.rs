@@ -2835,6 +2835,8 @@ impl<F: BufFactory> Connection<F> {
         // Wrap the temporary `Handshake` in `ManuallyDrop` because this is only
         // a borrowed view of `ssl`. The caller retains ownership of the
         // underlying BoringSSL object.
+        // SAFETY: `ssl` is a live SslRef borrowed mutably for this call, so the
+        // pointer is a valid SSL; ManuallyDrop keeps the view from freeing it.
         let mut handshake =
             ManuallyDrop::new(unsafe { tls::Handshake::from_ptr(ssl.as_ptr() as _)? });
 
@@ -3365,22 +3367,18 @@ impl<F: BufFactory> Connection<F> {
             } else {
                 trace!("{} peer-initiated key update", self.trace_id);
 
-                aead_next = Some((
-                    self.crypto_ctx[epoch]
-                        .crypto_open
-                        .as_ref()
-                        .unwrap()
-                        .derive_next_packet_key()?,
-                    self.crypto_ctx[epoch]
-                        .crypto_seal
-                        .as_ref()
-                        .unwrap()
-                        .derive_next_packet_key()?,
-                ));
+                let open_next = self.crypto_ctx[epoch]
+                    .crypto_open
+                    .as_ref()
+                    .ok_or(Error::CryptoFail)?
+                    .derive_next_packet_key()?;
+                let seal_next = self.crypto_ctx[epoch]
+                    .crypto_seal
+                    .as_ref()
+                    .ok_or(Error::CryptoFail)?
+                    .derive_next_packet_key()?;
 
-                // `aead_next` is always `Some` at this point, so the
-                // `unwrap()` will never fail.
-                aead = &aead_next.as_ref().unwrap().0;
+                aead = &aead_next.insert((open_next, seal_next)).0;
             }
         }
 
@@ -3435,7 +3433,7 @@ impl<F: BufFactory> Connection<F> {
             let open_prev = self.crypto_ctx[epoch]
                 .crypto_open
                 .replace(open_next)
-                .unwrap();
+                .ok_or(Error::CryptoFail)?;
 
             let recv_path = self.paths.get_mut(recv_pid)?;
 
@@ -9693,8 +9691,6 @@ mod crypto;
 mod crypto_split;
 mod dgram;
 mod error;
-#[cfg(feature = "ffi")]
-mod ffi;
 mod flowcontrol;
 mod frame;
 pub mod h3;

@@ -14,9 +14,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 
 public class JdkClient {
     static final String NAME = "jdk-httpclient";
@@ -28,26 +26,20 @@ public class JdkClient {
     static SSLContext sslContext() throws Exception {
         String ca = System.getenv("CMP_CA");
         SSLContext ctx = SSLContext.getInstance("TLS");
-        if (ca != null) {
-            X509Certificate cert;
-            try (FileInputStream in = new FileInputStream(ca)) {
-                cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
-            }
-            KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-            ks.load(null, null);
-            ks.setCertificateEntry("ca", cert);
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(ks);
-            ctx.init(null, tmf.getTrustManagers(), new SecureRandom());
-        } else {
-            System.setProperty("jdk.internal.httpclient.disableHostnameVerification", "true");
-            TrustManager all = new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            };
-            ctx.init(null, new TrustManager[] {all}, new SecureRandom());
+        if (ca == null) {
+            System.err.println("CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script");
+            System.exit(2);
         }
+        X509Certificate cert;
+        try (FileInputStream in = new FileInputStream(ca)) {
+            cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+        ks.load(null, null);
+        ks.setCertificateEntry("ca", cert);
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(ks);
+        ctx.init(null, tmf.getTrustManagers(), new SecureRandom());
         return ctx;
     }
 

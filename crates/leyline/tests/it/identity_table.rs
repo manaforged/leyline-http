@@ -148,3 +148,56 @@ fn a_brand_on_a_chromium_major_is_found_without_bench_internals() {
     assert_eq!(opera.chromium_major(), Some(150));
     assert_eq!(Browser::Firefox151.chromium_major(), None);
 }
+
+#[test]
+fn v030_saved_sessions_load_across_families_and_reject_mismatches() {
+    let cases = [
+        (Browser::Chrome158, Platform::Windows, "535be78d088d2787"),
+        (Browser::Brave158, Platform::Windows, "7f022a8b1c007c93"),
+        (Browser::Edge158, Platform::Windows, "82d3abd4427c6b0e"),
+        (Browser::Opera140, Platform::Windows, "c33bc723afd694f5"),
+        (Browser::Firefox160, Platform::Windows, "2214594aff8b05db"),
+        (Browser::Safari27, Platform::MacOS, "b9b1533f93ee49ed"),
+    ];
+    for (browser, platform, v030_id) in cases {
+        let session = Session::builder()
+            .browser(browser)
+            .platform(platform)
+            .build()
+            .unwrap();
+        let mut json: serde_json::Value = serde_json::to_value(&session).unwrap();
+        json["profile_id"] = serde_json::Value::String(v030_id.to_owned());
+        let saved = serde_json::to_string(&json).unwrap();
+        let reloaded = serde_json::from_str::<SessionBuilder>(&saved)
+            .unwrap()
+            .build()
+            .unwrap_or_else(|e| panic!("{browser:?} {platform:?} v0.3.0 load failed: {e}"));
+        assert_eq!(reloaded.profile_id(), session.profile_id());
+
+        json["profile_id"] = serde_json::Value::String("0000000000000000".to_owned());
+        let bad = serde_json::to_string(&json).unwrap();
+        let err = serde_json::from_str::<SessionBuilder>(&bad)
+            .unwrap()
+            .build()
+            .expect_err("mismatched profile_id must fail");
+        assert!(err.is_profile_changed(), "{browser:?}: {err}");
+    }
+
+    let chrome_toml = Session::from(Browser::Chrome158)
+        .profile()
+        .unwrap()
+        .to_owned();
+    let frozen = Session::builder()
+        .profile(&chrome_toml)
+        .platform(Platform::Windows)
+        .build()
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::to_value(&frozen).unwrap();
+    json["profile_id"] = serde_json::Value::String("535be78d088d2787".to_owned());
+    let saved = serde_json::to_string(&json).unwrap();
+    let reloaded = serde_json::from_str::<SessionBuilder>(&saved)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(reloaded.profile_id(), frozen.profile_id());
+}
