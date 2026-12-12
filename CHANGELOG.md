@@ -13,6 +13,8 @@ and publish as separate crates.
 
 ### Added
 
+- A Firefox 162 profile, `Browser::Firefox162`, from captures of Firefox 162.0
+  on macOS, Linux, and Windows (adds HTTP/3 `PRIORITY_UPDATE`).
 - A Brave (Chromium 159) profile, `Browser::Brave159`, from captures of Brave
   1.101.63 (Chromium 159) on macOS, Linux, and Windows.
 
