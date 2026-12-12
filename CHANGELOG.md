@@ -9,6 +9,13 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
+## Unreleased
+
+### Changed
+
+- BoringSSL is pinned to `7968531`, the `boringssl_revision` in Chromium's DEPS
+  at tag `159.0.8154.59`, and carries 7 patches.
+
 ## 0.3.1 - 2026-12-05
 
 Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowest client CPU per request across all 9 verified-TLS loopback, gateway, and emulated WAN suites, 685k HTTP/1.1 gateway req/s, and 122 µs open-loop HTTP/2 p99), adds Linux kernel TLS (`Tls::ktls`), `103 Early Hints`, hedged retries, low-latency socket options, and `TCP_INFO` telemetry, updates browser profiles through Firefox 161 and Opera 141, and ships prebuilt BoringSSL archives with zero-git source builds.
