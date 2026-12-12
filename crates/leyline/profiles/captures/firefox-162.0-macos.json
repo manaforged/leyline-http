@@ -1,0 +1,267 @@
+{
+  "donate": "Please consider donating to keep this API running. Visit https://tls.peet.ws",
+  "http_version": "h2",
+  "method": "GET",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0",
+  "tls": {
+    "ciphers": [
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_CHACHA20_POLY1305_SHA256",
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_RSA_WITH_AES_256_CBC_SHA"
+    ],
+    "extensions": [
+      {
+        "name": "server_name (0)",
+        "server_name": "tls.peet.ws"
+      },
+      {
+        "name": "extended_master_secret (23)",
+        "master_secret_data": "",
+        "extended_master_secret_data": ""
+      },
+      {
+        "name": "extensionRenegotiationInfo (boringssl) (65281)",
+        "data": "00"
+      },
+      {
+        "name": "supported_groups (10)",
+        "supported_groups": [
+          "X25519MLKEM768 (4588)",
+          "X25519 (29)",
+          "P-256 (23)",
+          "P-384 (24)",
+          "P-521 (25)"
+        ]
+      },
+      {
+        "name": "ec_point_formats (11)",
+        "elliptic_curves_point_formats": [
+          "0x00"
+        ]
+      },
+      {
+        "name": "session_ticket (35)",
+        "data": ""
+      },
+      {
+        "name": "application_layer_protocol_negotiation (16)",
+        "protocols": [
+          "h2",
+          "http/1.1"
+        ]
+      },
+      {
+        "name": "status_request (5)",
+        "status_request": {
+          "certificate_status_type": "OSCP (1)",
+          "responder_id_list_length": 0,
+          "request_extensions_length": 0
+        }
+      },
+      {
+        "name": "delegated_credentials (34)",
+        "signature_hash_algorithms": [
+          "ecdsa_secp256r1_sha256",
+          "ecdsa_secp384r1_sha384",
+          "ecdsa_secp521r1_sha512",
+          "ecdsa_sha1"
+        ]
+      },
+      {
+        "name": "signed_certificate_timestamp (18)"
+      },
+      {
+        "name": "key_share (51)",
+        "shared_keys": [
+          {
+            "X25519MLKEM768 (4588)": "72f98abebb7fb2da29bcb281a39470f9a8b32a082380520f329baa6040896a04676e78904f7b2260714891dc49f8bba564694f23aa70e44423646240fef66a180b2f88143354a7b8a6498a4ee6a2539185ff225ea1e4bfbe3c7c5e50123c5a3e337c363f5cab498b1b8f9b57ad032458437819e296294a68b5ab9093d11d163325c7c697f0748fa062933d199cc51c0dea745791440fb2c074eef553fbdbc6c823c67db39ac52576308b4905f94bc093940ecb901d4950e3c50a8c0b464c1a2c97c1bb55c402c3f7315f610e9c7c6e08b41157325fb0d5b148f91218f081f7aa24723a477db4a586ccc00d5a87b4d6bad35c0899072b9d246ea8fa7241849f0e832180e17bd8c8a8c2a23285905ab2d4981d9823f5e0c2a5155215aba27dd9a6e7a60210d114c7c61f84105e8a378decd193c2bc7d7837a991a4a566ab590a1013fbb27556017a927a0a7ff8b80b636ee4184ef039039ef1c087d699b26b706501517d030e6b91ac96cb2729a4bec4e305737a60b24a1343440e3d1b90f82961df7149a05acebf69993c02a4192a38fa79621514cc15f60a6a972beff5c44043454eac53e440934a859a23629b04d9ac3be8888d63880bf106078bb7e8134c8bc946c4d30b5a895034473a8d6b51e0618c21e79ca457a76f0cbf13fb9f04395f23c772779b1285f36177387b3274061ac5b4f38552a98592e23563956ab735d7aa6d21c537d506c286a34415cd934802afd88ec4762a27da1830c1a2684a4fee835812380da4b152c7017ace74a95ca40a35ec3279096567faa503c2ad4ec51683066b2d5c9eb0866f63865f152caa9ef0cf84b4adb401672aeb8b0634b555d56a8638ccc54204ed3a6536355db2ac6edcb643f87a1e9017054025a112a94683536e617c46fb4862d52c4048f243f5e720ec39b88eab8715b997a4756cdafaa89ad21d8fd88cbe71b1472c6a2efbab0daab0bfa3ac3c81ac79c80441c2bf9531bc923bb76654b675678b97f9aa0b69ad0b082408eb0dee9931d2490076ba28a7479905f6c8901b1cc083af81bb9b69d3593286a28f85944d50cf6435bf61b454175b8b70b596757b42c02903884c5f7aa32195ec952e5900ee314a26d95ee9353119b56f62b78fb8b348e607917efc2bc93a7580641376016d4f396586fb64cad40eafa537cfe935b1b5b21d646cd963c1f5a2af698c5aaa213336b6360b49b926d4c99fc6b90aab9026f944bd1b2080c4427d192121010d17c86bd0787a316148e85253ece00333d6aa87f503269b6c44b516ad2391bf74706b98b748c96645a3bec5898cd7e988bde50a55022786ab73cbba2b130458a17508caa56176203521e9678834371aeb09e0e110b0234c003994cf2abc81766fbdc92c1bf17ec783390a911dc13c3a280368e5f1c68527b47bec1e634681c6428281f59c513c11fbfcb9e7d831486964724c7cb0b123baab7f637088fa8b2f23d7017106342be0628c23b17dd9b3537a872be4c070806045a64574319b6c6ab79f8607ce1b93d2d27a6afb7ad704ae91e08d10493457614250eb1c1e7539950051393cb3e1d1bda2b34fca9550507a9427c1a235c0c73b42cf50c1b538aac53aa91402996f6a5044ca52a82fbbc137ff601960cd7697d6fdaed17f64341f10c8f8112999a0dee89706254e6043226f49cbb91a57edd8a29e2287c6df1d8c9b2bf8032aaae734f615"
+          },
+          {
+            "X25519 (29)": "06254e6043226f49cbb91a57edd8a29e2287c6df1d8c9b2bf8032aaae734f615"
+          },
+          {
+            "P-256 (23)": "04e917fd0f70025a84ac1b9d3f3ef8c836ccecea97e0365b2fbe4aefbfe15c1086290562b525a49d56809c4d0edf94494366479dd8be7c86f43ed600e74dd15746"
+          }
+        ]
+      },
+      {
+        "name": "supported_versions (43)",
+        "versions": [
+          "TLS 1.3",
+          "TLS 1.2"
+        ]
+      },
+      {
+        "name": "signature_algorithms (13)",
+        "signature_algorithms": [
+          "ecdsa_secp256r1_sha256",
+          "ecdsa_secp384r1_sha384",
+          "ecdsa_secp521r1_sha512",
+          "rsa_pss_rsae_sha256",
+          "rsa_pss_rsae_sha384",
+          "rsa_pss_rsae_sha512",
+          "rsa_pkcs1_sha256",
+          "rsa_pkcs1_sha384",
+          "rsa_pkcs1_sha512",
+          "ecdsa_sha1",
+          "rsa_pkcs1_sha1"
+        ]
+      },
+      {
+        "name": "psk_key_exchange_modes (45)",
+        "PSK_Key_Exchange_Mode": "PSK with (EC)DHE key establishment (psk_dhe_ke) (1)"
+      },
+      {
+        "name": "record_size_limit (28)",
+        "record_size_limit": 16385
+      },
+      {
+        "name": "compress_certificate (27)",
+        "algorithms": [
+          "zlib (1)",
+          "brotli (2)",
+          "zstd (3)"
+        ]
+      },
+      {
+        "name": "extensionEncryptedClientHello (boringssl) (65037)",
+        "type": "outer (0)",
+        "kdf": "HKDF-SHA256 (1)",
+        "aead": "ChaCha20Poly1305 (3)",
+        "config_id": 6,
+        "enc": "89df266f900fb93c8abce4121ffd806223ff69a5278235fda31db5a06e514c08",
+        "payload_length": 240
+      }
+    ],
+    "tls_version_record": "771",
+    "tls_version_negotiated": "772",
+    "ja3": "771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-18-51-43-13-45-28-27-65037,4588-29-23-24-25,0",
+    "ja3_hash": "9d42e90b0225e779f03141ddcd699df2",
+    "ja4": "t13d1517h2_8daaf6152771_3cbfd9057e0d",
+    "ja4_r": "t13d1517h2_002f,0035,009c,009d,1301,1302,1303,c013,c014,c02b,c02c,c02f,c030,cca8,cca9_0005,000a,000b,000d,0012,0017,001b,001c,0022,0023,002b,002d,0033,fe0d,ff01_0403,0503,0603,0804,0805,0806,0401,0501,0601,0203,0201",
+    "peetprint": "772-771|2-1.1|4588-29-23-24-25|1027-1283-1539-2052-2053-2054-1025-1281-1537-515-513|1|1-2-3|4865-4867-4866-49195-49199-52393-52392-49196-49200-49171-49172-156-157-47-53|0-10-11-13-16-18-23-27-28-34-35-43-45-5-51-65037-65281",
+    "peetprint_hash": "a4bbbc7e3adf3db97d276fd0adb1efc4",
+    "client_random": "976ed2229d9d27443fbf34a346e426759e6aeb9cacaadb3e3527e534d9c1e5a0",
+    "session_id": "f15f3153f08db4f837f62acd13f71d92309a8521cd775290c5ecd105de9f8424"
+  },
+  "http2": {
+    "akamai_fingerprint": "1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s",
+    "akamai_fingerprint_hash": "6ea73faa8fc5aac76bded7bd238f6433",
+    "sent_frames": [
+      {
+        "frame_type": "SETTINGS",
+        "length": 24,
+        "settings": [
+          "HEADER_TABLE_SIZE = 65536",
+          "ENABLE_PUSH = 0",
+          "INITIAL_WINDOW_SIZE = 131072",
+          "MAX_FRAME_SIZE = 16384"
+        ]
+      },
+      {
+        "frame_type": "WINDOW_UPDATE",
+        "length": 4,
+        "increment": 12517377
+      },
+      {
+        "frame_type": "HEADERS",
+        "stream_id": 3,
+        "length": 288,
+        "headers": [
+          ":method: GET",
+          ":path: /api/all",
+          ":authority: tls.peet.ws",
+          ":scheme: https",
+          "user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0",
+          "accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "accept-language: en-US,en;q=0.9",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "upgrade-insecure-requests: 1",
+          "sec-fetch-dest: document",
+          "sec-fetch-mode: navigate",
+          "sec-fetch-site: none",
+          "sec-fetch-user: ?1",
+          "priority: u=0, i",
+          "te: trailers"
+        ],
+        "flags": [
+          "EndStream (0x1)",
+          "EndHeaders (0x4)",
+          "Priority (0x20)"
+        ],
+        "priority": {
+          "weight": 42,
+          "depends_on": 0,
+          "exclusive": 0
+        }
+      }
+    ]
+  },
+  "tcpip": {
+    "cap_length": 567,
+    "dst_port": 443,
+    "src_port": 40557,
+    "ip": {
+      "tos": 42,
+      "ttl": 47,
+      "ip_version": 4,
+      "dst_ip": "205.185.123.167",
+      "src_ip": ""
+    },
+    "tcp": {
+      "ack": 1294539981,
+      "checksum": 61265,
+      "seq": 4027704275,
+      "window": 2061
+    },
+    "tcp_syn": {
+      "ip_version": 4,
+      "src_ip": "",
+      "dst_ip": "205.185.123.167",
+      "src_port": 40557,
+      "dst_port": 443,
+      "ttl": 47,
+      "ip_id": 0,
+      "df": false,
+      "ecn": true,
+      "window": 65535,
+      "mss": 1400,
+      "window_scale": 6,
+      "sack_permitted": true,
+      "timestamps": true,
+      "options": [
+        "mss",
+        "nop",
+        "wscale",
+        "nop",
+        "nop",
+        "timestamp",
+        "sackOK",
+        "eol"
+      ],
+      "options_raw": "02040578010303060101080a94c825b40000000004020000",
+      "option_order": "mss,nop,wscale,nop,nop,timestamp,sackOK,eol",
+      "payload_len": 0,
+      "packet_len": 64
+    },
+    "p0f": "4:47+?:0:1400:65535,6:mss,nop,ws,nop,nop,ts,sok,eol+1:id-,ecn:0"
+  },
+  "timing": {
+    "tcp_handshake_rtt_ms": 34.622,
+    "tcp_min_rtt_ms": 34.622,
+    "tls_rtt_ms": 38.276,
+    "proxy_suspected": false
+  }
+}
