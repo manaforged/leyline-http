@@ -15,7 +15,8 @@ and publish as separate crates.
 
 - An Opera 142 brand profile, `Browser::Opera142`, mapped onto Chromium 159.
 - A Chrome 159 profile, `Browser::Chrome159` (and lockstep `Browser::Edge159`),
-  from captures of Chrome 159.0.8154.59 on macOS, Linux, and Windows.
+  from captures of Chrome 159.0.8154.59 (macOS and Windows) and 159.0.8154.58
+  (Linux).
 - A Firefox 162 profile, `Browser::Firefox162`, from captures of Firefox 162.0
   on macOS, Linux, and Windows (adds HTTP/3 `PRIORITY_UPDATE`).
 - A Brave (Chromium 159) profile, `Browser::Brave159`, from captures of Brave
