@@ -16,8 +16,8 @@ fingerprint):
 | `Browser::chrome()` / `Browser::default()` | `Chrome158` | Windows | yes |
 | `Browser::edge()` | `Edge158` | Windows | yes |
 | `Browser::opera()` | `Opera141` | Windows | yes |
-| `Browser::brave()` | `Brave158` | Windows | yes |
-| `Browser::firefox()` | `Firefox161` | Windows | yes |
+| `Browser::brave()` | `Brave159` | Windows | yes |
+| `Browser::firefox()` | `Firefox162` | Windows | yes |
 | `Browser::safari()` | `Safari27` | macOS | yes |
 | `Browser::safari_ios()` | `SafariIOS27` | iOS | yes |
 | `Browser::cfnetwork()` | `CfnetworkIOS27` | iOS | no (`Auto`) |
@@ -68,7 +68,7 @@ Each profile's `[meta]` records `capture` and `captured_against` (missing
   - Chrome 150+ adds ML-DSA signature schemes. Chrome 152+ adds Trust Anchor Identifiers, which Edge omits, and GREASE signature algorithms.
   - Brave adds `sec-gpc: 1` and drops `application/signed-exchange`.
   - Over QUIC, Chromium shuffles transport parameters, uses 8-byte and 0-byte connection IDs, pads Initial packets to 1250 bytes, and sends `PRIORITY_UPDATE`.
-- **Firefox:** Official Mozilla desktop builds (macOS, Windows, Linux) and Android APKs. Fixed TLS extension order, three key shares (`X25519MLKEM768`, `X25519`, `P-256`), per-platform Android HTTP/2 `SETTINGS`, and QUIC `sni_midpoint` CRYPTO splitting with weighted destination CID lengths.
+- **Firefox:** Official Mozilla desktop builds (macOS, Windows, Linux) and Android APKs. Fixed TLS extension order, three key shares (`X25519MLKEM768`, `X25519`, `P-256`), per-platform Android HTTP/2 `SETTINGS`, QUIC `sni_midpoint` CRYPTO splitting with weighted destination CID lengths, and HTTP/3 `PRIORITY_UPDATE` in Firefox 162+.
 - **Safari and Safari iOS:** Captured via `safaridriver` on macOS VMs, iOS simulators, and physical iPhone hardware (iOS 27). Safari 26+ and iOS 27 add `zstd` to `accept-encoding`; Safari 18+ and iOS 18+ include HTTP/3 (`rotate` transport parameters, 1200-byte Initials); Safari iOS 17 has no `[h3]` table.
 - **CFNetwork and OkHttp:** Native macOS/iOS `URLSession` captures (`CfnetworkMacOS26`, `CfnetworkIOS18`, `CfnetworkIOS27`) and OkHttp 4.12 on Android (`OkHttpAndroid10`). Real iOS/macOS apps prefix their own `<App>/<version>` token onto the `CFNetwork` `User-Agent`.
 - **Uncaptured fields kept for API completeness:** Chrome Android `[identity.android]` rows beyond Chrome 145 (follow reduced `Android 10; K` UA), macOS/iOS default interface MSS `1460`, and Windows/macOS per-kind header presets (derived from Linux captures).

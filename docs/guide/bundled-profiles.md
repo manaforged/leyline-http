@@ -20,6 +20,7 @@
 | Brave (Chromium 156) | `Brave156` | `browser` | `brave-156.1.98.60` | estimated | tls.peet.ws 2026-10-23 Brave 1.98.60 (Chromium 156) macOS, Linux, and Windows --headless=new; quic.browserleaks.com macOS, Linux, and Windows --headless=new |
 | Brave (Chromium 157) | `Brave157` | `browser` | `brave-157.1.99.55` | estimated | tls.peet.ws 2026-11-08 Brave 1.99.55 (Chromium 157) macOS, Linux, and Windows --headless=new; quic.browserleaks.com macOS, Linux, and Windows --headless=new |
 | Brave (Chromium 158) | `Brave158` | `browser` | `brave-158.1.100.58` | estimated | tls.peet.ws 2026-11-21 Brave 1.100.58 (Chromium 158) macOS and Linux --headless=new; quic.browserleaks.com macOS and Linux --headless=new |
+| Brave (Chromium 159) | `Brave159` | `browser` | `brave-159.1.101.63` | estimated | tls.peet.ws 2026-12-12 Brave 1.101.63 (Chromium 159) macOS, Linux, and Windows --headless=new; quic.browserleaks.com macOS, Linux, and Windows --headless=new |
 | Firefox 148 | `Firefox148` | `browser` | `firefox-148.0.2` | gated | tls.peet.ws 2026-09-25 Firefox 148.0.2 macOS and Linux --headless, Windows headful |
 | Firefox 149 | `Firefox149` | `browser` | `firefox-149.0.2` | gated | tls.peet.ws 2026-09-25 Firefox 149.0.2 macOS and Linux --headless, Windows headful |
 | Firefox 150 | `Firefox150` | `browser` | `firefox-150.0` | gated | tls.peet.ws 2026-09-25 Firefox 150.0 macOS and Linux --headless, Windows headful |
@@ -34,6 +35,7 @@
 | Firefox 159 | `Firefox159` | `browser` | `firefox-159.0` | gated | tls.peet.ws 2026-10-29 Firefox 159.0 macOS, Linux, and Windows --headless; quic.browserleaks.com Linux headful |
 | Firefox 160 | `Firefox160` | `browser` | `firefox-160.0` | gated | tls.peet.ws 2026-11-11 Firefox 160.0 macOS, Linux, and Windows --headless; quic.browserleaks.com Linux headful |
 | Firefox 161 | `Firefox161` | `browser` | `firefox-161.0` | gated | tls.peet.ws 2026-11-25 Firefox 161.0 macOS, Linux, and Windows --headless; quic.browserleaks.com Linux headful |
+| Firefox 162 | `Firefox162` | `browser` | `firefox-162.0` | gated | tls.peet.ws 2026-12-12 Firefox 162.0 macOS, Linux, and Windows --headless; quic.browserleaks.com Linux headful |
 | Safari 18 | `Safari18` | `browser` | `safari-18.6-20621.3.11.11.3` | gated | tls.peet.ws 2026-09-25 Safari 18.6 (20621.3.11.11.3) macOS 15.7.7 (24G720) VM through safaridriver |
 | Safari 26 | `Safari26` | `browser` | `safari-26.6.2-21624.5.1.11.3` | gated | tls.peet.ws 2026-09-25 Safari 26.6.2 (21624.5.1.11.3) macOS 26.6.2 VM through safaridriver |
 | Safari 27 | `Safari27` | `browser` | `safari-27.0-21625.1.29.18.28` | gated | tls.peet.ws 2026-09-25 Safari 27.0 (21625.1.29.18.28) macOS 26.6.2 VM through safaridriver |
