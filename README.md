@@ -87,6 +87,8 @@ Browser profiles send larger headers, so they cost 4% to 21% of raw throughput. 
 
 Leyline uses BoringSSL for the TLS handshake and a Rust TLS 1.3 record layer afterward. In our local TLS 1.3 benchmarks (Ryzen 9 9950X3D, 8 KiB and 32 KiB bodies with six response headers, measured 2026-12-01 at `2d6997ba`), it uses 20% to 39% less client CPU per request than the runner-up in every workload (`req/s` higher is better; `µs CPU` lower is better):
 
+![Leyline verified TLS 1.3 client CPU, HTTP/1.1 gateway throughput, and open-loop p99 latency](docs/assets/bench-light.svg)
+
 | Workload | **Leyline** (`req/s` / `µs CPU`) | h2 | hyper-util | Pingora | fasthttp | reqwest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | HTTP/2, 8 KiB, 8 × 256 | 568,473 / **10.81** | 566,193 / 16.32 | **588,112** / 18.16 | 582,906 / 16.87 | — | 514,199 / 21.34 |
@@ -98,12 +100,6 @@ Leyline uses BoringSSL for the TLS handshake and a Rust TLS 1.3 record layer aft
 At a fixed 10,000 HTTP/2 req/s (8 KiB), open-loop p99 latency is **122 µs** vs 132 µs for `h2`, 139 µs for `hyper-util`, and 157 µs for `reqwest`. Over an emulated WAN link (20 ms RTT, 0.5% packet loss each way), the link caps throughput so every client ties, while Leyline still uses 14% to 33% less client CPU.
 
 To isolate client overhead from body size, we also benchmarked 10-byte TLS 1.3 loopback responses (v0.3.0, 2026-11-23):
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-light.svg">
-  <img alt="Leyline HTTP/2 throughput, browser profile speed, and client CPU per request" src="docs/assets/bench-light.svg">
-</picture>
 
 | Client (10-byte TLS 1.3 loopback) | Sequential req/s | 8 × 256 req/s | 50k/s HTTP/2 p99 |
 | --- | ---: | ---: | ---: |

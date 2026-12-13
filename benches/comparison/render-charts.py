@@ -1,61 +1,42 @@
 #!/usr/bin/env python3
-"""Render docs/assets/bench-light.svg and bench-dark.svg from pooled libs-table.py outputs."""
+"""Render bone-white benchmark SVGs and optional social card from libs-table.py outputs."""
 
 import argparse
 import collections
 import math
 import pathlib
 import statistics
+import subprocess
 import sys
 
 
-THEMES = {
-    "light": {
-        "id": "bench-light",
-        "bg": "#ece7dc",
-        "border": "#1c1d1a",
-        "border_op": "0.24",
-        "divider": "#1c1d1a",
-        "divider_op": "0.12",
-        "ink": "#1c1d1a",
-        "muted": "#5c5a54",
-        "footer": "#7d796f",
-        "accent_fill": "#5f7a2e",
-        "accent_stroke": "#4c6422",
-        "accent_text": "#4c6422",
-        "peer_fill": "#5c5a54",
-        "peer_fill_op": "0.13",
-        "peer_stroke": "#5c5a54",
-        "peer_stroke_op": "0.45",
-    },
-    "dark": {
-        "id": "bench-dark",
-        "bg": "#1c1d1a",
-        "border": "#ece7dc",
-        "border_op": "0.24",
-        "divider": "#ece7dc",
-        "divider_op": "0.14",
-        "ink": "#ece7dc",
-        "muted": "#a9a49a",
-        "footer": "#8a867d",
-        "accent_fill": "#c9daa5",
-        "accent_stroke": "#c9daa5",
-        "accent_text": "#c9daa5",
-        "peer_fill": "#a9a49a",
-        "peer_fill_op": "0.16",
-        "peer_stroke": "#a9a49a",
-        "peer_stroke_op": "0.48",
-    },
+BONE_THEME = {
+    "id": "bench-light",
+    "bg": "#ece7dc",
+    "border": "#1c1d1a",
+    "border_op": "0.24",
+    "divider": "#1c1d1a",
+    "divider_op": "0.12",
+    "ink": "#1c1d1a",
+    "muted": "#5c5a54",
+    "footer": "#7d796f",
+    "accent_fill": "#5f7a2e",
+    "accent_stroke": "#4c6422",
+    "accent_text": "#4c6422",
+    "peer_fill": "#5c5a54",
+    "peer_fill_op": "0.13",
+    "peer_stroke": "#5c5a54",
+    "peer_stroke_op": "0.45",
 }
 
 SANS = "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 MONO = "'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace"
 
 
-def parse_throughput_full(path: pathlib.Path, target_cell: str) -> dict[str, tuple[int, float]]:
+def parse_throughput_text(text: str, target_cell: str, source: str) -> dict[str, tuple[int, float]]:
     cell = None
     out: dict[str, tuple[int, float]] = {}
-    for raw in path.read_text().splitlines():
+    for raw in text.splitlines():
         if not raw.strip():
             cell = None
             continue
@@ -68,18 +49,22 @@ def parse_throughput_full(path: pathlib.Path, target_cell: str) -> dict[str, tup
         if cell == target_cell and raw.startswith(" ") and len(parts) >= 6:
             out[parts[0]] = (int(round(float(parts[1]))), float(parts[5]))
     if not out:
-        sys.exit(f"no {target_cell} rows found in {path}")
+        sys.exit(f"no {target_cell} rows found in {source}")
     return out
+
+
+def parse_throughput_full(path: pathlib.Path, target_cell: str) -> dict[str, tuple[int, float]]:
+    return parse_throughput_text(path.read_text(), target_cell, str(path))
 
 
 def parse_throughput(path: pathlib.Path, target_cell: str) -> dict[str, int]:
     return {k: v[0] for k, v in parse_throughput_full(path, target_cell).items()}
 
 
-def parse_paced_full(path: pathlib.Path, target_cell: str) -> dict[str, tuple[int, float, float]]:
+def parse_paced_text(text: str, target_cell: str, source: str) -> dict[str, tuple[int, float, float]]:
     cell = None
     out: dict[str, tuple[int, float, float]] = {}
-    for raw in path.read_text().splitlines():
+    for raw in text.splitlines():
         if not raw.strip():
             cell = None
             continue
@@ -92,8 +77,23 @@ def parse_paced_full(path: pathlib.Path, target_cell: str) -> dict[str, tuple[in
         if cell == target_cell and raw.startswith(" ") and len(parts) >= 8:
             out[parts[0]] = (int(round(float(parts[4]))), float(parts[6]), float(parts[7]))
     if not out:
-        sys.exit(f"no {target_cell} rows found in {path}")
+        sys.exit(f"no {target_cell} rows found in {source}")
     return out
+
+
+def parse_paced_full(path: pathlib.Path, target_cell: str) -> dict[str, tuple[int, float, float]]:
+    return parse_paced_text(path.read_text(), target_cell, str(path))
+
+
+def pool_rows(results_dir: pathlib.Path, pattern: str) -> str:
+    row_files = sorted(results_dir.glob(pattern))
+    if not row_files:
+        sys.exit(f"no row files matched {results_dir / pattern}")
+    libs_table = pathlib.Path(__file__).resolve().parent / "libs-table.py"
+    return subprocess.check_output(
+        [sys.executable, str(libs_table), *(str(p) for p in row_files)],
+        text=True,
+    )
 
 
 def parse_paced_cpu(path: pathlib.Path, target_cell: str) -> dict[str, float]:
@@ -276,6 +276,126 @@ def render_svg(
     return "\n".join(lines) + "\n"
 
 
+def render_v031_svg(
+    theme: dict[str, str],
+    h2_dyn8k: dict[str, tuple[int, float]],
+    gw_h1: dict[str, tuple[int, float]],
+    paced_h2: dict[str, tuple[int, float, float]],
+) -> str:
+    left_items = sorted(
+        [
+            ("Leyline", h2_dyn8k["leyline"][1], f'{h2_dyn8k["leyline"][1]:.2f} µs', True),
+            ("h2", h2_dyn8k["h2"][1], f'{h2_dyn8k["h2"][1]:.2f} µs', False),
+            ("Pingora", h2_dyn8k["pingora"][1], f'{h2_dyn8k["pingora"][1]:.2f} µs', False),
+            ("hyper-util", h2_dyn8k["hyper"][1], f'{h2_dyn8k["hyper"][1]:.2f} µs', False),
+            ("reqwest", h2_dyn8k["reqwest"][1], f'{h2_dyn8k["reqwest"][1]:.2f} µs', False),
+        ],
+        key=lambda item: item[1],
+    )
+    gw_items = sorted(
+        [
+            ("Leyline", gw_h1["leyline"][0], fmt_rate(gw_h1["leyline"][0]), True),
+            ("hyper-util", gw_h1["hyper"][0], fmt_rate(gw_h1["hyper"][0]), False),
+            ("Pingora", gw_h1["pingora"][0], fmt_rate(gw_h1["pingora"][0]), False),
+            ("reqwest", gw_h1["reqwest"][0], fmt_rate(gw_h1["reqwest"][0]), False),
+        ],
+        key=lambda item: -item[1],
+    )
+    p99_items = sorted(
+        [
+            ("Leyline", paced_h2["leyline"][0], f'{paced_h2["leyline"][0]} µs', True),
+            ("h2", paced_h2["h2"][0], f'{paced_h2["h2"][0]} µs', False),
+            ("hyper-util", paced_h2["hyper"][0], f'{paced_h2["hyper"][0]} µs', False),
+            ("reqwest", paced_h2["reqwest"][0], f'{paced_h2["reqwest"][0]} µs', False),
+        ],
+        key=lambda item: item[1],
+    )
+    left_desc = ", ".join(f"{name} {text}" for name, _, text, _ in left_items)
+    gw_desc = ", ".join(f"{name} {text}" for name, _, text, _ in gw_items)
+    p99_desc = ", ".join(f"{name} {text}" for name, _, text, _ in p99_items)
+    desc = (
+        f"Verified TLS 1.3 benchmarks with 8 KiB dynamic-header responses (Ryzen 9 9950X3D, 3-run medians). "
+        f"Left panel compares HTTP/2 8x256 client CPU per request ({left_desc}). "
+        f"Right top panel compares HTTP/1.1 64-parallel gateway throughput ({gw_desc} req/s). "
+        f"Right bottom panel compares open-loop HTTP/2 p99 latency at 10,000 req/s ({p99_desc})."
+    )
+    footer = (
+        f"H2 8 KiB ties at {fmt_rate(h2_dyn8k['leyline'][0])} req/s"
+        f" · 20–39% less CPU in all 5 suites"
+    )
+    tid = theme["id"]
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="{tid}-title {tid}-desc" viewBox="0 0 920 328" width="920" height="328">',
+        f'  <title id="{tid}-title">Leyline verified TLS 1.3 client CPU, HTTP/1.1 gateway throughput, and open-loop p99 latency</title>',
+        f'  <desc id="{tid}-desc">{desc}</desc>',
+        "",
+        "  <!-- Card Background -->",
+        f'  <rect x="0.5" y="0.5" width="919" height="327" rx="8" fill="{theme["bg"]}" stroke="{theme["border"]}" stroke-opacity="{theme["border_op"]}"/>',
+        "",
+        "  <!-- Left Panel: API HTTP/2 Client CPU (8 KiB, 8x256) -->",
+        f'  <text x="24" y="32" fill="{theme["ink"]}" font-family="{SANS}" font-size="13.5" font-weight="600">API HTTP/2 client CPU (8 KiB, 8×256)</text>',
+        f'  <text x="444" y="32" fill="{theme["muted"]}" font-family="{MONO}" font-size="10.5" text-anchor="end">µs/req · lower is better</text>',
+        f'  <line x1="24" y1="44" x2="444" y2="44" stroke="{theme["divider"]}" stroke-opacity="{theme["divider_op"]}" stroke-width="1"/>',
+        "",
+        *bar_rows(
+            left_items,
+            label_x=106,
+            bar_x=116,
+            y0=64,
+            step=38,
+            height=26,
+            text_dy=17.5,
+            max_width=252,
+            theme=theme,
+            comment_fmt=lambda v: f"{v:.2f} us/req",
+        ),
+        "",
+        "  <!-- Center Divider -->",
+        f'  <line x1="468" y1="20" x2="468" y2="308" stroke="{theme["divider"]}" stroke-opacity="{theme["divider_op"]}" stroke-width="1"/>',
+        "",
+        "  <!-- Right Panel Top: HTTP/1.1 Gateway (8 KiB, 64 parallel) -->",
+        f'  <text x="492" y="32" fill="{theme["ink"]}" font-family="{SANS}" font-size="13.5" font-weight="600">HTTP/1.1 gateway (8 KiB, 64 parallel)</text>',
+        f'  <text x="896" y="32" fill="{theme["muted"]}" font-family="{MONO}" font-size="10.5" text-anchor="end">req/s · higher is better</text>',
+        f'  <line x1="492" y1="44" x2="896" y2="44" stroke="{theme["divider"]}" stroke-opacity="{theme["divider_op"]}" stroke-width="1"/>',
+        "",
+        *bar_rows(
+            gw_items,
+            label_x=566,
+            bar_x=576,
+            y0=58,
+            step=30,
+            height=22,
+            text_dy=15,
+            max_width=248,
+            theme=theme,
+            comment_fmt=lambda v: f"{int(v):,}",
+        ),
+        "",
+        "  <!-- Right Panel Bottom: Open-Loop HTTP/2 p99 at 10k req/s -->",
+        f'  <text x="492" y="198" fill="{theme["ink"]}" font-family="{SANS}" font-size="13.5" font-weight="600">Open-loop H2 p99 at 10k req/s (8 KiB)</text>',
+        f'  <text x="896" y="198" fill="{theme["muted"]}" font-family="{MONO}" font-size="10.5" text-anchor="end">µs · lower is better</text>',
+        f'  <line x1="492" y1="208" x2="896" y2="208" stroke="{theme["divider"]}" stroke-opacity="{theme["divider_op"]}" stroke-width="1"/>',
+        "",
+        *bar_rows(
+            p99_items,
+            label_x=566,
+            bar_x=576,
+            y0=218,
+            step=23,
+            height=18,
+            text_dy=12.5,
+            max_width=242,
+            theme=theme,
+            comment_fmt=lambda v: f"{int(v)} us",
+        ),
+        "",
+        "  <!-- Left Footer Note -->",
+        f'  <text x="24" y="295" fill="{theme["footer"]}" font-family="{MONO}" font-size="10.5">{footer}</text>',
+        "</svg>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def parse_paired_ratios(path: pathlib.Path, target_cell: str) -> dict[str, tuple[float, float]]:
     parent = path.parent
     stem = parent.name
@@ -453,17 +573,17 @@ def render_social_html(
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root {{
-    --paper: #1c1d1a;
-    --paper-2: #23241f;
-    --ink: #ece7dc;
-    --muted: #a9a49a;
-    --soft: #8a867d;
-    --rule: rgba(236, 231, 220, 0.14);
-    --rule-solid: rgba(236, 231, 220, 0.28);
-    --accent: #c9daa5;
-    --accent-tint: rgba(201, 218, 165, 0.13);
-    --bar-peer: rgba(169, 164, 154, 0.18);
-    --bar-peer-border: rgba(169, 164, 154, 0.38);
+    --paper: #ece7dc;
+    --paper-2: #e2dccf;
+    --ink: #1c1d1a;
+    --muted: #5c5a54;
+    --soft: #7d796f;
+    --rule: rgba(28, 29, 26, 0.14);
+    --rule-solid: rgba(28, 29, 26, 0.28);
+    --accent: #4c6422;
+    --accent-tint: rgba(95, 122, 46, 0.12);
+    --bar-peer: rgba(92, 90, 84, 0.13);
+    --bar-peer-border: rgba(92, 90, 84, 0.42);
   }}
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
@@ -509,7 +629,7 @@ def render_social_html(
     font-weight: 600;
     color: var(--accent);
     background: var(--accent-tint);
-    border: 1px solid rgba(201, 218, 165, 0.45);
+    border: 1px solid rgba(76, 100, 34, 0.45);
     border-radius: 4px;
     padding: 3px 9px;
     letter-spacing: 0.03em;
@@ -601,7 +721,7 @@ def render_social_html(
     padding: 13px 8px;
   }}
   td {{
-    border-bottom: 1px solid rgba(236, 231, 220, 0.07);
+    border-bottom: 1px solid rgba(28, 29, 26, 0.08);
     vertical-align: middle;
   }}
   tr:last-child td {{ border-bottom: none; }}
@@ -665,7 +785,7 @@ def render_social_html(
     font-weight: 600;
   }}
   tr.focal .bar-fill {{
-    background: rgba(201, 218, 165, 0.22);
+    background: rgba(95, 122, 46, 0.18);
     border: 1.5px solid var(--accent);
   }}
   tr.focal .bar-val,
@@ -806,15 +926,45 @@ def render_social_html(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--h2", type=pathlib.Path, required=True, help="Pooled general HTTP/2 table")
-    parser.add_argument("--browser", type=pathlib.Path, required=True, help="Pooled Chrome 146 HTTP/2 table")
-    parser.add_argument("--paced", type=pathlib.Path, required=True, help="Pooled open-loop HTTP/2 table")
-    parser.add_argument("--h1", type=pathlib.Path, required=True, help="Pooled general HTTP/1.1 table")
+    parser.add_argument("--v031-results", type=pathlib.Path, help="Results dir containing 2026-12-01-v031-* runs")
+    parser.add_argument("--v031-prefix", default="2026-12-01-v031", help="Run directory prefix for --v031-results")
+    parser.add_argument("--h2", type=pathlib.Path, help="Pooled general HTTP/2 table")
+    parser.add_argument("--browser", type=pathlib.Path, help="Pooled Chrome 146 HTTP/2 table")
+    parser.add_argument("--paced", type=pathlib.Path, help="Pooled open-loop HTTP/2 table")
+    parser.add_argument("--h1", type=pathlib.Path, help="Pooled general HTTP/1.1 table")
     parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("docs/assets"))
     parser.add_argument("--social-html", type=pathlib.Path, help="Optional 1200x675 social benchmark card HTML")
-    parser.add_argument("--version", default="v0.3.0", help="Version badge on the social card")
+    parser.add_argument("--version", default="v0.3.1", help="Version badge on the social card")
     parser.add_argument("--kani-proofs", type=int, help="Kani proof count (defaults to counting #[kani::proof] in crates/leyline/src)")
     args = parser.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.v031_results:
+        h2_dyn8k = parse_throughput_text(
+            pool_rows(args.v031_results, f"{args.v031_prefix}-realworld-r*-h2-dyn8k/rows.txt"),
+            "dyn8k",
+            "realworld-h2-dyn8k",
+        )
+        gw_h1 = parse_throughput_text(
+            pool_rows(args.v031_results, f"{args.v031_prefix}-gateway-r*-h1-gw8k/rows.txt"),
+            "gw8k",
+            "gateway-h1-gw8k",
+        )
+        paced_h2 = parse_paced_text(
+            pool_rows(args.v031_results, f"{args.v031_prefix}-realworld-r*-paced-h2-dyn8k/rows.txt"),
+            "cdyn8k",
+            "realworld-paced-h2-dyn8k",
+        )
+        svg = render_v031_svg(BONE_THEME, h2_dyn8k, gw_h1, paced_h2)
+        for fname in ("bench-light.svg", "bench-dark.svg"):
+            target = args.out_dir / fname
+            target.write_text(svg)
+            print(f"wrote {target}")
+        return
+
+    if not all((args.h2, args.browser, args.paced, args.h1)):
+        parser.error("pass either --v031-results or all of --h2, --browser, --paced, --h1")
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     kani_proofs = args.kani_proofs if args.kani_proofs is not None else count_kani_proofs(repo_root)
@@ -831,10 +981,10 @@ def main() -> None:
     cpu = {k: v[1] for k, v in paced_full.items()}
     h1 = {k: v[0] for k, v in h1_full.items()}
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    for name, theme in THEMES.items():
-        target = args.out_dir / f"bench-{name}.svg"
-        target.write_text(render_svg(theme, h2, browser, cpu, h1))
+    svg = render_svg(BONE_THEME, h2, browser, cpu, h1)
+    for fname in ("bench-light.svg", "bench-dark.svg"):
+        target = args.out_dir / fname
+        target.write_text(svg)
         print(f"wrote {target}")
 
     if args.social_html:
