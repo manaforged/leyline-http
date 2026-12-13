@@ -11,6 +11,11 @@ and publish as separate crates.
 
 ## Unreleased
 
+### Added
+
+- A Brave (Chromium 159) profile, `Browser::Brave159`, from captures of Brave
+  1.101.63 (Chromium 159) on macOS, Linux, and Windows.
+
 ### Changed
 
 - BoringSSL is pinned to `7968531`, the `boringssl_revision` in Chromium's DEPS
