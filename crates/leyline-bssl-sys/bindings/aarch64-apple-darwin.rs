@@ -302,11 +302,6 @@ pub const __MAC_15_2: i32 = 150200;
 pub const __MAC_15_3: i32 = 150300;
 pub const __MAC_15_4: i32 = 150400;
 pub const __MAC_15_5: i32 = 150500;
-pub const __MAC_15_6: i32 = 150600;
-pub const __MAC_16_0: i32 = 160000;
-pub const __MAC_26_0: i32 = 260000;
-pub const __MAC_26_1: i32 = 260100;
-pub const __MAC_26_2: i32 = 260200;
 pub const __IPHONE_2_0: i32 = 20000;
 pub const __IPHONE_2_1: i32 = 20100;
 pub const __IPHONE_2_2: i32 = 20200;
@@ -359,6 +354,7 @@ pub const __IPHONE_14_1: i32 = 140100;
 pub const __IPHONE_14_2: i32 = 140200;
 pub const __IPHONE_14_3: i32 = 140300;
 pub const __IPHONE_14_5: i32 = 140500;
+pub const __IPHONE_14_4: i32 = 140400;
 pub const __IPHONE_14_6: i32 = 140600;
 pub const __IPHONE_14_7: i32 = 140700;
 pub const __IPHONE_14_8: i32 = 140800;
@@ -393,11 +389,6 @@ pub const __IPHONE_18_2: i32 = 180200;
 pub const __IPHONE_18_3: i32 = 180300;
 pub const __IPHONE_18_4: i32 = 180400;
 pub const __IPHONE_18_5: i32 = 180500;
-pub const __IPHONE_18_6: i32 = 180600;
-pub const __IPHONE_19_0: i32 = 190000;
-pub const __IPHONE_26_0: i32 = 260000;
-pub const __IPHONE_26_1: i32 = 260100;
-pub const __IPHONE_26_2: i32 = 260200;
 pub const __WATCHOS_1_0: i32 = 10000;
 pub const __WATCHOS_2_0: i32 = 20000;
 pub const __WATCHOS_2_1: i32 = 20100;
@@ -453,11 +444,6 @@ pub const __WATCHOS_11_2: i32 = 110200;
 pub const __WATCHOS_11_3: i32 = 110300;
 pub const __WATCHOS_11_4: i32 = 110400;
 pub const __WATCHOS_11_5: i32 = 110500;
-pub const __WATCHOS_11_6: i32 = 110600;
-pub const __WATCHOS_12_0: i32 = 120000;
-pub const __WATCHOS_26_0: i32 = 260000;
-pub const __WATCHOS_26_1: i32 = 260100;
-pub const __WATCHOS_26_2: i32 = 260200;
 pub const __TVOS_9_0: i32 = 90000;
 pub const __TVOS_9_1: i32 = 90100;
 pub const __TVOS_9_2: i32 = 90200;
@@ -513,11 +499,6 @@ pub const __TVOS_18_2: i32 = 180200;
 pub const __TVOS_18_3: i32 = 180300;
 pub const __TVOS_18_4: i32 = 180400;
 pub const __TVOS_18_5: i32 = 180500;
-pub const __TVOS_18_6: i32 = 180600;
-pub const __TVOS_19_0: i32 = 190000;
-pub const __TVOS_26_0: i32 = 260000;
-pub const __TVOS_26_1: i32 = 260100;
-pub const __TVOS_26_2: i32 = 260200;
 pub const __BRIDGEOS_2_0: i32 = 20000;
 pub const __BRIDGEOS_3_0: i32 = 30000;
 pub const __BRIDGEOS_3_1: i32 = 30100;
@@ -551,10 +532,6 @@ pub const __BRIDGEOS_9_2: i32 = 90200;
 pub const __BRIDGEOS_9_3: i32 = 90300;
 pub const __BRIDGEOS_9_4: i32 = 90400;
 pub const __BRIDGEOS_9_5: i32 = 90500;
-pub const __BRIDGEOS_9_6: i32 = 90600;
-pub const __BRIDGEOS_10_0: i32 = 100000;
-pub const __BRIDGEOS_10_1: i32 = 100100;
-pub const __BRIDGEOS_10_2: i32 = 100200;
 pub const __DRIVERKIT_19_0: i32 = 190000;
 pub const __DRIVERKIT_20_0: i32 = 200000;
 pub const __DRIVERKIT_21_0: i32 = 210000;
@@ -575,10 +552,6 @@ pub const __DRIVERKIT_24_2: i32 = 240200;
 pub const __DRIVERKIT_24_3: i32 = 240300;
 pub const __DRIVERKIT_24_4: i32 = 240400;
 pub const __DRIVERKIT_24_5: i32 = 240500;
-pub const __DRIVERKIT_24_6: i32 = 240600;
-pub const __DRIVERKIT_25_0: i32 = 250000;
-pub const __DRIVERKIT_25_1: i32 = 250100;
-pub const __DRIVERKIT_25_2: i32 = 250200;
 pub const __VISIONOS_1_0: i32 = 10000;
 pub const __VISIONOS_1_1: i32 = 10100;
 pub const __VISIONOS_1_2: i32 = 10200;
@@ -589,11 +562,6 @@ pub const __VISIONOS_2_2: i32 = 20200;
 pub const __VISIONOS_2_3: i32 = 20300;
 pub const __VISIONOS_2_4: i32 = 20400;
 pub const __VISIONOS_2_5: i32 = 20500;
-pub const __VISIONOS_2_6: i32 = 20600;
-pub const __VISIONOS_3_0: i32 = 30000;
-pub const __VISIONOS_26_0: i32 = 260000;
-pub const __VISIONOS_26_1: i32 = 260100;
-pub const __VISIONOS_26_2: i32 = 260200;
 pub const MAC_OS_X_VERSION_10_0: i32 = 1000;
 pub const MAC_OS_X_VERSION_10_1: i32 = 1010;
 pub const MAC_OS_X_VERSION_10_2: i32 = 1020;
@@ -664,15 +632,10 @@ pub const MAC_OS_VERSION_15_2: i32 = 150200;
 pub const MAC_OS_VERSION_15_3: i32 = 150300;
 pub const MAC_OS_VERSION_15_4: i32 = 150400;
 pub const MAC_OS_VERSION_15_5: i32 = 150500;
-pub const MAC_OS_VERSION_15_6: i32 = 150600;
-pub const MAC_OS_VERSION_16_0: i32 = 160000;
-pub const MAC_OS_VERSION_26_0: i32 = 260000;
-pub const MAC_OS_VERSION_26_1: i32 = 260100;
-pub const MAC_OS_VERSION_26_2: i32 = 260200;
 pub const __AVAILABILITY_VERSIONS_VERSION_HASH: i32 = 93585900;
 pub const __AVAILABILITY_VERSIONS_VERSION_STRING: &[u8; 6] = b"Local\0";
 pub const __AVAILABILITY_FILE: &[u8; 23] = b"AvailabilityVersions.h\0";
-pub const __MAC_OS_X_VERSION_MAX_ALLOWED: i32 = 260200;
+pub const __MAC_OS_X_VERSION_MAX_ALLOWED: i32 = 150500;
 pub const __ENABLE_LEGACY_MAC_AVAILABILITY: i32 = 1;
 pub const __DARWIN_WCHAR_MIN: i32 = -2147483648;
 pub const _FORTIFY_SOURCE: i32 = 2;
@@ -716,7 +679,6 @@ pub const USE_CLANG_STDDEF: i32 = 0;
 pub const SIGEV_NONE: i32 = 0;
 pub const SIGEV_SIGNAL: i32 = 1;
 pub const SIGEV_THREAD: i32 = 3;
-pub const SIGEV_KEVENT: i32 = 4;
 pub const ILL_NOOP: i32 = 0;
 pub const ILL_ILLOPC: i32 = 1;
 pub const ILL_ILLTRP: i32 = 2;
@@ -838,7 +800,6 @@ pub const IOPOL_TYPE_VFS_IGNORE_PERMISSIONS: i32 = 7;
 pub const IOPOL_TYPE_VFS_SKIP_MTIME_UPDATE: i32 = 8;
 pub const IOPOL_TYPE_VFS_ALLOW_LOW_SPACE_WRITES: i32 = 9;
 pub const IOPOL_TYPE_VFS_DISALLOW_RW_FOR_O_EVTONLY: i32 = 10;
-pub const IOPOL_TYPE_VFS_ENTITLED_RESERVE_ACCESS: i32 = 14;
 pub const IOPOL_SCOPE_PROCESS: i32 = 0;
 pub const IOPOL_SCOPE_THREAD: i32 = 1;
 pub const IOPOL_SCOPE_DARWIN_BG: i32 = 2;
@@ -855,8 +816,6 @@ pub const IOPOL_ATIME_UPDATES_OFF: i32 = 1;
 pub const IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT: i32 = 0;
 pub const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: i32 = 1;
 pub const IOPOL_MATERIALIZE_DATALESS_FILES_ON: i32 = 2;
-pub const IOPOL_MATERIALIZE_DATALESS_FILES_ORIG: i32 = 4;
-pub const IOPOL_MATERIALIZE_DATALESS_FILES_BASIC_MASK: i32 = 3;
 pub const IOPOL_VFS_STATFS_NO_DATA_VOLUME_DEFAULT: i32 = 0;
 pub const IOPOL_VFS_STATFS_FORCE_NO_DATA_VOLUME: i32 = 1;
 pub const IOPOL_VFS_TRIGGER_RESOLVE_DEFAULT: i32 = 0;
@@ -874,8 +833,6 @@ pub const IOPOL_VFS_DISALLOW_RW_FOR_O_EVTONLY_DEFAULT: i32 = 0;
 pub const IOPOL_VFS_DISALLOW_RW_FOR_O_EVTONLY_ON: i32 = 1;
 pub const IOPOL_VFS_NOCACHE_WRITE_FS_BLKSIZE_DEFAULT: i32 = 0;
 pub const IOPOL_VFS_NOCACHE_WRITE_FS_BLKSIZE_ON: i32 = 1;
-pub const IOPOL_VFS_ENTITLED_RESERVE_ACCESS_OFF: i32 = 0;
-pub const IOPOL_VFS_ENTITLED_RESERVE_ACCESS_ON: i32 = 1;
 pub const WNOHANG: i32 = 1;
 pub const WUNTRACED: i32 = 2;
 pub const WCOREFLAG: i32 = 128;
@@ -899,7 +856,6 @@ pub const BYTE_ORDER: i32 = 1234;
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_SUCCESS: i32 = 0;
 pub const RAND_MAX: i32 = 2147483647;
-pub const _MALLOC_TYPE_MALLOC_BACKDEPLOY_PUBLIC: i32 = 1;
 pub const __DARWIN_FD_SETSIZE: i32 = 1024;
 pub const __DARWIN_NBBY: i32 = 8;
 pub const NBBY: i32 = 8;
@@ -922,7 +878,7 @@ pub const TARGET_CPU_SPARC: i32 = 0;
 pub const TARGET_CPU_ALPHA: i32 = 0;
 pub const OPENSSL_VERSION_NUMBER: i32 = 269488255;
 pub const SSLEAY_VERSION_NUMBER: i32 = 269488255;
-pub const BORINGSSL_API_VERSION: i32 = 44;
+pub const BORINGSSL_API_VERSION: i32 = 45;
 pub const AES_ENCRYPT: i32 = 1;
 pub const AES_DECRYPT: i32 = 0;
 pub const AES_MAXNR: i32 = 14;
@@ -934,7 +890,6 @@ pub const RENAME_SWAP: i32 = 2;
 pub const RENAME_EXCL: i32 = 4;
 pub const RENAME_RESERVED1: i32 = 8;
 pub const RENAME_NOFOLLOW_ANY: i32 = 16;
-pub const RENAME_RESOLVE_BENEATH: i32 = 32;
 pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
 pub const SEEK_END: i32 = 2;
@@ -4156,6 +4111,10 @@ pub const NID_ffdhe3072: i32 = 65793;
 pub const SN_pe_mtcCertificationAuthority_SHA256: &[u8; 36] =
     b"pe-mtcCertificationAuthority-SHA256\0";
 pub const NID_pe_mtcCertificationAuthority_SHA256: i32 = 978;
+pub const SN_alg_unsigned: &[u8; 13] = b"alg-unsigned\0";
+pub const NID_alg_unsigned: i32 = 979;
+pub const SN_rdna_unsigned: &[u8; 14] = b"rdna-unsigned\0";
+pub const NID_rdna_unsigned: i32 = 980;
 pub const EVP_PKEY_NONE: i32 = 0;
 pub const EVP_PKEY_RSA: i32 = 6;
 pub const EVP_PKEY_RSA_PSS: i32 = 912;
@@ -4171,6 +4130,9 @@ pub const EVP_PKEY_ML_DSA_87: i32 = 969;
 pub const EVP_PKEY_ML_KEM_768: i32 = 970;
 pub const EVP_PKEY_ML_KEM_1024: i32 = 966;
 pub const EVP_PKEY_XWING: i32 = 972;
+pub const EVP_PKEY_SLH_DSA_SHA2_128S: i32 = 973;
+pub const EVP_PKEY_SLH_DSA_SHAKE_256F: i32 = 974;
+pub const EVP_PKEY_SLH_DSA_SHA2_128S_WITH_SHA256: i32 = 975;
 pub const EVP_PKEY_RSA2: i32 = 19;
 pub const EVP_PKEY_X448: i32 = 961;
 pub const EVP_PKEY_ED448: i32 = 960;
@@ -4475,7 +4437,6 @@ pub const X509_V_FLAG_USE_CHECK_TIME: i32 = 2;
 pub const X509_V_FLAG_CRL_CHECK: i32 = 4;
 pub const X509_V_FLAG_CRL_CHECK_ALL: i32 = 8;
 pub const X509_V_FLAG_IGNORE_CRITICAL: i32 = 16;
-pub const X509_V_FLAG_X509_STRICT: i32 = 0;
 pub const X509_V_FLAG_ALLOW_PROXY_CERTS: i32 = 64;
 pub const X509_V_FLAG_POLICY_CHECK: i32 = 128;
 pub const X509_V_FLAG_EXPLICIT_POLICY: i32 = 256;
@@ -4484,13 +4445,15 @@ pub const X509_V_FLAG_INHIBIT_MAP: i32 = 1024;
 pub const X509_V_FLAG_NOTIFY_POLICY: i32 = 2048;
 pub const X509_V_FLAG_EXTENDED_CRL_SUPPORT: i32 = 4096;
 pub const X509_V_FLAG_USE_DELTAS: i32 = 8192;
+pub const X509_V_FLAG_PARTIAL_CHAIN: i32 = 524288;
+pub const X509_V_FLAG_NO_CHECK_TIME: i32 = 2097152;
+pub const X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07: i32 = 4194304;
+pub const X509_V_FLAG_ALLOW_TIMEZONE_OFFSET: i32 = 16777216;
+pub const X509_V_FLAG_ALLOW_SHA1: i32 = 33554432;
+pub const X509_V_FLAG_X509_STRICT: i32 = 0;
 pub const X509_V_FLAG_CHECK_SS_SIGNATURE: i32 = 0;
 pub const X509_V_FLAG_TRUSTED_FIRST: i32 = 0;
-pub const X509_V_FLAG_PARTIAL_CHAIN: i32 = 524288;
 pub const X509_V_FLAG_NO_ALT_CHAINS: i32 = 0;
-pub const X509_V_FLAG_NO_CHECK_TIME: i32 = 2097152;
-pub const X509_V_FLAG_ALLOW_TIMEZONE_OFFSET: i32 = 16777216;
-pub const X509_V_FLAG_USE_MTC_DRAFT_PLANTS_07: i32 = 4194304;
 pub const X509_CHECK_FLAG_NO_WILDCARDS: i32 = 2;
 pub const X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: i32 = 32;
 pub const X509_PURPOSE_SSL_CLIENT: i32 = 1;
@@ -9242,6 +9205,7 @@ const _: () = {
         [::std::mem::offset_of!(cast_key_st, short_key) - 128usize];
 };
 pub type CAST_KEY = cast_key_st;
+pub type __gnuc_va_list = __builtin_va_list;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct sha256_state_st {
@@ -9386,7 +9350,6 @@ impl Default for sha_state_st {
         }
     }
 }
-pub type __gnuc_va_list = __builtin_va_list;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CRYPTO_dynlock {
@@ -9673,22 +9636,16 @@ impl Default for evp_hpke_ctx_st {
 #[derive(Debug, Copy, Clone)]
 pub struct evp_hpke_key_st {
     pub kem: *const EVP_HPKE_KEM,
-    pub private_key: [u8; 64usize],
-    pub public_key: [u8; 1568usize],
     pub pkey: *mut EVP_PKEY,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of evp_hpke_key_st"][::std::mem::size_of::<evp_hpke_key_st>() - 1648usize];
+    ["Size of evp_hpke_key_st"][::std::mem::size_of::<evp_hpke_key_st>() - 16usize];
     ["Alignment of evp_hpke_key_st"][::std::mem::align_of::<evp_hpke_key_st>() - 8usize];
     ["Offset of field: evp_hpke_key_st::kem"]
         [::std::mem::offset_of!(evp_hpke_key_st, kem) - 0usize];
-    ["Offset of field: evp_hpke_key_st::private_key"]
-        [::std::mem::offset_of!(evp_hpke_key_st, private_key) - 8usize];
-    ["Offset of field: evp_hpke_key_st::public_key"]
-        [::std::mem::offset_of!(evp_hpke_key_st, public_key) - 72usize];
     ["Offset of field: evp_hpke_key_st::pkey"]
-        [::std::mem::offset_of!(evp_hpke_key_st, pkey) - 1640usize];
+        [::std::mem::offset_of!(evp_hpke_key_st, pkey) - 8usize];
 };
 impl Default for evp_hpke_key_st {
     fn default() -> Self {
@@ -14017,6 +13974,13 @@ unsafe extern "C" {
             unsafe extern "C" fn(arg1: *mut ::std::os::raw::c_void) -> ::std::os::raw::c_int,
         >,
     ) -> *mut FILE;
+    pub fn __sprintf_chk(
+        arg1: *mut ::std::os::raw::c_char,
+        arg2: ::std::os::raw::c_int,
+        arg3: usize,
+        arg4: *const ::std::os::raw::c_char,
+        ...
+    ) -> ::std::os::raw::c_int;
     pub fn __snprintf_chk(
         arg1: *mut ::std::os::raw::c_char,
         __maxlen: usize,
@@ -14025,23 +13989,16 @@ unsafe extern "C" {
         arg4: *const ::std::os::raw::c_char,
         ...
     ) -> ::std::os::raw::c_int;
-    pub fn __vsnprintf_chk(
+    pub fn __vsprintf_chk(
         arg1: *mut ::std::os::raw::c_char,
-        __maxlen: usize,
         arg2: ::std::os::raw::c_int,
         arg3: usize,
         arg4: *const ::std::os::raw::c_char,
         arg5: va_list,
     ) -> ::std::os::raw::c_int;
-    pub fn __sprintf_chk(
+    pub fn __vsnprintf_chk(
         arg1: *mut ::std::os::raw::c_char,
-        arg2: ::std::os::raw::c_int,
-        arg3: usize,
-        arg4: *const ::std::os::raw::c_char,
-        ...
-    ) -> ::std::os::raw::c_int;
-    pub fn __vsprintf_chk(
-        arg1: *mut ::std::os::raw::c_char,
+        __maxlen: usize,
         arg2: ::std::os::raw::c_int,
         arg3: usize,
         arg4: *const ::std::os::raw::c_char,
@@ -15405,6 +15362,12 @@ unsafe extern "C" {
     pub fn ASN1_STRING_get_length(str_: *const ASN1_STRING) -> usize;
     #[link_name = "\u{1}_LEYLINE_ASN1_STRING_cmp"]
     pub fn ASN1_STRING_cmp(a: *const ASN1_STRING, b: *const ASN1_STRING) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_ASN1_STRING_set1_data"]
+    pub fn ASN1_STRING_set1_data(
+        str_: *mut ASN1_STRING,
+        data: *const u8,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_ASN1_STRING_set"]
     pub fn ASN1_STRING_set(
         str_: *mut ASN1_STRING,
@@ -16191,88 +16154,6 @@ unsafe extern "C" {
         out: *mut u8,
         out_len: *mut usize,
     ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA224_Init"]
-    pub fn SHA224_Init(sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA224_Update"]
-    pub fn SHA224_Update(
-        sha: *mut SHA256_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA224_Final"]
-    pub fn SHA224_Final(out: *mut u8, sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA224"]
-    pub fn SHA224(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA256_Init"]
-    pub fn SHA256_Init(sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA256_Update"]
-    pub fn SHA256_Update(
-        sha: *mut SHA256_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA256_Final"]
-    pub fn SHA256_Final(out: *mut u8, sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA256"]
-    pub fn SHA256(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA256_Transform"]
-    pub fn SHA256_Transform(sha: *mut SHA256_CTX, block: *const u8);
-    #[link_name = "\u{1}_LEYLINE_SHA256_TransformBlocks"]
-    pub fn SHA256_TransformBlocks(state: *mut u32, data: *const u8, num_blocks: usize);
-    #[link_name = "\u{1}_LEYLINE_SHA384_Init"]
-    pub fn SHA384_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA384_Update"]
-    pub fn SHA384_Update(
-        sha: *mut SHA512_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA384_Final"]
-    pub fn SHA384_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA384"]
-    pub fn SHA384(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA512_Init"]
-    pub fn SHA512_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512_Update"]
-    pub fn SHA512_Update(
-        sha: *mut SHA512_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512_Final"]
-    pub fn SHA512_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512"]
-    pub fn SHA512(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA512_Transform"]
-    pub fn SHA512_Transform(sha: *mut SHA512_CTX, block: *const u8);
-    #[link_name = "\u{1}_LEYLINE_SHA512_256_Init"]
-    pub fn SHA512_256_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512_256_Update"]
-    pub fn SHA512_256_Update(
-        sha: *mut SHA512_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512_256_Final"]
-    pub fn SHA512_256_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA512_256"]
-    pub fn SHA512_256(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA1_Init"]
-    pub fn SHA1_Init(sha: *mut SHA_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA1_Update"]
-    pub fn SHA1_Update(
-        sha: *mut SHA_CTX,
-        data: *const ::std::os::raw::c_void,
-        len: usize,
-    ) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA1_Final"]
-    pub fn SHA1_Final(out: *mut u8, sha: *mut SHA_CTX) -> ::std::os::raw::c_int;
-    #[link_name = "\u{1}_LEYLINE_SHA1"]
-    pub fn SHA1(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
-    #[link_name = "\u{1}_LEYLINE_SHA1_Transform"]
-    pub fn SHA1_Transform(sha: *mut SHA_CTX, block: *const u8);
-    #[link_name = "\u{1}_LEYLINE_CRYPTO_fips_186_2_prf"]
-    pub fn CRYPTO_fips_186_2_prf(out: *mut u8, out_len: usize, xkey: *const u8);
     #[link_name = "\u{1}_LEYLINE_OPENSSL_malloc"]
     pub fn OPENSSL_malloc(size: usize) -> *mut ::std::os::raw::c_void;
     #[link_name = "\u{1}_LEYLINE_OPENSSL_zalloc"]
@@ -16406,6 +16287,76 @@ unsafe extern "C" {
     pub fn OPENSSL_secure_malloc(size: usize) -> *mut ::std::os::raw::c_void;
     #[link_name = "\u{1}_LEYLINE_OPENSSL_secure_clear_free"]
     pub fn OPENSSL_secure_clear_free(ptr: *mut ::std::os::raw::c_void, len: usize);
+    #[link_name = "\u{1}_LEYLINE_SHA224_Init"]
+    pub fn SHA224_Init(sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA224_Update"]
+    pub fn SHA224_Update(
+        sha: *mut SHA256_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA224_Final"]
+    pub fn SHA224_Final(out: *mut u8, sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA256_Init"]
+    pub fn SHA256_Init(sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA256_Update"]
+    pub fn SHA256_Update(
+        sha: *mut SHA256_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA256_Final"]
+    pub fn SHA256_Final(out: *mut u8, sha: *mut SHA256_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA256_Transform"]
+    pub fn SHA256_Transform(sha: *mut SHA256_CTX, block: *const u8);
+    #[link_name = "\u{1}_LEYLINE_SHA256_TransformBlocks"]
+    pub fn SHA256_TransformBlocks(state: *mut u32, data: *const u8, num_blocks: usize);
+    #[link_name = "\u{1}_LEYLINE_SHA384_Init"]
+    pub fn SHA384_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA384_Update"]
+    pub fn SHA384_Update(
+        sha: *mut SHA512_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA384_Final"]
+    pub fn SHA384_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_Init"]
+    pub fn SHA512_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_Update"]
+    pub fn SHA512_Update(
+        sha: *mut SHA512_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_Final"]
+    pub fn SHA512_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_Transform"]
+    pub fn SHA512_Transform(sha: *mut SHA512_CTX, block: *const u8);
+    #[link_name = "\u{1}_LEYLINE_SHA512_256_Init"]
+    pub fn SHA512_256_Init(sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_256_Update"]
+    pub fn SHA512_256_Update(
+        sha: *mut SHA512_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA512_256_Final"]
+    pub fn SHA512_256_Final(out: *mut u8, sha: *mut SHA512_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA1_Init"]
+    pub fn SHA1_Init(sha: *mut SHA_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA1_Update"]
+    pub fn SHA1_Update(
+        sha: *mut SHA_CTX,
+        data: *const ::std::os::raw::c_void,
+        len: usize,
+    ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA1_Final"]
+    pub fn SHA1_Final(out: *mut u8, sha: *mut SHA_CTX) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_SHA1_Transform"]
+    pub fn SHA1_Transform(sha: *mut SHA_CTX, block: *const u8);
+    #[link_name = "\u{1}_LEYLINE_CRYPTO_fips_186_2_prf"]
+    pub fn CRYPTO_fips_186_2_prf(out: *mut u8, out_len: usize, xkey: *const u8);
     #[link_name = "\u{1}_LEYLINE_CRYPTO_num_locks"]
     pub fn CRYPTO_num_locks() -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_CRYPTO_set_locking_callback"]
@@ -18761,6 +18712,12 @@ unsafe extern "C" {
     pub fn EVP_pkey_ml_dsa_65() -> *const EVP_PKEY_ALG;
     #[link_name = "\u{1}_LEYLINE_EVP_pkey_ml_dsa_87"]
     pub fn EVP_pkey_ml_dsa_87() -> *const EVP_PKEY_ALG;
+    #[link_name = "\u{1}_LEYLINE_EVP_pkey_slh_dsa_sha2_128s"]
+    pub fn EVP_pkey_slh_dsa_sha2_128s() -> *const EVP_PKEY_ALG;
+    #[link_name = "\u{1}_LEYLINE_EVP_pkey_slh_dsa_sha2_128s_with_sha256"]
+    pub fn EVP_pkey_slh_dsa_sha2_128s_with_sha256() -> *const EVP_PKEY_ALG;
+    #[link_name = "\u{1}_LEYLINE_EVP_pkey_slh_dsa_shake_256f"]
+    pub fn EVP_pkey_slh_dsa_shake_256f() -> *const EVP_PKEY_ALG;
     #[link_name = "\u{1}_LEYLINE_EVP_pkey_ml_kem_768"]
     pub fn EVP_pkey_ml_kem_768() -> *const EVP_PKEY_ALG;
     #[link_name = "\u{1}_LEYLINE_EVP_pkey_ml_kem_1024"]
@@ -19276,6 +19233,12 @@ unsafe extern "C" {
         ctx: *mut EVP_PKEY_CTX,
         nid: ::std::os::raw::c_int,
     ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_EVP_marshal_public_key_with_ec_point_format"]
+    pub fn EVP_marshal_public_key_with_ec_point_format(
+        cbb: *mut CBB,
+        key: *const EVP_PKEY,
+        format: point_conversion_form_t,
+    ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_EVP_PKEY_CTX_set_dh_pad"]
     pub fn EVP_PKEY_CTX_set_dh_pad(
         ctx: *mut EVP_PKEY_CTX,
@@ -19674,6 +19637,8 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_CBS_is_unsigned_asn1_integer"]
     pub fn CBS_is_unsigned_asn1_integer(cbs: *const CBS) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_CBS_is_valid_asn1_set_of"]
+    pub fn CBS_is_valid_asn1_set_of(cbs: *const CBS) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_CBS_is_valid_asn1_oid"]
     pub fn CBS_is_valid_asn1_oid(cbs: *const CBS) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_CBS_asn1_oid_to_text"]
@@ -20583,6 +20548,8 @@ unsafe extern "C" {
         pkey: *const EVP_PKEY,
         md: *const EVP_MD,
     ) -> ::std::os::raw::c_int;
+    #[link_name = "\u{1}_LEYLINE_X509_set_unsigned"]
+    pub fn X509_set_unsigned(x509: *mut X509) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_X509_sign_ctx"]
     pub fn X509_sign_ctx(x509: *mut X509, ctx: *mut EVP_MD_CTX) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_i2d_re_X509_tbs"]
@@ -25169,7 +25136,7 @@ unsafe extern "C" {
         arg: *mut ::std::os::raw::c_void,
     ) -> ::std::os::raw::c_int;
     #[link_name = "\u{1}_LEYLINE_SSL_set_SSL_CTX"]
-    pub fn SSL_set_SSL_CTX(ssl: *mut SSL, ctx: *mut SSL_CTX) -> *mut SSL_CTX;
+    pub fn SSL_set_SSL_CTX(ssl: *mut SSL, ctx: *const SSL_CTX) -> *mut SSL_CTX;
     #[link_name = "\u{1}_LEYLINE_SSL_CTX_set_alpn_protos"]
     pub fn SSL_CTX_set_alpn_protos(
         ctx: *mut SSL_CTX,
