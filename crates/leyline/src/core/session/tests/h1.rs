@@ -362,3 +362,93 @@ async fn json_builder_returns_error_instead_of_panicking() {
         .unwrap_err();
     assert_eq!(err.cause(), Kind::Json);
 }
+
+#[tokio::test]
+async fn h1_head_cache_distinguishes_head_from_get_on_same_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 4096];
+        for i in 0..3 {
+            let n = stream.read(&mut buf).await.expect("read req");
+            assert!(n > 0, "expected request {i}");
+            let req = std::str::from_utf8(&buf[..n]).expect("utf8 req");
+            if req.starts_with("HEAD ") {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+                    .await
+                    .expect("write head resp");
+            } else {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+                    .await
+                    .expect("write get resp");
+            }
+        }
+    });
+
+    let session = Session::builder()
+        .protocol(crate::Protocol::Http1)
+        .proxy(crate::Proxy::new().env(false))
+        .build()
+        .expect("session");
+    let url = format!("http://{addr}/item");
+    for _ in 0..2 {
+        let resp = session.head(&url).send().await.expect("head");
+        assert_eq!(resp.status(), 200);
+        assert!(resp.bytes().await.expect("head body").is_empty());
+    }
+    let resp = session.get(&url).send().await.expect("get");
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.bytes().await.expect("get body").as_ref(), b"hello");
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn h1_head_cache_handles_1xx_before_cached_final_head() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 4096];
+        for i in 0..3 {
+            let n = stream.read(&mut buf).await.expect("read req");
+            assert!(n > 0, "expected request {i}");
+            if i == 2 {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+                    )
+                    .await
+                    .expect("write 100 + 200 resp");
+            } else {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+                    .await
+                    .expect("write 200 resp");
+            }
+        }
+    });
+
+    let session = Session::builder()
+        .protocol(crate::Protocol::Http1)
+        .proxy(crate::Proxy::new().env(false))
+        .build()
+        .expect("session");
+    let url = format!("http://{addr}/item");
+    for i in 0..3 {
+        let resp = session.get(&url).send().await.expect("get");
+        assert_eq!(resp.status(), 200, "request {i}");
+        assert_eq!(resp.bytes().await.expect("body").as_ref(), b"hello");
+    }
+    server.await.expect("server");
+}

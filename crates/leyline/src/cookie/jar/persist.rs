@@ -76,6 +76,7 @@ impl<'de> Deserialize<'de> for Jar {
             for cookie in cookies.into_iter().filter(|c| !c.is_expired()) {
                 inner.insert_loaded(cookie);
             }
+            jar.sync_total(inner.total);
         }
         Ok(jar)
     }

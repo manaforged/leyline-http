@@ -1,8 +1,8 @@
 use super::Session;
 use crate::core::BodyRules;
-use crate::core::request::Draft;
+use crate::core::request::DraftBox;
 use crate::core::response::Response;
-use crate::core::shutdown::{Shutdown, Wake};
+use crate::core::shutdown::WaitSlot;
 use crate::deadline::{Deadline, Timeout, Timer};
 use crate::error::{Error, Kind, Result};
 use crate::trace;
@@ -21,29 +21,53 @@ impl Session {
         )
     }
 
+    pub(crate) fn attempt_owned(self, attempt: DraftBox) -> Guarded {
+        let timer = attempt.deadline().timer();
+        let std_now = std::time::Instant::now();
+        let span = if tracing::enabled!(tracing::Level::DEBUG) {
+            let url_arc = attempt.url();
+            tracing::debug_span!(
+                "session.execute",
+                http.method = attempt.method().as_str(),
+                http.url = redact(url_arc.as_deref().map_or("", url::Url::as_str)),
+                pool.hit = tracing::field::Empty,
+            )
+        } else {
+            tracing::Span::none()
+        };
+        let effective_protocol = attempt
+            .carry
+            .protocol
+            .unwrap_or(self.inner.inputs.protocol_policy);
+        let fut = match self.try_fast_h2(attempt, effective_protocol, std_now) {
+            Ok(fast) => AttemptInner::FastH2 { fut: fast },
+            Err(attempt) => match self.try_fast_h1(attempt, effective_protocol, std_now) {
+                Ok(fast) => AttemptInner::FastH1 { fut: fast },
+                Err(attempt) => AttemptInner::Slow {
+                    fut: self.execute_fallback(attempt, effective_protocol, None),
+                },
+            },
+        };
+        let stop = match &timer {
+            Some(Timer::Coarse(at)) => WaitSlot::coarse(*at),
+            _ => WaitSlot::new(),
+        };
+        Guarded {
+            session: self,
+            stop,
+            fut,
+            timer,
+            span,
+        }
+    }
+
     pub(crate) fn attempt(
         &self,
-        attempt: Box<Draft>,
+        attempt: DraftBox,
     ) -> impl std::future::Future<Output = Result<Response>> + '_ {
-        let timer = attempt.deadline().timer();
-        let span = tracing::debug_span!(
-            "session.execute",
-            http.method = attempt.method().as_str(),
-            http.url = redact(attempt.url().map_or("", url::Url::as_str)),
-            pool.hit = tracing::field::Empty,
-        );
-        let fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Response>> + Send + '_>,
-        > = Box::pin(self.execute_inner(attempt));
         trace::scope(
             self.inner.inputs.trace.as_ref(),
-            Guarded {
-                shutdown: &self.inner.shutdown,
-                stop: self.inner.shutdown.wait(),
-                fut,
-                timer,
-                span,
-            },
+            self.clone().attempt_owned(attempt),
         )
     }
 
@@ -162,59 +186,118 @@ where
 }
 
 pin_project_lite::pin_project! {
-    struct Guarded<'a, F> {
-        shutdown: &'a std::sync::Arc<Shutdown>,
+    #[project = AttemptInnerProj]
+    enum AttemptInner {
+        FastH2 {
+            #[pin]
+            fut: super::execute::FastH2,
+        },
+        FastH1 {
+            #[pin]
+            fut: super::execute::FastH1,
+        },
+        Slow {
+            #[pin]
+            fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send>>,
+        },
+    }
+}
+
+impl AttemptInner {
+    fn poll_with_expiry(
+        mut self: std::pin::Pin<&mut Self>,
+        session: &Session,
+        cx: &mut std::task::Context<'_>,
+        at: Option<tokio::time::Instant>,
+    ) -> std::task::Poll<Result<Response>> {
+        loop {
+            match self.as_mut().project() {
+                AttemptInnerProj::FastH2 { fut } => match fut.poll_step(session, cx) {
+                    super::execute::FastPoll::Ready(out) => return std::task::Poll::Ready(out),
+                    super::execute::FastPoll::Pending => return std::task::Poll::Pending,
+                    super::execute::FastPoll::Fallback(fallback) => {
+                        self.set(AttemptInner::Slow { fut: fallback });
+                    }
+                },
+                AttemptInnerProj::FastH1 { fut } => match fut.poll_step(session, cx) {
+                    super::execute::FastPoll::Ready(out) => return std::task::Poll::Ready(out),
+                    super::execute::FastPoll::Pending => return std::task::Poll::Pending,
+                    super::execute::FastPoll::Fallback(fallback) => {
+                        self.set(AttemptInner::Slow { fut: fallback });
+                    }
+                },
+                AttemptInnerProj::Slow { fut } => {
+                    return crate::deadline::expiring(at, || fut.poll(cx));
+                }
+            }
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    pub(crate) struct Guarded {
+        session: Session,
+        stop: WaitSlot,
         #[pin]
-        stop: crate::core::shutdown::Wait<'a>,
-        #[pin]
-        fut: F,
+        fut: AttemptInner,
         timer: Option<Timer>,
         span: tracing::Span,
     }
 }
 
-impl<F> std::future::Future for Guarded<'_, F>
-where
-    F: std::future::Future<Output = Result<Response>>,
-{
+impl Guarded {
+    #[inline]
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl std::future::Future for Guarded {
     type Output = Result<Response>;
 
     fn poll(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<Response>> {
-        let mut this = self.project();
+        let this = self.project();
+        let shutdown = &this.session.inner.shutdown;
         let at = this.timer.as_ref().map(Timer::deadline);
-        let out = if this.stop.shutdown().is_stopped() {
+        let out = if shutdown.is_stopped() {
             Err(Error::shut_down())
-        } else if let std::task::Poll::Ready(out) =
-            crate::deadline::expiring(at, || this.span.in_scope(|| this.fut.poll(cx)))
-        {
+        } else if let std::task::Poll::Ready(out) = if this.span.is_disabled() {
+            this.fut.poll_with_expiry(this.session, cx, at)
+        } else {
+            this.span
+                .in_scope(|| this.fut.poll_with_expiry(this.session, cx, at))
+        } {
             out
         } else {
-            loop {
-                match this.timer.as_mut() {
-                    Some(Timer::Exact(sleep)) => {
-                        if sleep.as_mut().poll(cx).is_ready() {
-                            break Err(Error::new(Kind::Timeout));
+            let timed_out = match this.timer.as_mut() {
+                Some(Timer::Exact(sleep)) => sleep.as_mut().poll(cx).is_ready(),
+                Some(Timer::Coarse(at)) => tokio::time::Instant::now() >= *at,
+                None => false,
+            };
+            if timed_out {
+                Err(Error::new(Kind::Timeout))
+            } else {
+                match this.stop.poll_wake(shutdown, cx) {
+                    std::task::Poll::Ready(()) => Err(Error::shut_down()),
+                    std::task::Poll::Pending => {
+                        if matches!(this.timer.as_ref(), Some(Timer::Coarse(_))) {
+                            shutdown.note_coarse(this.stop.shard(), this.stop.deadline_ms());
                         }
+                        return std::task::Poll::Pending;
                     }
-                    Some(Timer::Coarse(at)) => {
-                        if tokio::time::Instant::now() >= *at {
-                            break Err(Error::new(Kind::Timeout));
-                        }
-                        this.shutdown.note_coarse();
-                    }
-                    None => {}
-                }
-                match this.stop.as_mut().poll_wake(cx) {
-                    std::task::Poll::Ready(Wake::Stopped) => break Err(Error::shut_down()),
-                    std::task::Poll::Ready(Wake::Tick) => continue,
-                    std::task::Poll::Pending => return std::task::Poll::Pending,
                 }
             }
         };
-        trace::done(out.as_ref().map(|_| ()));
+        if this.session.traces() {
+            trace::done(out.as_ref().map(|_| ()));
+        }
         std::task::Poll::Ready(out)
     }
 }
+
+#[cfg(test)]
+#[path = "guard_tests.rs"]
+mod tests;

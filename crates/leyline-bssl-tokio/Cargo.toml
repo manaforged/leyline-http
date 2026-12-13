@@ -1,6 +1,6 @@
 [package]
 name = "leyline-bssl-tokio"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.96"
 authors = [
@@ -16,9 +16,13 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/manaforged/leyline-http"
 
 [dependencies]
-leyline-bssl = { path = "../leyline-bssl", version = "=0.3.0" }
-leyline-bssl-sys = { path = "../leyline-bssl-sys", version = "=0.3.0" }
+leyline-bssl = { path = "../leyline-bssl", version = "=0.3.1" }
+leyline-bssl-sys = { path = "../leyline-bssl-sys", version = "=0.3.1" }
 tokio = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tokio = { version = "1", features = ["net"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

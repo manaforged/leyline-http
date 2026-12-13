@@ -14,7 +14,12 @@ if (proto != "h1" && proto != "h2")
 var version = proto == "h1" ? HttpVersion.Version11 : HttpVersion.Version20;
 
 var caPath = Environment.GetEnvironmentVariable("CMP_CA");
-X509Certificate2? ca = caPath is null ? null : X509CertificateLoader.LoadCertificateFromFile(caPath);
+if (string.IsNullOrEmpty(caPath))
+{
+    Console.Error.WriteLine("CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script");
+    return 2;
+}
+var ca = X509CertificateLoader.LoadCertificateFromFile(caPath);
 
 var bodyEnv = Environment.GetEnvironmentVariable("CMP_BODY");
 byte[] expected = bodyEnv is null
@@ -27,7 +32,6 @@ var pool = Math.Max(64, args.Length > 4 && args[1] != "equiv" ? int.Parse(args[4
 
 bool Validate(object sender, X509Certificate? cert, X509Chain? _, SslPolicyErrors errors)
 {
-    if (ca is null) return true;
     if (cert is not X509Certificate2 leaf || errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch)) return false;
     using var chain = new X509Chain();
     chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;

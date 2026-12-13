@@ -57,7 +57,7 @@ impl Template {
         let first_url = first
             .draft
             .url()
-            .map(|u| Url::clone(&first.session.hsts_upgrade(&std::sync::Arc::new(u.clone()))));
+            .map(|u| Url::clone(&first.session.hsts_upgrade(&u)));
         Self {
             session: first.session.clone(),
             first: first_url,
@@ -76,7 +76,7 @@ impl Template {
         let mut next = RequestBuilder::new(
             &self.session,
             Method::GET,
-            Some(std::sync::Arc::new(url.clone())),
+            Some(std::sync::Arc::new(url.clone()).into()),
         );
         let preset = next.draft.carry.preset;
         next.draft.carry = self.carry.clone();

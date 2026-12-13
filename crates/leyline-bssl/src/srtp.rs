@@ -22,11 +22,13 @@ impl Stackable for SrtpProtectionProfile {
 impl SrtpProtectionProfileRef {
     #[must_use]
     pub fn id(&self) -> SrtpProfileId {
+        // SAFETY: `self.as_ptr()` points at one of BoringSSL's static SRTP profile entries, never freed.
         SrtpProfileId::from_raw(unsafe { (*self.as_ptr()).id })
     }
 
     #[must_use]
     pub fn name(&self) -> &'static str {
+        // SAFETY: the profile is a static BoringSSL entry whose `name` is a static NUL-terminated literal, so `'static` holds.
         unsafe { CStr::from_ptr((*self.as_ptr()).name.cast()) }
             .to_str()
             .expect("should be UTF-8")

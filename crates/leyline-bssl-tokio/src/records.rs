@@ -5,18 +5,17 @@ use std::task::{Context, Poll};
 
 use leyline_bssl::error::ErrorStack;
 use leyline_bssl::records::{
-    PostHandshake, Records, ALERT, APPLICATION_DATA, HANDSHAKE, HEADER_LEN, MAX_BODY, MAX_PLAINTEXT,
+    next_handshake_frame, parse_post_handshake, PostHandshake, PostHandshakeMessage, Records,
+    ALERT, APPLICATION_DATA, CLOSE_NOTIFY, HANDSHAKE, HEADER_LEN, MAX_BODY, MAX_PLAINTEXT, TAG_LEN,
+    USER_CANCELED,
 };
 use leyline_bssl::ssl::Ssl;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const INBOUND: usize = HEADER_LEN + MAX_BODY;
-const INBOUND_START: usize = 4 * 1024;
-const INBOUND_MAX: usize = 64 * 1024;
-const MAX_HANDSHAKE: usize = 64 * 1024;
+const INBOUND_START: usize = INBOUND;
+const INBOUND_MAX: usize = 256 * 1024;
 const RECORDS_PER_WRITE: usize = 4;
-const CLOSE_NOTIFY: [u8; 2] = [1, 0];
-const USER_CANCELED: u8 = 90;
 
 /// A TLS 1.3 connection whose records leyline seals and opens after the handshake.
 pub struct RecordStream<S> {
@@ -31,6 +30,7 @@ pub struct RecordStream<S> {
     outbound: Vec<u8>,
     sent: usize,
     eof: bool,
+    failed: bool,
     closing: bool,
     grow_inbound: bool,
 }
@@ -62,12 +62,16 @@ impl std::fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
-fn invalid(error: ErrorStack) -> io::Error {
+pub(crate) fn invalid(error: ErrorStack) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, RecordError(error.to_string()))
 }
 
-fn protocol(message: impl Into<String>) -> io::Error {
+pub(crate) fn protocol(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, RecordError(message.into()))
+}
+
+pub(crate) fn failed_error() -> io::Error {
+    protocol("TLS connection failed after fatal error")
 }
 
 impl<S> RecordStream<S> {
@@ -86,9 +90,15 @@ impl<S> RecordStream<S> {
             outbound: Vec::new(),
             sent: 0,
             eof: false,
+            failed: false,
             closing: false,
             grow_inbound: false,
         }
+    }
+
+    fn fail(&mut self, err: io::Error) -> io::Error {
+        self.failed = true;
+        err
     }
 
     /// Returns the SSL whose handshake these records follow.
@@ -117,67 +127,124 @@ impl<S> RecordStream<S> {
             outbound: self.outbound,
             sent: self.sent,
             eof: self.eof,
+            failed: self.failed,
             closing: self.closing,
             grow_inbound: self.grow_inbound,
         })
     }
 
-    fn next_record(&mut self) -> io::Result<bool> {
+    fn next_record_into(&mut self, buf: &mut ReadBuf<'_>) -> io::Result<bool> {
         let buffered = &self.inbound[self.start..self.end];
         if buffered.len() < HEADER_LEN {
             return Ok(false);
         }
         if buffered[0] != APPLICATION_DATA {
-            return Err(protocol(
+            return Err(self.fail(protocol(
                 "TLS 1.3 record has an outer type other than application data",
-            ));
+            )));
         }
         let body = usize::from(u16::from_be_bytes([buffered[3], buffered[4]]));
         if body > MAX_BODY {
-            return Err(protocol("TLS record exceeds the maximum length"));
+            return Err(self.fail(protocol("TLS record exceeds the maximum length")));
         }
         let end = self.start + HEADER_LEN + body;
         if end > self.end {
             return Ok(false);
         }
+        if body > TAG_LEN && buf.remaining() >= body - TAG_LEN {
+            let record = &self.inbound[self.start..end];
+            // SAFETY: `open_into` only writes initialized bytes into `unfilled_mut` and never de-initializes it.
+            let (kind, plain_len) = {
+                let out = unsafe { buf.unfilled_mut() };
+                match self.records.open_into(record, out) {
+                    Ok(pair) => pair,
+                    Err(err) => return Err(self.fail(invalid(err))),
+                }
+            };
+            self.start = end;
+            if kind == APPLICATION_DATA {
+                if !self.handshake.is_empty() {
+                    return Err(self.fail(protocol(
+                        "TLS application data interleaved with fragmented handshake",
+                    )));
+                }
+                // SAFETY: `open_into` initialized the first `plain_len` bytes of `buf.unfilled_mut()`.
+                unsafe {
+                    buf.assume_init(plain_len);
+                }
+                buf.advance(plain_len);
+                return Ok(true);
+            }
+            // SAFETY: `open_into` initialized the first `plain_len` bytes of `buf.unfilled_mut()`.
+            let payload = unsafe {
+                let out = buf.unfilled_mut();
+                std::slice::from_raw_parts(out.as_ptr().cast::<u8>(), plain_len)
+            };
+            if let Err(err) = self.handle_control_record(kind, payload) {
+                return Err(self.fail(err));
+            }
+            return Ok(true);
+        }
         let record = &mut self.inbound[self.start..end];
-        let (kind, range) = self.records.open(record).map_err(invalid)?;
+        let (kind, range) = match self.records.open(record) {
+            Ok(pair) => pair,
+            Err(err) => return Err(self.fail(invalid(err))),
+        };
         let plain = self.start + range.start..self.start + range.end;
         self.start = end;
-        match kind {
-            APPLICATION_DATA => self.plain = plain,
-            HANDSHAKE => {
-                self.handshake.extend_from_slice(&self.inbound[plain]);
-                self.post_handshake()?;
+        if kind == APPLICATION_DATA {
+            if !self.handshake.is_empty() {
+                return Err(self.fail(protocol(
+                    "TLS application data interleaved with fragmented handshake",
+                )));
             }
-            ALERT => match &self.inbound[plain] {
-                [_, 0] => self.eof = true,
-                [_, USER_CANCELED] => {}
-                [_, code] => {
-                    return Err(protocol(format!("TLS peer sent fatal alert {code}")));
-                }
-                _ => return Err(protocol("TLS alert record has the wrong length")),
-            },
-            _ => return Err(protocol("TLS record has an unknown content type")),
+            self.plain = plain;
+        } else {
+            let mut copy = Vec::with_capacity(plain.len());
+            copy.extend_from_slice(&self.inbound[plain]);
+            if let Err(err) = self.handle_control_record(kind, &copy) {
+                return Err(self.fail(err));
+            }
         }
         Ok(true)
     }
 
-    fn post_handshake(&mut self) -> io::Result<()> {
-        if self.handshake.len() > MAX_HANDSHAKE {
-            return Err(protocol("TLS post-handshake message exceeds 64 KiB"));
-        }
-        while self.handshake.len() >= 4 {
-            let len = usize::from(self.handshake[1]) << 16
-                | usize::from(self.handshake[2]) << 8
-                | usize::from(self.handshake[3]);
-            if self.handshake.len() < 4 + len {
-                break;
+    fn handle_control_record(&mut self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        match kind {
+            HANDSHAKE => {
+                self.handshake.extend_from_slice(payload);
+                self.post_handshake()?;
             }
-            let message: Vec<u8> = self.handshake.drain(..4 + len).collect();
+            ALERT => {
+                if !self.handshake.is_empty() {
+                    return Err(protocol("TLS alert interleaved with fragmented handshake"));
+                }
+                match payload {
+                    [_, 0] => self.eof = true,
+                    [_, USER_CANCELED] => {}
+                    [_, code] => {
+                        return Err(protocol(format!("TLS peer sent fatal alert {code}")));
+                    }
+                    _ => return Err(protocol("TLS alert record has the wrong length")),
+                }
+            }
+            _ => return Err(protocol("TLS record has an unknown content type")),
+        }
+        Ok(())
+    }
+
+    fn post_handshake(&mut self) -> io::Result<()> {
+        while let Some(message) = next_handshake_frame(&mut self.handshake).map_err(protocol)? {
+            let is_key_update = matches!(
+                parse_post_handshake(&message),
+                Ok(PostHandshakeMessage::KeyUpdate { .. })
+            );
+            if is_key_update && !self.handshake.is_empty() {
+                return Err(protocol("TLS KeyUpdate must end at a record boundary"));
+            }
             if self
                 .records
-                .post_handshake(&self.ssl, &message)
+                .post_handshake(&mut self.ssl, &message)
                 .map_err(invalid)?
                 == PostHandshake::UpdateRequested
             {
@@ -244,6 +311,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RecordStream<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(failed_error()));
+        }
         if !this.outbound.is_empty() {
             if let Poll::Ready(result) = this.poll_send(cx) {
                 result?;
@@ -263,7 +333,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RecordStream<S> {
             if this.eof {
                 return Poll::Ready(Ok(()));
             }
-            if this.next_record()? {
+            if this.next_record_into(buf)? {
+                if !this.outbound.is_empty() {
+                    if let Poll::Ready(result) = this.poll_send(cx) {
+                        result?;
+                    }
+                }
+                if buf.remaining() == 0 {
+                    return Poll::Ready(Ok(()));
+                }
                 continue;
             }
             if buf.filled().len() > before {
@@ -272,12 +350,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RecordStream<S> {
             match this.poll_fill(cx)? {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(0) if this.start == this.end => {
+                    this.failed = true;
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         leyline_bssl::records::UNCLEAN_EOF_MESSAGE,
                     )));
                 }
                 Poll::Ready(0) => {
+                    this.failed = true;
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "TLS connection closed inside a record",
@@ -296,6 +376,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RecordStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(failed_error()));
+        }
         if this.poll_send(cx)?.is_pending() {
             return Poll::Pending;
         }
@@ -311,6 +394,75 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RecordStream<S> {
         Poll::Ready(Ok(take))
     }
 
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(failed_error()));
+        }
+        if this.poll_send(cx)?.is_pending() {
+            return Poll::Pending;
+        }
+        let budget = MAX_PLAINTEXT * RECORDS_PER_WRITE;
+        let mut written = 0;
+        let mut scratch = Vec::new();
+        for slice in bufs {
+            if written >= budget {
+                break;
+            }
+            let bytes = &**slice;
+            if bytes.is_empty() {
+                continue;
+            }
+            let take = bytes.len().min(budget - written);
+            let mut rest = &bytes[..take];
+            if !scratch.is_empty() {
+                let fill = (MAX_PLAINTEXT - scratch.len()).min(rest.len());
+                scratch.extend_from_slice(&rest[..fill]);
+                rest = &rest[fill..];
+                if scratch.len() == MAX_PLAINTEXT {
+                    this.records
+                        .seal(APPLICATION_DATA, &scratch, &mut this.outbound)
+                        .map_err(invalid)?;
+                    scratch.clear();
+                }
+            }
+            while rest.len() >= MAX_PLAINTEXT {
+                let (chunk, tail) = rest.split_at(MAX_PLAINTEXT);
+                this.records
+                    .seal(APPLICATION_DATA, chunk, &mut this.outbound)
+                    .map_err(invalid)?;
+                rest = tail;
+            }
+            if !rest.is_empty() {
+                if scratch.is_empty() && bufs.len() == 1 {
+                    this.records
+                        .seal(APPLICATION_DATA, rest, &mut this.outbound)
+                        .map_err(invalid)?;
+                } else {
+                    scratch.extend_from_slice(rest);
+                }
+            }
+            written += take;
+        }
+        if !scratch.is_empty() {
+            this.records
+                .seal(APPLICATION_DATA, &scratch, &mut this.outbound)
+                .map_err(invalid)?;
+        }
+        if let Poll::Ready(result) = this.poll_send(cx) {
+            result?;
+        }
+        Poll::Ready(Ok(written))
+    }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         std::task::ready!(this.poll_send(cx))?;
@@ -319,13 +471,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RecordStream<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if !this.closing {
+        if !this.closing && !this.failed {
             this.closing = true;
             this.records
                 .seal(ALERT, &CLOSE_NOTIFY, &mut this.outbound)
                 .map_err(invalid)?;
         }
-        std::task::ready!(this.poll_send(cx))?;
+        if !this.failed {
+            std::task::ready!(this.poll_send(cx))?;
+        }
         Pin::new(&mut this.stream).poll_shutdown(cx)
     }
 }

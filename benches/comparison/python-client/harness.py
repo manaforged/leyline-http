@@ -23,8 +23,8 @@ def headers():
 
 def ca_path():
     ca = os.environ.get("CMP_CA")
-    if ca is None:
-        return None
+    if not ca:
+        sys.exit("CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script")
     with open(ca, "rb") as f:
         data = f.read()
     if data.startswith(b"-----BEGIN"):
@@ -37,7 +37,7 @@ def ca_path():
 
 def ssl_context():
     ca = ca_path()
-    return ssl.create_default_context(cafile=ca) if ca else False
+    return ssl.create_default_context(cafile=ca)
 
 
 def expected_body():

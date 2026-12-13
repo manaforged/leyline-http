@@ -184,6 +184,43 @@ pub(crate) fn find_values(head: &[u8], name: &HeaderName, hit: impl FnMut(&[u8])
     Fold::run(head, target).is_ok_and(|(_, _, target)| target.found)
 }
 
+pub(crate) fn first_value<'a>(head: &'a [u8], wanted: &[u8]) -> Option<&'a [u8]> {
+    let mut pos = memchr::memchr(b'\n', head)? + 1;
+    while pos < head.len() {
+        let end = memchr::memchr(b'\n', &head[pos..]).map_or(head.len(), |i| pos + i);
+        let mut line = &head[pos..end];
+        if line.ends_with(b"\r") {
+            line = &line[..line.len() - 1];
+        }
+        if line.is_empty() {
+            break;
+        }
+        if line.len() > wanted.len()
+            && line[wanted.len()] == b':'
+            && line[..wanted.len()].eq_ignore_ascii_case(wanted)
+        {
+            let mut val = &line[wanted.len() + 1..];
+            while let Some((&b, rest)) = val.split_first() {
+                if b == b' ' || b == b'\t' {
+                    val = rest;
+                } else {
+                    break;
+                }
+            }
+            while let Some((&b, rest)) = val.split_last() {
+                if b == b' ' || b == b'\t' {
+                    val = rest;
+                } else {
+                    break;
+                }
+            }
+            return Some(val);
+        }
+        pos = end + 1;
+    }
+    None
+}
+
 #[derive(Default)]
 pub(crate) struct BodyHeaders<'a> {
     lengths: usize,

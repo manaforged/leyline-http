@@ -41,7 +41,7 @@ fn buffered(body: leyline::internals::pool::TransportBody) -> Vec<u8> {
     let leyline::internals::pool::TransportBody::Buffered(body) = body else {
         panic!("buffered body")
     };
-    body
+    body.to_vec()
 }
 
 fn get_req(

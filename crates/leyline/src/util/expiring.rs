@@ -17,6 +17,10 @@ impl<K> Default for ExpiringSet<K> {
 }
 
 impl<K: Eq + Hash + Clone> ExpiringSet<K> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub(crate) fn insert(&mut self, key: K, expiry: SystemTime, now: SystemTime) {
         if !self.entries.contains_key(&key) && self.entries.len() >= MAX_ENTRIES {
             self.make_room(now);
@@ -28,7 +32,10 @@ impl<K: Eq + Hash + Clone> ExpiringSet<K> {
         self.entries.remove(key);
     }
 
-    pub(crate) fn contains(&mut self, key: &K, now: SystemTime) -> bool {
+    pub(crate) fn contains<Q: ?Sized + Hash + Eq>(&mut self, key: &Q, now: SystemTime) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+    {
         match self.entries.get(key) {
             Some(expiry) if *expiry > now => true,
             Some(_) => {

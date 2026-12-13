@@ -11,7 +11,40 @@ use crate::{BuildResult, is_ident};
 #[path = "../src/profile/browser/digest.rs"]
 mod digest;
 
-const SHARED_DATA: &[&str] = &["brands.toml", "headers.toml", "platforms.toml"];
+const SHARED_DATA: &[&str] = &["headers.toml", "platforms.toml"];
+
+const LEGACY_V030_BRANDS: &[u8] = br#"[Chrome]
+default = true
+follow_chromium = true
+
+[Edge]
+product = "Microsoft Edge"
+ua_token = "Edg"
+follow_chromium = true
+desktop_only = true
+
+[Edge.tls]
+request_trust_anchors = false
+
+[Opera]
+product = "Opera"
+ua_token = "OPR"
+desktop_only = true
+
+[Opera.versions]
+"157" = ["140.0.0.0"]
+"155" = ["139.0.0.0"]
+"154" = ["138.0.0.0"]
+"153" = ["137.0.0.0"]
+"152" = ["136.0.0.0"]
+"151" = ["135.0.0.0"]
+"150" = ["134.0.0.0"]
+"149" = ["133.0.0.0"]
+"148" = ["132.0.0.0"]
+"147" = ["131.0.0.0"]
+"146" = ["130.0.0.0"]
+"145" = ["129.0.0.0"]
+"#;
 
 #[derive(Deserialize)]
 pub(crate) struct Families {
@@ -75,6 +108,7 @@ pub(crate) struct Row {
     pub(crate) id: u32,
     family: usize,
     digest: u64,
+    legacy_digest: u64,
 }
 
 fn shared_data(root: &Path) -> BuildResult<Vec<String>> {
@@ -130,12 +164,17 @@ pub(crate) fn load_rows(root: &Path, families: &Families) -> BuildResult<Vec<Row
             let mut parts: Vec<&[u8]> = shared.iter().map(String::as_bytes).collect();
             parts.push(text.as_bytes());
             let digest = digest::digest(&parts);
+            let mut legacy_parts = Vec::with_capacity(parts.len() + 1);
+            legacy_parts.push(LEGACY_V030_BRANDS);
+            legacy_parts.extend_from_slice(&parts);
+            let legacy_digest = digest::digest(&legacy_parts);
             rows.push(Row {
                 meta,
                 path,
                 id: 0,
                 family,
                 digest,
+                legacy_digest,
             });
         }
     }
@@ -395,7 +434,7 @@ pub(crate) fn render(
             row.id,
             format!(
                 "    Entry {{ family: Family::{}, key: {:?}, version: {}, id: \"{}-{}\", name: {:?}, \
-                 hello: Browser::{}, platforms: &[{}], digest: {:#018x}, \
+                 hello: Browser::{}, platforms: &[{}], digest: {:#018x}, legacy_digest: {:#018x}, \
                  source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
                  base: Browser::{}, brand: None }},",
                 families.family[row.family].variant,
@@ -407,6 +446,7 @@ pub(crate) fn render(
                 rep.meta.variant,
                 platforms.join(", "),
                 row.digest,
+                row.legacy_digest,
                 row.path,
                 row.meta.variant,
             ),
@@ -422,7 +462,7 @@ pub(crate) fn render(
             variant.id,
             format!(
                 "    Entry {{ family: Family::{}, key: {:?}, version: {}, id: \"{}-{}\", name: \"{} {}\", \
-                 hello: Browser::{}, platforms: &[], digest: {:#018x}, \
+                 hello: Browser::{}, platforms: &[], digest: {:#018x}, legacy_digest: {:#018x}, \
                  source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
                  base: Browser::{}, brand: Some(ChromiumBrand::{}) }},",
                 families.family[base.family].variant,
@@ -434,6 +474,7 @@ pub(crate) fn render(
                 variant.version,
                 rep.meta.variant,
                 base.digest,
+                base.legacy_digest,
                 base.path,
                 base.meta.variant,
                 variant.brand,

@@ -313,7 +313,7 @@ async fn trailers_with_end_stream_reach_the_response() {
     let leyline::internals::pool::TransportBody::Buffered(body) = resp.body else {
         panic!("buffered body")
     };
-    assert_eq!(body, b"body");
+    assert_eq!(body.as_ref(), b"body");
     let trailers = resp.trailers.expect("trailers");
     let trailers: Vec<(&str, &str)> = trailers
         .iter()

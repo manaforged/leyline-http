@@ -1,5 +1,7 @@
+use bytes::BytesMut;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
+use super::fields::pack_field;
 use super::{Fields, Seen};
 
 /// The most informational (1xx) responses leyline reads before the final one.
@@ -66,7 +68,10 @@ impl ResponseState {
 
 /// One response header block as h2 and h3 deliver it.
 pub(crate) enum ResponseBlock {
-    Informational,
+    Informational {
+        status: StatusCode,
+        headers: Fields,
+    },
     Final {
         status: StatusCode,
         headers: Fields,
@@ -75,24 +80,30 @@ pub(crate) enum ResponseBlock {
     Trailers(HeaderMap),
 }
 
-enum Collect {
-    Head(ResponseHead),
+enum Collect<'a> {
+    Head(ResponseHead<'a>),
     Trailers(HeaderMap),
 }
 
 /// Collects one h2 or h3 response header block field by field.
-pub(crate) struct BlockReader {
-    collect: Collect,
+pub(crate) struct BlockReader<'a> {
+    collect: Collect<'a>,
     error: Option<&'static str>,
 }
 
-impl BlockReader {
-    pub(crate) fn new(state: ResponseState) -> Self {
+impl<'a> BlockReader<'a> {
+    pub(crate) fn new(state: ResponseState, slab: &'a mut BytesMut) -> Self {
         let collect = match state {
-            ResponseState::Initial(_) => Collect::Head(ResponseHead {
-                headers: Vec::with_capacity(4),
-                ..ResponseHead::default()
-            }),
+            ResponseState::Initial(_) => {
+                slab.clear();
+                Collect::Head(ResponseHead {
+                    status: None,
+                    regular: false,
+                    slab,
+                    seen: Seen::default(),
+                    length: None,
+                })
+            }
             ResponseState::Final | ResponseState::Trailers => Collect::Trailers(HeaderMap::new()),
         };
         Self {
@@ -101,50 +112,30 @@ impl BlockReader {
         }
     }
 
-    #[cfg(any(test, feature = "http3"))]
-    pub(crate) fn field(
-        &mut self,
-        name: &[u8],
-        value: &[u8],
-        typed: impl FnOnce() -> Option<(HeaderName, HeaderValue)>,
-    ) {
+    #[inline]
+    pub(crate) fn field(&mut self, name: &[u8], value: &[u8], prevalidated: bool) {
         if self.error.is_some() {
             return;
         }
         let pseudo = name.starts_with(b":");
         let result = match &mut self.collect {
             Collect::Head(head) if pseudo => head.pseudo(name, value),
-            Collect::Head(head) => head.field(response_field(name, value, typed())),
+            Collect::Head(head) => head.field_raw(name, value, prevalidated),
             Collect::Trailers(_) if pseudo => Err("trailers must not contain pseudo-headers"),
             Collect::Trailers(fields) => {
-                response_field(name, value, typed()).map(|(name, value)| {
-                    fields.append(name, value);
-                })
+                if let Err(err) = validate_response_field(name, value, prevalidated) {
+                    Err(err)
+                } else if let (Ok(n), Ok(v)) =
+                    (HeaderName::from_bytes(name), HeaderValue::from_bytes(value))
+                {
+                    fields
+                        .try_append(n, v)
+                        .map(|_| ())
+                        .map_err(|_full| "response contains too many fields")
+                } else {
+                    Err("response contains malformed fields")
+                }
             }
-        };
-        self.error = result.err();
-    }
-
-    pub(crate) fn field_hpack(
-        &mut self,
-        name: &[u8],
-        value: &[u8],
-        typed: Option<(HeaderName, HeaderValue)>,
-    ) {
-        if self.error.is_some() {
-            return;
-        }
-        let result = match (&mut self.collect, typed) {
-            (Collect::Head(head), Some(pair)) => head.field(Ok(pair)),
-            (Collect::Trailers(fields), Some((name, value))) => {
-                fields.append(name, value);
-                Ok(())
-            }
-            (Collect::Head(head), None) if name.starts_with(b":") => head.pseudo(name, value),
-            (Collect::Trailers(_), None) if name.starts_with(b":") => {
-                Err("trailers must not contain pseudo-headers")
-            }
-            (_, None) => Err("response contains malformed fields"),
         };
         self.error = result.err();
     }
@@ -153,18 +144,29 @@ impl BlockReader {
         match self.collect {
             Collect::Head(head) => {
                 if let Some(error) = self.error {
+                    head.slab.clear();
                     return Err(error);
                 }
-                let (status, headers, length) = head.finish()?;
-                state.head(status)?;
-                Ok(if status.is_informational() {
-                    ResponseBlock::Informational
-                } else {
-                    ResponseBlock::Final {
+                let Some(status) = head.status else {
+                    head.slab.clear();
+                    return Err("response missing :status pseudo-header");
+                };
+                if let Err(err) = state.head(status) {
+                    head.slab.clear();
+                    return Err(err);
+                }
+                if status.is_informational() {
+                    let data = head.slab.split().freeze();
+                    return Ok(ResponseBlock::Informational {
                         status,
-                        headers,
-                        length,
-                    }
+                        headers: Fields::packed(data, head.seen),
+                    });
+                }
+                let data = head.slab.split().freeze();
+                Ok(ResponseBlock::Final {
+                    status,
+                    headers: Fields::packed(data, head.seen),
+                    length: head.length,
                 })
             }
             Collect::Trailers(fields) => {
@@ -178,75 +180,142 @@ impl BlockReader {
     }
 }
 
-#[derive(Default)]
-struct ResponseHead {
+struct ResponseHead<'a> {
     status: Option<StatusCode>,
     regular: bool,
-    headers: Vec<(HeaderName, HeaderValue)>,
+    slab: &'a mut BytesMut,
     seen: Seen,
     length: Option<u64>,
 }
 
-pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
-    !name.iter().any(u8::is_ascii_uppercase)
-        && !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
-        && !matches!(value.first(), Some(b' ' | b'\t'))
-        && !matches!(value.last(), Some(b' ' | b'\t'))
+const H2_NAME_LUT: [bool; 256] = {
+    let mut lut = [false; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        lut[b] = matches!(
+            b as u8,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+                | b'0'..=b'9'
+                | b'a'..=b'z'
+        );
+        b += 1;
+    }
+    lut
+};
+
+#[inline]
+pub(crate) fn is_valid_h2_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= u16::MAX as usize
+        && name.iter().all(|&b| H2_NAME_LUT[b as usize])
 }
 
-#[cfg(any(test, feature = "http3"))]
-fn response_field(
+#[inline]
+fn is_valid_h2_value_byte(b: u8) -> bool {
+    b == b'\t' || (b >= 0x20 && b != 0x7f)
+}
+
+#[inline]
+pub(crate) fn is_valid_h2_value(value: &[u8]) -> bool {
+    if value.len() > u32::MAX as usize
+        || matches!(value.first(), Some(b' ' | b'\t'))
+        || matches!(value.last(), Some(b' ' | b'\t'))
+    {
+        return false;
+    }
+    let (chunks, remainder) = value.as_chunks::<8>();
+    for chunk in chunks {
+        if !super::fields::swar_all_vchar_or_space(chunk)
+            && !chunk.iter().copied().all(is_valid_h2_value_byte)
+        {
+            return false;
+        }
+    }
+    remainder.iter().copied().all(is_valid_h2_value_byte)
+}
+
+#[inline]
+pub(crate) fn is_valid_h2_field_with(name_valid: bool, value: &[u8]) -> bool {
+    name_valid && is_valid_h2_value(value)
+}
+
+#[inline]
+pub(crate) fn is_valid_h2_field(name: &[u8], value: &[u8]) -> bool {
+    is_valid_h2_field_with(is_valid_h2_name(name), value)
+}
+
+#[inline]
+fn validate_response_field(
     name: &[u8],
     value: &[u8],
-    typed: Option<(HeaderName, HeaderValue)>,
-) -> Result<(HeaderName, HeaderValue), &'static str> {
-    if !is_valid_h2_field(name, value) {
+    prevalidated: bool,
+) -> Result<(), &'static str> {
+    if !prevalidated && !is_valid_h2_field(name, value) {
         return Err("response contains malformed fields");
     }
-    typed.ok_or("response contains malformed fields")
+    if super::is_connection_specific(name) {
+        return Err("response contains connection-specific fields");
+    }
+    Ok(())
 }
 
-impl ResponseHead {
+impl ResponseHead<'_> {
+    #[inline]
     fn pseudo(&mut self, name: &[u8], value: &[u8]) -> Result<(), &'static str> {
         if self.regular || name != b":status" || self.status.is_some() {
             return Err("response contains malformed pseudo-headers");
         }
-        let Ok(code) = StatusCode::from_bytes(value) else {
-            return Err("response contains malformed :status pseudo-header");
+        let code = if value == b"200" {
+            StatusCode::OK
+        } else {
+            StatusCode::from_bytes(value)
+                .map_err(|_err| "response contains malformed :status pseudo-header")?
         };
         self.status = Some(code);
         Ok(())
     }
 
-    fn field(
+    #[inline]
+    fn field_raw(
         &mut self,
-        field: Result<(HeaderName, HeaderValue), &'static str>,
+        name: &[u8],
+        value: &[u8],
+        prevalidated: bool,
     ) -> Result<(), &'static str> {
         self.regular = true;
-        let (name, value) = field?;
-        if name == http::header::CONTENT_LENGTH {
+        validate_response_field(name, value, prevalidated)?;
+        if name.len() == 14 && name == b"content-length" {
             if self.length.is_some() {
                 return Err("response has multiple content-length fields");
             }
             self.length = Some(
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(crate::util::content_length)
+                crate::util::parse_decimal_u64(value)
                     .ok_or("response has invalid content-length")?,
             );
+        } else {
+            self.seen.note_lower(name);
         }
-        self.seen.note_header(&name);
-        self.headers.push((name, value));
+        pack_field(self.slab, name, value);
         Ok(())
     }
-
-    fn finish(self) -> Result<(StatusCode, Fields, Option<u64>), &'static str> {
-        self.status
-            .map(|status| (status, Fields::list(self.headers, self.seen), self.length))
-            .ok_or("response missing :status pseudo-header")
-    }
 }
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;
 
 #[cfg(kani)]
 #[path = "state_proofs.rs"]

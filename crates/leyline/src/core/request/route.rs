@@ -1,4 +1,4 @@
-use super::Draft;
+use super::{Draft, DraftBox};
 use crate::core::config::Origin;
 use crate::core::proxy_pool::{Leased, ProxyPool};
 use crate::core::response::Response;
@@ -32,7 +32,7 @@ impl<'a> Route<'a> {
         self.last_method.as_ref()
     }
 
-    pub(super) async fn send(&mut self, mut this: Box<Draft>) -> Result<Response> {
+    pub(super) fn hook(&mut self, this: &mut Draft) -> Result<()> {
         if self.session.is_shut_down() {
             return Err(crate::error::Error::shut_down());
         }
@@ -40,7 +40,21 @@ impl<'a> Route<'a> {
             this.hooked(self.session, hook)?;
         }
         self.last_method = Some(this.method.clone());
-        let leased = self.acquire(&mut this)?;
+        Ok(())
+    }
+
+    pub(super) fn send<'b>(
+        &'b mut self,
+        mut this: DraftBox,
+    ) -> impl std::future::Future<Output = Result<Response>> + Send + 'b {
+        match self.hook(&mut this) {
+            Ok(()) => futures_util::future::Either::Left(self.send_hooked(this)),
+            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(err))),
+        }
+    }
+
+    pub(super) async fn send_hooked(&mut self, mut this: DraftBox) -> Result<Response> {
+        let leased = self.acquire(&mut this)?.map(Box::new);
         let used = self.used_proxy(&mut this)?;
         crate::trace::note_proxy(used.as_deref());
         let session = leased.as_ref().map_or(self.session, |l| &l.session);
@@ -75,7 +89,7 @@ impl<'a> Route<'a> {
         let Some((pool, url)) = self.pool.zip(this.url()) else {
             return Ok(None);
         };
-        let Some(leased) = pool.acquire_session(self.session, url, self.last)? else {
+        let Some(leased) = pool.acquire_session(self.session, &url, self.last)? else {
             return Ok(None);
         };
         this.carry.overrides_mut().proxy = Some(leased.lease.config().clone());
@@ -90,10 +104,10 @@ impl<'a> Route<'a> {
     }
 
     fn used_proxy(&self, this: &mut Draft) -> Result<Option<String>> {
-        let Some(url) = this.url.as_ref() else {
+        let Some(url) = this.url() else {
             return Ok(None);
         };
-        let upgraded = self.session.hsts_upgrade(url);
+        let upgraded = self.session.hsts_upgrade(&url);
         let carry = &mut this.carry;
         let used = self.session.proxy_for(&upgraded, carry.proxy())?;
         let name = used.as_deref().map(|proxy| proxy.as_str().to_owned());

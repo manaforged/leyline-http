@@ -1,11 +1,12 @@
+#[cfg(any(test, feature = "bench-internals"))]
 use bytes::Bytes;
 
 use super::huffman;
 use super::integer;
-use super::table::{self, DynamicTable, Typed};
+use super::table::{self, DynamicTable};
 use crate::h2::frame::DEFAULT_HEADER_TABLE_SIZE;
 
-type Indexed<'a> = (&'a [u8], &'a [u8], &'a Typed, usize);
+type Indexed<'a> = (&'a [u8], &'a [u8], bool, usize);
 
 const MAX_TABLE_SIZE_UPDATES: u8 = 2;
 
@@ -13,6 +14,8 @@ pub struct Decoder {
     dynamic: DynamicTable,
     max_table_size: usize,
     max_header_list_size: usize,
+    name_scratch: Vec<u8>,
+    value_scratch: Vec<u8>,
 }
 
 #[cfg(any(test, feature = "bench-internals"))]
@@ -34,6 +37,8 @@ impl Decoder {
             dynamic: DynamicTable::new(),
             max_table_size: DEFAULT_HEADER_TABLE_SIZE as usize,
             max_header_list_size: crate::wire::DEFAULT_MAX_HEADER_LIST_BYTES,
+            name_scratch: Vec::new(),
+            value_scratch: Vec::new(),
         }
     }
 
@@ -48,6 +53,10 @@ impl Decoder {
 
     pub(crate) fn max_header_list_size(&self) -> usize {
         self.max_header_list_size
+    }
+
+    pub(crate) fn dynamic_mutations(&self) -> u64 {
+        self.dynamic.mutations()
     }
 
     #[cfg(any(test, feature = "bench-internals"))]
@@ -65,7 +74,7 @@ impl Decoder {
     pub fn decode_block(
         &mut self,
         src: &[u8],
-        mut each: impl FnMut(&[u8], &[u8], Typed),
+        mut each: impl FnMut(&[u8], &[u8], bool),
     ) -> Result<(), String> {
         let mut total_size = 0usize;
         let mut pos = 0;
@@ -79,10 +88,20 @@ impl Decoder {
             }
             size_updates_left = 0;
             if byte & 0x80 != 0 {
-                let (name, value, typed, consumed) = self.decode_indexed(src, pos)?;
+                let idx = (byte & 0x7F) as usize;
+                if idx != 0 && idx < table::STATIC_TABLE.len() {
+                    let &(name, value) = &table::STATIC_TABLE[idx];
+                    let n = name.as_bytes();
+                    let v = value.as_bytes();
+                    pos += 1;
+                    self.account(&mut total_size, n.len() + v.len())?;
+                    each(n, v, table::is_valid_static_index(idx));
+                    continue;
+                }
+                let (name, value, valid, consumed) = self.decode_indexed(src, pos)?;
                 pos += consumed;
                 self.account(&mut total_size, name.len() + value.len())?;
-                each(name, value, typed.clone());
+                each(name, value, valid);
                 continue;
             }
             let (prefix, mask, add_to_table) = match byte {
@@ -111,9 +130,9 @@ impl Decoder {
         if index == 0 {
             return Err("HPACK index 0 is invalid".into());
         }
-        let (name, value, typed) =
+        let (name, value, _, valid) =
             table::entry(index, &self.dynamic).ok_or_else(|| format!("invalid index {index}"))?;
-        Ok((name, value, typed, 1 + consumed))
+        Ok((name, value, valid, 1 + consumed))
     }
 
     fn account(&self, total_size: &mut usize, len: usize) -> Result<(), String> {
@@ -163,7 +182,7 @@ impl Decoder {
         mask: u8,
         add_to_table: bool,
         total_size: &mut usize,
-        each: &mut impl FnMut(&[u8], &[u8], Typed),
+        each: &mut impl FnMut(&[u8], &[u8], bool),
     ) -> Result<usize, String> {
         let byte = src[pos];
         let mut offset = pos + 1;
@@ -172,66 +191,94 @@ impl Decoder {
             integer::decode(byte & mask, prefix_bits, &src[offset..]).map_err(|e| e.to_string())?;
         offset += consumed;
 
-        let (name, typed_name) = if name_index == 0 {
-            let (s, consumed) = decode_string(&src[offset..])?;
-            offset += consumed;
-            let typed = parse_name(&s);
-            (s, typed)
-        } else {
-            let (n, _, entry_typed) = table::entry(name_index, &self.dynamic)
-                .ok_or_else(|| format!("invalid name index {name_index}"))?;
-            let typed = match entry_typed {
-                Some((typed, _)) => Some(typed.clone()),
-                None => parse_name(n),
+        let (name_len, name_valid, name_range): (usize, bool, Option<(usize, usize)>) =
+            if name_index == 0 {
+                let before = offset;
+                let (s, consumed) = decode_string_into(&src[offset..], &mut self.name_scratch)?;
+                offset += consumed;
+                let range = if src[before] & 0x80 == 0 {
+                    Some((before + consumed - s.len(), before + consumed))
+                } else {
+                    None
+                };
+                (s.len(), crate::wire::is_valid_h2_name(s), range)
+            } else if name_index < table::STATIC_TABLE.len() {
+                (
+                    table::STATIC_TABLE[name_index].0.len(),
+                    table::is_valid_static_index(name_index),
+                    None,
+                )
+            } else {
+                let (n, _, valid, _) = table::entry(name_index, &self.dynamic)
+                    .ok_or_else(|| format!("invalid name index {name_index}"))?;
+                (n.len(), valid, None)
             };
-            (std::borrow::Cow::Borrowed(n), typed)
-        };
 
-        let (value, consumed) = decode_string(&src[offset..])?;
+        let (value_slice, consumed) = decode_string_into(&src[offset..], &mut self.value_scratch)?;
         offset += consumed;
 
-        self.account(total_size, name.len() + value.len())?;
-        let valid = crate::wire::is_valid_h2_field(&name, &value);
-        if !add_to_table {
-            let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-                http::HeaderValue::from_bytes(&value)
-                    .ok()
-                    .map(|value| (name, value))
-            });
-            each(&name, &value, typed);
-            return Ok(offset - pos);
+        let total_add = name_len + value_slice.len();
+        if *total_size + total_add + table::ENTRY_OVERHEAD > self.max_header_list_size {
+            *total_size += total_add + table::ENTRY_OVERHEAD;
+            return Err(format!(
+                "decoded header list size {} exceeds max {}",
+                total_size, self.max_header_list_size
+            ));
         }
-
-        let name = cow_to_bytes(name);
-        let value = cow_to_bytes(value);
-        let typed = valid.then_some(typed_name).flatten().and_then(|name| {
-            http::HeaderValue::from_maybe_shared(value.clone())
-                .ok()
-                .map(|value| (name, value))
-        });
-        self.dynamic
-            .insert_typed(name.clone(), value.clone(), typed.clone());
-        each(&name, &value, typed);
+        *total_size += total_add + table::ENTRY_OVERHEAD;
+        let valid = crate::wire::is_valid_h2_field_with(name_valid, value_slice);
+        let name_slice: &[u8] = if name_index == 0 {
+            match name_range {
+                Some((s, e)) => &src[s..e],
+                None => self.name_scratch.as_slice(),
+            }
+        } else if name_index < table::STATIC_TABLE.len() {
+            table::STATIC_TABLE[name_index].0.as_bytes()
+        } else {
+            table::entry(name_index, &self.dynamic)
+                .expect("invariant: validated dynamic name index above")
+                .0
+        };
+        each(name_slice, value_slice, valid);
+        if add_to_table {
+            let entry_size = total_add + table::ENTRY_OVERHEAD;
+            if entry_size > self.dynamic.max_size() {
+                self.dynamic.clear_oversized();
+            } else if name_index == 0 {
+                let literal_name = match name_range {
+                    Some((s, e)) => &src[s..e],
+                    None => self.name_scratch.as_slice(),
+                };
+                self.dynamic
+                    .insert_slices(literal_name, value_slice, name_valid, valid);
+            } else {
+                self.dynamic
+                    .insert_indexed_name(name_index, value_slice, name_valid, valid);
+            }
+        }
 
         Ok(offset - pos)
     }
 }
 
-fn parse_name(name: &[u8]) -> Option<http::HeaderName> {
-    if name.starts_with(b":") {
-        return None;
-    }
-    http::HeaderName::from_bytes(name).ok()
-}
-
-fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), String> {
+#[inline]
+fn decode_string_into<'a>(
+    src: &'a [u8],
+    scratch: &'a mut Vec<u8>,
+) -> Result<(&'a [u8], usize), String> {
     if src.is_empty() {
         return Err("unexpected end of string".into());
     }
 
-    let huffman_encoded = src[0] & 0x80 != 0;
-    let (length, consumed) = integer::decode(src[0], 7, &src[1..]).map_err(|e| e.to_string())?;
-    let start = 1 + consumed;
+    let first = src[0];
+    let huffman_encoded = first & 0x80 != 0;
+    let raw_len = (first & 0x7F) as usize;
+    let (length, start) = if raw_len < 0x7F {
+        (raw_len, 1)
+    } else {
+        let (length, consumed) = integer::decode(first, 7, &src[1..]).map_err(|e| e.to_string())?;
+        (length, 1 + consumed)
+    };
     let end = start + length;
 
     if end > src.len() {
@@ -241,19 +288,20 @@ fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), Stri
     let raw = &src[start..end];
 
     let value = if huffman_encoded {
-        std::borrow::Cow::Owned(huffman::decode(raw).map_err(|e| e.to_string())?)
+        huffman::decode_into(raw, scratch).map_err(|e| e.to_string())?;
+        scratch.as_slice()
     } else {
-        std::borrow::Cow::Borrowed(raw)
+        raw
     };
 
     Ok((value, end))
 }
 
-fn cow_to_bytes(value: std::borrow::Cow<'_, [u8]>) -> Bytes {
-    match value {
-        std::borrow::Cow::Borrowed(raw) => Bytes::copy_from_slice(raw),
-        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
-    }
+#[cfg(test)]
+fn decode_string(src: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, usize), String> {
+    let mut scratch = Vec::new();
+    let (slice, consumed) = decode_string_into(src, &mut scratch)?;
+    Ok((std::borrow::Cow::Owned(slice.to_vec()), consumed))
 }
 
 #[cfg(test)]

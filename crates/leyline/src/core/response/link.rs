@@ -53,7 +53,7 @@ impl Response {
         let mut out = Vec::new();
         for value in self.parts.headers.map().get_all(LINK) {
             if let Ok(text) = value.to_str() {
-                out.extend(parse_links(text, &self.parts.url));
+                out.extend(parse_links(text, self.url()));
             }
         }
         out

@@ -98,6 +98,11 @@ impl H2Config {
             .unwrap_or(DEFAULT_WINDOW_SIZE)
     }
 
+    pub(crate) fn advertised_initial_connection_window_size(&self) -> u32 {
+        self.initial_connection_window_size
+            .clamp(DEFAULT_WINDOW_SIZE, i32::MAX as u32)
+    }
+
     pub fn from_profile(h2: &crate::profile::H2Profile) -> Result<Self, Error> {
         let settings_order: Vec<SettingId> = h2
             .settings_order

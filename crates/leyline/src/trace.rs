@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use futures_util::future::Either;
@@ -42,6 +42,15 @@ tokio::task_local! {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_TRACES: AtomicUsize = AtomicUsize::new(0);
+
+struct ActiveTraceGuard;
+
+impl Drop for ActiveTraceGuard {
+    fn drop(&mut self) {
+        ACTIVE_TRACES.fetch_sub(1, Ordering::Release);
+    }
+}
 
 pub(crate) fn scope<F>(
     hook: Option<&Arc<dyn Trace>>,
@@ -52,6 +61,8 @@ where
 {
     match hook {
         Some(hook) => {
+            ACTIVE_TRACES.fetch_add(1, Ordering::AcqRel);
+            let guard = ActiveTraceGuard;
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let start = Instant::now();
             let root = CURRENT.try_with(|outer| outer.root).unwrap_or((id, start));
@@ -62,7 +73,10 @@ where
                 root,
                 notes: notes::SharedNotes::default(),
             };
-            Either::Left(Box::pin(CURRENT.scope(ctx, fut)))
+            Either::Left(Box::pin(async move {
+                let _guard = guard;
+                CURRENT.scope(ctx, fut).await
+            }))
         }
         None => Either::Right(fut),
     }
@@ -72,7 +86,9 @@ pub(crate) fn carry<F>(fut: F) -> impl Future<Output = F::Output> + Send
 where
     F: Future + Send,
 {
-    let ctx = CURRENT.try_with(Clone::clone).ok();
+    let ctx = (ACTIVE_TRACES.load(Ordering::Acquire) != 0)
+        .then(|| CURRENT.try_with(Clone::clone).ok())
+        .flatten();
     async move {
         match ctx {
             Some(ctx) => CURRENT.scope(ctx, fut).await,
@@ -81,12 +97,16 @@ where
     }
 }
 
+#[inline]
 pub(crate) fn on() -> bool {
-    CURRENT.try_with(|_| ()).is_ok()
+    ACTIVE_TRACES.load(Ordering::Acquire) != 0 && CURRENT.try_with(|_| ()).is_ok()
 }
 
+#[inline]
 fn with(emit: impl FnOnce(&Ctx)) {
-    CURRENT.try_with(emit).unwrap_or(())
+    if ACTIVE_TRACES.load(Ordering::Acquire) != 0 {
+        CURRENT.try_with(emit).unwrap_or(());
+    }
 }
 
 pub(crate) fn dns(host: &str, port: u16, addrs: usize) {
@@ -112,6 +132,27 @@ pub(crate) fn connect(host: &str, port: u16, reused: bool, addr: Option<std::net
             elapsed: ctx.start.elapsed(),
         });
     });
+}
+
+pub(crate) fn tcp_fd(fd: Option<i32>) {
+    #[cfg(target_os = "linux")]
+    if on()
+        && let Some(fd) = fd
+        && let Some(metrics) = crate::net::tcp_info(fd)
+    {
+        with(|ctx| {
+            ctx.hook.event(&Event::Tcp {
+                id: ctx.id,
+                rtt: metrics.rtt,
+                rtt_var: metrics.rtt_var,
+                cwnd: metrics.cwnd,
+                retransmits: metrics.retransmits,
+                elapsed: ctx.start.elapsed(),
+            });
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = fd;
 }
 
 pub(crate) fn tls(host: &str, version: Option<&str>, cipher: Option<&str>, alpn: Option<&str>) {
@@ -188,6 +229,16 @@ impl Trace for Log {
                 elapsed,
             } => {
                 tracing::debug!(target: "leyline::trace", id, host, port, reused, addr = ?addr, elapsed_ms = ResponseTiming::span(elapsed), "connect");
+            }
+            Event::Tcp {
+                id,
+                rtt,
+                rtt_var,
+                cwnd,
+                retransmits,
+                elapsed,
+            } => {
+                tracing::debug!(target: "leyline::trace", id, rtt_us = rtt.as_micros(), rtt_var_us = rtt_var.as_micros(), cwnd, retransmits, elapsed_ms = ResponseTiming::span(elapsed), "tcp");
             }
             Event::Tls {
                 id,

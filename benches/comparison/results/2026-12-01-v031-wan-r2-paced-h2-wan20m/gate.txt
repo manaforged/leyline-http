@@ -1,0 +1,16 @@
+warmup1 cwan20m leyline busy_pct=0 waited_s=1 loadavg=0.25
+warmup1 cwan20m h2 busy_pct=0 waited_s=1 loadavg=0.18
+warmup1 cwan20m hyper busy_pct=0 waited_s=0 loadavg=0.21
+warmup1 cwan20m reqwest busy_pct=0 waited_s=0 loadavg=0.27
+1 cwan20m h2 busy_pct=1 waited_s=1 loadavg=0.29
+1 cwan20m hyper busy_pct=0 waited_s=0 loadavg=0.45
+1 cwan20m reqwest busy_pct=0 waited_s=0 loadavg=0.42
+1 cwan20m leyline busy_pct=0 waited_s=0 loadavg=0.46
+2 cwan20m hyper busy_pct=1 waited_s=1 loadavg=0.44
+2 cwan20m reqwest busy_pct=1 waited_s=0 loadavg=0.31
+2 cwan20m leyline busy_pct=1 waited_s=1 loadavg=0.47
+2 cwan20m h2 busy_pct=1 waited_s=1 loadavg=0.40
+3 cwan20m reqwest busy_pct=0 waited_s=0 loadavg=0.39
+3 cwan20m leyline busy_pct=0 waited_s=1 loadavg=0.59
+3 cwan20m h2 busy_pct=1 waited_s=1 loadavg=0.42
+3 cwan20m hyper busy_pct=1 waited_s=0 loadavg=0.33

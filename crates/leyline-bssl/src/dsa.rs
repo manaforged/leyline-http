@@ -70,6 +70,7 @@ impl<T> ToOwned for DsaRef<T> {
     type Owned = Dsa<T>;
 
     fn to_owned(&self) -> Dsa<T> {
+        // SAFETY: `self` is a live DSA; `DSA_up_ref` adds the reference the new owned `Dsa` releases on drop.
         unsafe {
             ffi::DSA_up_ref(self.as_ptr());
             Dsa::from_ptr(self.as_ptr())
@@ -125,12 +126,14 @@ where
     #[corresponds(DSA_size)]
     #[must_use]
     pub fn size(&self) -> u32 {
+        // SAFETY: `self.as_ptr()` is a live DSA with parameters, borrowed for the call.
         unsafe { ffi::DSA_size(self.as_ptr()) as u32 }
     }
 
     /// Returns the DSA prime parameter of `self`.
     #[must_use]
     pub fn p(&self) -> &BigNumRef {
+        // SAFETY: `HasParams` keys always carry `p`, so the `get0` result is non-null and borrowed from `self` for the returned lifetime.
         unsafe {
             let mut p = ptr::null();
             DSA_get0_pqg(self.as_ptr(), &mut p, ptr::null_mut(), ptr::null_mut());
@@ -141,6 +144,7 @@ where
     /// Returns the DSA sub-prime parameter of `self`.
     #[must_use]
     pub fn q(&self) -> &BigNumRef {
+        // SAFETY: `HasParams` keys always carry `q`, so the `get0` result is non-null and borrowed from `self` for the returned lifetime.
         unsafe {
             let mut q = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), &mut q, ptr::null_mut());
@@ -151,6 +155,7 @@ where
     /// Returns the DSA base parameter of `self`.
     #[must_use]
     pub fn g(&self) -> &BigNumRef {
+        // SAFETY: `HasParams` keys always carry `g`, so the `get0` result is non-null and borrowed from `self` for the returned lifetime.
         unsafe {
             let mut g = ptr::null();
             DSA_get0_pqg(self.as_ptr(), ptr::null_mut(), ptr::null_mut(), &mut g);
@@ -171,6 +176,7 @@ impl Dsa<Private> {
     /// [`DSA_generate_key`]: https://www.openssl.org/docs/man1.1.0/crypto/DSA_generate_key.html
     pub fn generate(bits: u32) -> Result<Dsa<Private>, ErrorStack> {
         ffi::init();
+        // SAFETY: `DSA_new` returns an owned DSA, null-checked by `cvt_p` and freed by `dsa` on any error path; the null seed and callback are optional inputs.
         unsafe {
             let dsa = Dsa::from_ptr(cvt_p(ffi::DSA_new())?);
             cvt(ffi::DSA_generate_parameters_ex(

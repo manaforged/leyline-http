@@ -41,7 +41,7 @@ use crate::wire::ResponseMode;
 #[must_use = "builders are lazy: nothing happens until `.await` or `.send()`"]
 pub struct RequestBuilder {
     session: Session,
-    draft: Box<Draft>,
+    draft: DraftBox,
 }
 
 #[derive(Default)]
@@ -52,9 +52,21 @@ struct BuildExtras {
     download: Option<Box<download::Download>>,
 }
 
+pub(crate) type DraftBox = crate::util::SlabBox<Draft>;
+
+impl crate::util::SlabItem for Draft {
+    fn slab() -> &'static std::thread::LocalKey<std::cell::RefCell<crate::util::SlabPool<Self>>> {
+        thread_local! {
+            static DRAFT_SLAB: std::cell::RefCell<crate::util::SlabPool<Draft>> =
+                const { std::cell::RefCell::new(crate::util::SlabPool::new()) };
+        }
+        &DRAFT_SLAB
+    }
+}
+
 pub(crate) struct Draft {
     pub(crate) method: Method,
-    pub(crate) url: Option<std::sync::Arc<url::Url>>,
+    pub(crate) url: Option<crate::core::into_url::TargetUrl>,
     pub(crate) body: Body,
     pub(crate) headers: HeaderList,
     pub(crate) deadline: Deadline,
@@ -87,6 +99,7 @@ pub(crate) struct Overrides {
     pub(crate) initiator: Option<url::Url>,
     pub(crate) trusted_origin: Option<url::Url>,
     pub(crate) label: Option<String>,
+    pub(crate) early_hints: Option<crate::wire::EarlyHints>,
 }
 
 impl Carry {
@@ -114,6 +127,10 @@ impl Carry {
         self.overrides().and_then(|o| o.redirect.as_ref())
     }
 
+    pub(crate) fn early_hints(&self) -> Option<&crate::wire::EarlyHints> {
+        self.overrides().and_then(|o| o.early_hints.as_ref())
+    }
+
     pub(crate) fn retry_policy<'a>(&'a self, session: &'a Session) -> &'a Retry {
         self.overrides()
             .and_then(|o| o.retry_policy.as_ref())
@@ -139,7 +156,11 @@ fn default_preset(session: &Session, method: &Method) -> Option<RequestKind> {
 }
 
 impl Draft {
-    fn new(session: &Session, method: Method, url: Option<std::sync::Arc<url::Url>>) -> Self {
+    fn new(
+        session: &Session,
+        method: Method,
+        url: Option<crate::core::into_url::TargetUrl>,
+    ) -> Self {
         let preset = default_preset(session, &method);
         Self {
             method,
@@ -170,8 +191,8 @@ impl Draft {
         self.build.get_or_insert_with(Box::default)
     }
 
-    fn again(&self, body: Body, headers: HeaderList) -> Box<Draft> {
-        Box::new(Draft {
+    fn again(&self, body: Body, headers: HeaderList) -> DraftBox {
+        DraftBox::new(Draft {
             method: self.method.clone(),
             url: self.url.clone(),
             body,
@@ -187,8 +208,10 @@ impl Draft {
         &self.method
     }
 
-    pub(crate) fn url(&self) -> Option<&url::Url> {
-        self.url.as_deref()
+    pub(crate) fn url(&self) -> Option<std::sync::Arc<url::Url>> {
+        self.url
+            .as_ref()
+            .map(crate::core::into_url::TargetUrl::to_url)
     }
 
     pub(crate) fn deadline(&self) -> &Deadline {
@@ -218,11 +241,11 @@ impl RequestBuilder {
     pub(crate) fn new(
         session: &Session,
         method: Method,
-        url: Option<std::sync::Arc<url::Url>>,
+        url: Option<crate::core::into_url::TargetUrl>,
     ) -> Self {
         Self {
             session: session.clone(),
-            draft: Box::new(Draft::new(session, method, url)),
+            draft: DraftBox::new(Draft::new(session, method, url)),
         }
     }
 
@@ -234,7 +257,7 @@ impl RequestBuilder {
     }
 
     pub(crate) fn from_url(session: &Session, method: Method, url: impl IntoUrl) -> Self {
-        match crate::core::into_url::sealed::Sealed::shared_url(url, session.base_url()) {
+        match crate::core::into_url::sealed::Sealed::target_url(url, session.base_url()) {
             Ok(url) => Self::new(session, method, Some(url)),
             Err(err) => {
                 let mut builder = Self::new(session, method, None);
@@ -276,7 +299,9 @@ impl RequestBuilder {
     /// Converts this request into an `http::Request` with its absolute URL, the headers set on it and its options in the extensions, or returns the error a setter recorded; `Session::request_from` converts it back.
     pub fn build(mut self) -> crate::error::Result<http::Request<Body>> {
         self.prepare_in_place()?;
-        self.draft.into_http(self.session.default_retry())
+        self.draft
+            .into_inner()
+            .into_http(self.session.default_retry())
     }
 
     fn infer_from_content_type(&mut self) {
@@ -451,6 +476,15 @@ impl RequestBuilder {
             http::header::AUTHORIZATION,
             crate::util::basic_credentials(username.as_ref(), password.as_ref()),
         );
+        self
+    }
+
+    /// Registers a callback invoked when the server sends a `103 Early Hints` response before the final response.
+    pub fn early_hints<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&http::HeaderMap) + Send + Sync + 'static,
+    {
+        self.draft.carry.overrides_mut().early_hints = Some(std::sync::Arc::new(hook));
         self
     }
 

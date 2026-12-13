@@ -329,7 +329,9 @@ async fn dropping_connect_stream_signals_end_stream() {
         .expect("sibling request");
     assert_eq!(resp.status, 200);
     match resp.body {
-        leyline::internals::pool::TransportBody::Buffered(body) => assert_eq!(body, b"sibling-ok"),
+        leyline::internals::pool::TransportBody::Buffered(body) => {
+            assert_eq!(body.as_ref(), b"sibling-ok")
+        }
         leyline::internals::pool::TransportBody::Streaming(_) => panic!("expected buffered body"),
     }
 

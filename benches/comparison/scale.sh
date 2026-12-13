@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 C=$(cd "$(dirname "$0")" && pwd); cd "$C"
+source "$C/config.sh"; source "$C/pki.sh"; pki_ensure || exit 1
 ulimit -n 200000
 export CARGO_INCREMENTAL=1 CARGO_TARGET_DIR=$C/leyline-client/target-quick
 (cd leyline-client && cargo build --release -q)

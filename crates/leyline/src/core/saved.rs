@@ -185,14 +185,14 @@ impl SavedFile {
 
 impl Saved {
     pub(crate) fn apply(&self, session: &Session) -> Result<()> {
-        if let Some(expected) = self.profile_id.as_deref() {
+        if let Some(expected) = self.profile_id.as_deref()
+            && !session.matches_profile_id(expected)
+        {
             let actual = session.profile_id();
-            if actual.as_deref() != Some(expected) {
-                return Err(Error::config(format!(
-                    "the session differs from the saved file: profile_id {actual:?} (saved {expected:?})"
-                ))
-                .with_source(ProfileChanged));
-            }
+            return Err(Error::config(format!(
+                "the session differs from the saved file: profile_id {actual:?} (saved {expected:?})"
+            ))
+            .with_source(ProfileChanged));
         }
         session.restore(&self.state);
         Ok(())

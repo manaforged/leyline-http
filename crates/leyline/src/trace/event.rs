@@ -41,6 +41,22 @@ pub enum Event<'a> {
         /// The time since the attempt started.
         elapsed: Duration,
     },
+    /// Kernel TCP socket metrics sampled on Linux (`TCP_INFO`).
+    #[non_exhaustive]
+    Tcp {
+        /// The id of the attempt that opened the socket.
+        id: u64,
+        /// Smoothed round-trip time reported by the kernel.
+        rtt: Duration,
+        /// Round-trip time variance reported by the kernel.
+        rtt_var: Duration,
+        /// Sender congestion window in segments.
+        cwnd: u32,
+        /// Total retransmitted segments on this socket.
+        retransmits: u32,
+        /// The time since the attempt started.
+        elapsed: Duration,
+    },
     /// A TLS handshake finished.
     #[non_exhaustive]
     Tls {
@@ -176,6 +192,22 @@ impl fmt::Debug for Event<'_> {
                 .field("port", port)
                 .field("reused", reused)
                 .field("addr", addr)
+                .field("elapsed", elapsed)
+                .finish(),
+            Self::Tcp {
+                id,
+                rtt,
+                rtt_var,
+                cwnd,
+                retransmits,
+                elapsed,
+            } => f
+                .debug_struct("Tcp")
+                .field("id", id)
+                .field("rtt", rtt)
+                .field("rtt_var", rtt_var)
+                .field("cwnd", cwnd)
+                .field("retransmits", retransmits)
                 .field("elapsed", elapsed)
                 .finish(),
             Self::Tls {

@@ -33,24 +33,20 @@ public class OkClient {
     static void initTls() throws Exception {
         String ca = System.getenv("CMP_CA");
         ssl = SSLContext.getInstance("TLS");
-        if (ca != null) {
-            X509Certificate cert;
-            try (FileInputStream in = new FileInputStream(ca)) {
-                cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
-            }
-            KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-            ks.load(null, null);
-            ks.setCertificateEntry("ca", cert);
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(ks);
-            trust = (X509TrustManager) tmf.getTrustManagers()[0];
-        } else {
-            trust = new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] c, String a) {}
-                public void checkServerTrusted(X509Certificate[] c, String a) {}
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            };
+        if (ca == null) {
+            System.err.println("CMP_CA is not set: every comparison client verifies the origin certificate; run pki.sh or a suite script");
+            System.exit(2);
         }
+        X509Certificate cert;
+        try (FileInputStream in = new FileInputStream(ca)) {
+            cert = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+        ks.load(null, null);
+        ks.setCertificateEntry("ca", cert);
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(ks);
+        trust = (X509TrustManager) tmf.getTrustManagers()[0];
         ssl.init(null, new TrustManager[] {trust}, new SecureRandom());
     }
 
@@ -64,7 +60,6 @@ public class OkClient {
             .dispatcher(dispatcher)
             .retryOnConnectionFailure(false)
             .sslSocketFactory(ssl.getSocketFactory(), trust);
-        if (System.getenv("CMP_CA") == null) b.hostnameVerifier((host, session) -> true);
         return b.build();
     }
 

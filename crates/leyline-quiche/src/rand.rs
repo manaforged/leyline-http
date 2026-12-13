@@ -25,6 +25,8 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 pub fn rand_bytes(buf: &mut [u8]) {
+    // SAFETY: the pointer and buf.len() describe the same writable slice;
+    // RAND_bytes fills all of it or aborts, so it always returns one.
     unsafe {
         RAND_bytes(buf.as_mut_ptr(), buf.len());
     }

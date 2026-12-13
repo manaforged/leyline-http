@@ -48,6 +48,12 @@ impl BlockingTcp {
         self.stream.peer_addr()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.stream.as_raw_fd()
+    }
+
     fn until(&mut self) -> (Instant, Option<Instant>) {
         let now = Instant::now();
         self.used = now;

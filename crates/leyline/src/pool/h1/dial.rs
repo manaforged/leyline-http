@@ -50,13 +50,38 @@ async fn open_tls<W: Copy + Send>(
     };
     let tls_stream = connector.connect(host, port, proxy, plan).await?;
     let tls = tls_info(&tls_stream);
+    let quickack = connector.dialer().tcp_quickack();
     if let Some((h2_config, offered)) = offer
         && tls_stream.is_h2()
     {
-        let (handle, tls) = start_h2(pool, key.clone(), tls_stream, tls, h2_config.clone()).await?;
+        let (handle, tls) = start_h2(
+            pool,
+            key.clone(),
+            tls_stream,
+            tls,
+            h2_config.clone(),
+            quickack,
+        )
+        .await?;
         return Ok(Dialed::H2(handle, tls, offered));
     }
-    Ok(Dialed::H1(h1_io(pool, proxy, tls_stream)?, tls))
+    Ok(Dialed::H1(h1_io(pool, proxy, tls_stream, quickack)?, tls))
+}
+
+fn box_plain_io(
+    stream: tokio::net::TcpStream,
+    io: Io,
+    quickack: bool,
+) -> std::io::Result<Box<dyn H1Io>> {
+    use crate::pool::connect::QuickAckFd;
+    crate::trace::tcp_fd(stream.quickack_fd());
+    match io {
+        Io::Blocking(wait) => Ok(crate::pool::connect::box_h1_io(
+            BlockingTcp::new(stream, wait)?,
+            quickack,
+        )),
+        Io::Async => Ok(crate::pool::connect::box_h1_io(stream, quickack)),
+    }
 }
 
 pub(super) async fn dial_plain(
@@ -66,6 +91,7 @@ pub(super) async fn dial_plain(
     proxy: Option<&ProxyUrl>,
     io: Io,
 ) -> Result<(Box<dyn H1Io>, Option<std::net::SocketAddr>), Error> {
+    let quickack = connector.dialer().tcp_quickack();
     let Some(proxy) = proxy else {
         #[cfg(unix)]
         if let Some(path) = connector.dialer().unix_socket() {
@@ -78,11 +104,7 @@ pub(super) async fn dial_plain(
             .with_timeout(connector.dialer().dial(host, port))
             .await?;
         let addr = stream.peer_addr().ok();
-        let io: Box<dyn H1Io> = match io {
-            Io::Blocking(wait) => Box::new(BlockingTcp::new(stream, wait)?),
-            Io::Async => Box::new(stream),
-        };
-        return Ok((io, addr));
+        return Ok((box_plain_io(stream, io, quickack)?, addr));
     };
     let tunnel = connector
         .with_timeout(proxy::open(connector, host, port, proxy, Route::Forward))
@@ -91,11 +113,13 @@ pub(super) async fn dial_plain(
     Ok(match tunnel {
         Tunnel::Plain(tcp) => {
             let addr = tcp.peer_addr().ok();
-            (Box::new(tcp), addr)
+            (box_plain_io(tcp, Io::Async, quickack)?, addr)
         }
         Tunnel::Tls(io) => {
+            use crate::pool::connect::QuickAckFd;
+            crate::trace::tcp_fd(io.quickack_fd());
             let addr = remote_addr(&io);
-            (Box::new(io), addr)
+            (crate::pool::connect::box_h1_io(io, quickack), addr)
         }
     })
 }

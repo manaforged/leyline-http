@@ -1,3 +1,12 @@
+#[allow(
+    dead_code,
+    reason = "pingora fixes the HTTP/2 frame size at 64 KiB itself"
+)]
+#[path = "../../gateway.rs"]
+mod gateway;
+#[path = "../../harness.rs"]
+mod harness;
+
 use std::env;
 use std::fs;
 use std::sync::Arc;
@@ -13,19 +22,19 @@ use pingora_core::utils::tls::{WrappedX509, parse_x509};
 use pingora_http::RequestHeader;
 use rustls::crypto::aws_lc_rs;
 
-const WINDOW_WARM: Duration = Duration::from_millis(300);
-
 struct Target {
     peer: HttpPeer,
     request: RequestHeader,
 }
 
 fn h1() -> bool {
-    match env::var("CMP_PROTO").as_deref() {
-        Ok("h1") => true,
-        Ok("h2") | Err(_) => false,
-        Ok(other) => panic!("CMP_PROTO must be h1 or h2, got {other}"),
-    }
+    static IS_H1: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| match env::var("CMP_PROTO").as_deref() {
+            Ok("h1") => true,
+            Ok("h2") | Err(_) => false,
+            Ok(other) => panic!("CMP_PROTO must be h1 or h2, got {other}"),
+        });
+    *IS_H1
 }
 
 fn version() -> http::Version {
@@ -68,7 +77,7 @@ fn request_timeout() -> Option<Duration> {
     *LIMIT
 }
 
-fn target(url: &str, ca: Option<Vec<u8>>) -> Target {
+fn target(url: &str, ca: Vec<u8>) -> Target {
     let uri: http::Uri = url.parse().expect("url");
     let host = uri.host().expect("url host");
     let port = uri.port_u16().unwrap_or(443);
@@ -81,17 +90,11 @@ fn target(url: &str, ca: Option<Vec<u8>>) -> Target {
     );
     peer.options.alpn = if h1() { ALPN::H1 } else { ALPN::H2 };
     peer.options.max_h2_streams = usize::MAX;
-    match ca {
-        Some(der) => {
-            peer.options.ca = Some(Arc::from(vec![WrappedX509::new(der, |raw| {
-                parse_x509(raw)
-            })]));
-        }
-        None => {
-            peer.options.verify_cert = false;
-            peer.options.verify_hostname = false;
-        }
-    }
+    peer.options.h2_stream_window_size = Some(gateway::H2_STREAM_WINDOW);
+    peer.options.h2_connection_window_size = Some(gateway::H2_CONNECTION_WINDOW);
+    peer.options.ca = Some(Arc::from(vec![WrappedX509::new(ca, |raw| parse_x509(raw))]));
+    peer.options.verify_cert = true;
+    peer.options.verify_hostname = true;
     let headers = request_headers();
     let mut request = RequestHeader::build_no_case("GET", path.as_bytes(), Some(headers.len() + 1))
         .expect("request");
@@ -114,21 +117,23 @@ fn build(pool: usize) -> Connector {
     Connector::new(Some(ConnectorOptions::new(pool.max(1))))
 }
 
-async fn fetch(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
-    match request_timeout() {
-        Some(limit) => tokio::time::timeout(limit, exchange(connector, target))
-            .await
-            .expect("request timed out"),
-        None => exchange(connector, target).await,
-    }
-}
-
-async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
+async fn exchange(
+    connector: &Connector,
+    target: &Target,
+    gw: Option<(&str, u64)>,
+) -> (u16, http::Version, BytesMut) {
     let (mut session, _) = connector
         .get_http_session(&target.peer)
         .await
         .expect("http session");
-    let request = Box::new(target.request.clone());
+    let mut request = Box::new(target.request.clone());
+    if let Some((base, seq)) = gw {
+        let uri: http::Uri = gateway::item_url(base, seq).parse().expect("uri");
+        request.set_uri(uri);
+        request
+            .insert_header(gateway::REQUEST_ID, gateway::request_id(seq))
+            .expect("x-request-id");
+    }
     if let HttpSession::H2(h2) = &mut session {
         h2.write_request_header(request, true)
             .expect("write request");
@@ -143,9 +148,27 @@ async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version
         .await
         .expect("response header");
     let head = session.response_header().expect("response header");
+    if gw.is_some() {
+        assert!(
+            head.headers
+                .get(gateway::REQUEST_ID)
+                .is_some_and(|v| !v.is_empty()),
+            "missing x-request-id"
+        );
+        assert!(
+            head.headers.get("etag").is_some_and(|v| !v.is_empty()),
+            "missing etag"
+        );
+    }
     let status = head.status.as_u16();
     let got = head.version;
-    let mut body = BytesMut::new();
+    let cap = head
+        .headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = BytesMut::with_capacity(cap);
     while let Some(chunk) = session.read_response_body().await.expect("body") {
         body.extend_from_slice(&chunk);
     }
@@ -155,20 +178,38 @@ async fn exchange(connector: &Connector, target: &Target) -> (u16, http::Version
     (status, got, body)
 }
 
-async fn check(connector: &Connector, target: &Target, expected: &[u8]) {
-    let (status, got, body) = fetch(connector, target).await;
+async fn fetch(connector: &Connector, target: &Target) -> (u16, http::Version, BytesMut) {
+    match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(connector, target, None))
+            .await
+            .expect("request timed out"),
+        None => exchange(connector, target, None).await,
+    }
+}
+
+async fn check_gateway(
+    connector: &Connector,
+    target: &Target,
+    base: &str,
+    seq: u64,
+    expected: &[u8],
+) {
+    let (status, got, body) = match request_timeout() {
+        Some(limit) => tokio::time::timeout(limit, exchange(connector, target, Some((base, seq))))
+            .await
+            .expect("request timed out"),
+        None => exchange(connector, target, Some((base, seq))).await,
+    };
     assert_eq!(status, 200);
     assert_eq!(got, version(), "response HTTP version");
     assert!(&body[..] == expected, "response body mismatch");
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+async fn check(connector: &Connector, target: &Target, expected: &[u8]) {
+    let (status, got, body) = fetch(connector, target).await;
+    assert_eq!(status, 200);
+    assert_eq!(got, version(), "response HTTP version");
+    assert!(&body[..] == expected, "response body mismatch");
 }
 
 #[tokio::main]
@@ -180,18 +221,8 @@ async fn main() {
 }
 
 async fn run() {
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
-    let expected: Arc<[u8]> = match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    };
+    let ca = harness::ca();
+    let expected = harness::expected_body();
     let args: Vec<String> = env::args().collect();
     let url = args
         .get(1)
@@ -208,7 +239,7 @@ async fn run() {
         let (status, _, body) = fetch(&build(1), &target).await;
         println!(
             "EQUIV pingora status={status} fnv={:016x} len={}",
-            fnv1a(&body),
+            harness::fnv1a(&body),
             body.len()
         );
         return;
@@ -223,7 +254,7 @@ async fn run() {
         for connector in &connectors {
             check(connector, &target, &expected).await;
         }
-        let open = Instant::now() + WINDOW_WARM;
+        let open = Instant::now() + harness::WINDOW_WARM;
         let close = open + Duration::from_secs_f64(seconds);
         let handles: Vec<_> = (0..streams)
             .map(|index| {
@@ -249,14 +280,7 @@ async fn run() {
         for handle in handles {
             counts.push(handle.await.expect("join"));
         }
-        let total: u64 = counts.iter().sum();
-        println!(
-            "WINDOW rps={:.1} tasks={} task_min={} task_max={}",
-            total as f64 / seconds,
-            counts.len(),
-            counts.iter().min().copied().unwrap_or(0),
-            counts.iter().max().copied().unwrap_or(0)
-        );
+        println!("{}", harness::window_line(&counts, seconds));
         return;
     }
 
@@ -290,18 +314,25 @@ async fn run() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
     for index in 0..conc_c {
         let c = Arc::clone(&connectors[index % connections]);
         let target = Arc::clone(&target);
+        let base = url.clone();
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                check(&c, &target, &expected).await;
+                if gateway {
+                    let seq = (index * per + step) as u64;
+                    check_gateway(&c, &target, &base, seq, &expected).await;
+                } else {
+                    check(&c, &target, &expected).await;
+                }
                 lat.push(t0.elapsed().as_micros() as u32);
             }
             lat

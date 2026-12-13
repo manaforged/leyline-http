@@ -12,7 +12,7 @@ const common = { headers, retry: { limit: 0 }, responseType: 'buffer', throwHttp
 
 const openH1 = () => {
   const agent = new https.Agent({ keepAlive: true, maxSockets: concC, maxFreeSockets: concC });
-  const tls = ca ? { certificateAuthority: ca } : { rejectUnauthorized: false };
+  const tls = { certificateAuthority: ca };
   return {
     client: got.extend({ ...common, agent: { https: agent }, https: tls }),
     close: async () => agent.destroy(),
@@ -20,7 +20,7 @@ const openH1 = () => {
 };
 
 const openH2 = (url) => {
-  const session = http2.connect(new URL(url).origin, ca ? { ca } : { rejectUnauthorized: false });
+  const session = http2.connect(new URL(url).origin, { ca });
   return {
     client: got.extend({ ...common, http2: true, h2session: session }),
     close: () => new Promise((resolve) => session.close(resolve)),

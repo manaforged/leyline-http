@@ -38,27 +38,28 @@ fn enforce_odd(sid: u32) -> Result<(), H2Error> {
 }
 
 impl StreamActor {
-    fn forward_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn forward_chunk(&mut self, stream_id: u32, data: Bytes) -> Result<usize, Failure> {
         let Some(ResponseSink::StreamingEx(sink)) = self.response_tx.as_ref() else {
             return Ok(0);
         };
-        if d.data.is_empty() {
+        if data.is_empty() {
             return Ok(0);
         }
-        let sent = if self.stalled.is_empty() {
-            sink.body_tx.try_send(Ok(d.data.clone()))
+        let sent = if !self.has_stalled() {
+            sink.body_tx.try_send(Ok(data))
         } else {
-            Err(mpsc::error::TrySendError::Full(Ok(d.data.clone())))
+            Err(mpsc::error::TrySendError::Full(Ok(data)))
         };
         match sent {
             Ok(()) => Ok(0),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.stalled.push_back(d.data.clone());
+            Err(mpsc::error::TrySendError::Full(Ok(data))) => {
+                self.extras_mut().stalled.push_back(data);
                 Ok(1)
             }
+            Err(mpsc::error::TrySendError::Full(Err(_))) => unreachable!("sent Ok(data)"),
             Err(mpsc::error::TrySendError::Closed(_)) => Err((
                 H2Error::Stream {
-                    stream_id: d.stream_id,
+                    stream_id,
                     code: ErrorCode::Cancel,
                 },
                 ErrorCode::Cancel,
@@ -66,21 +67,21 @@ impl StreamActor {
         }
     }
 
-    fn buffer_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn buffer_chunk(&mut self, data: Bytes) -> Result<usize, Failure> {
         self.body_limit
-            .admit(self.body.len(), d.data.len())
+            .admit(self.body.len(), data.len())
             .map_err(|limit| (H2Error::BodyLimit(limit), ErrorCode::Cancel))?;
-        self.body.extend_from_slice(&d.data);
+        self.body.push(data);
         Ok(0)
     }
 
-    fn store_chunk(&mut self, d: &DataFrame) -> Result<usize, Failure> {
+    fn store_chunk(&mut self, stream_id: u32, data: Bytes) -> Result<usize, Failure> {
         if !self.has_body {
             Ok(0)
         } else if matches!(self.response_tx, Some(ResponseSink::StreamingEx(_))) {
-            self.forward_chunk(d)
+            self.forward_chunk(stream_id, data)
         } else {
-            self.buffer_chunk(d)
+            self.buffer_chunk(data)
         }
     }
 
@@ -98,7 +99,7 @@ impl StreamActor {
         ))
     }
 
-    fn accept_data(&mut self, d: &DataFrame, len: i64) -> Intake {
+    fn accept_data(&mut self, d: DataFrame, len: i64) -> Intake {
         if self.response.data().is_err() {
             self.recv_window -= len;
             return Intake::Taken {
@@ -120,8 +121,9 @@ impl StreamActor {
             return Intake::Illegal(map_state_err(d.stream_id, e));
         }
         self.recv_len = self.recv_len.saturating_add(d.data.len() as u64);
-        let stored = self.store_chunk(d);
-        let overrun = self.charge_stream_window(d.stream_id, len);
+        let stream_id = d.stream_id;
+        let stored = self.store_chunk(stream_id, d.data);
+        let overrun = self.charge_stream_window(stream_id, len);
         match stored {
             Ok(queued) => Intake::Taken {
                 queued,
@@ -135,8 +137,21 @@ impl StreamActor {
     }
 }
 
+pub(super) const INLINE_HEADERS_MAX: usize = 512;
+
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
-    pub(super) async fn on_inbound_frame(&mut self, frame: Frame) -> Result<(), H2Error> {
+    #[inline]
+    pub(super) fn can_inline_headers(&self, header: &FrameHeader) -> bool {
+        self.peer_greeted
+            && header.frame_type == FrameType::Headers as u8
+            && header.stream_id % 2 == 1
+            && header.stream_id < self.next_stream_id
+            && (header.flags & (flags::PADDED | flags::PRIORITY)) == 0
+            && (header.flags & flags::END_HEADERS) != 0
+            && (header.length as usize) <= INLINE_HEADERS_MAX
+    }
+
+    pub(super) fn on_inbound_frame_sync(&mut self, frame: Frame) -> Result<Option<Frame>, H2Error> {
         if !self.peer_greeted && !matches!(&frame, Frame::Settings(s) if !s.ack) {
             return Err(H2Error::Connection {
                 code: ErrorCode::ProtocolError,
@@ -159,45 +174,78 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         match frame {
             Frame::Headers(h) => {
                 enforce_odd(h.stream_id)?;
-                self.on_headers(h).await
+                if h.end_headers {
+                    self.on_headers_sync(h)?;
+                    Ok(None)
+                } else {
+                    Ok(Some(Frame::Headers(h)))
+                }
             }
             Frame::Data(d) => {
                 enforce_odd(d.stream_id)?;
-                self.on_data(d)
+                self.on_data(d)?;
+                Ok(None)
             }
-            Frame::Settings(s) => self.on_settings(s),
-            Frame::WindowUpdate(w) => self.on_window(w),
-            Frame::Ping(p) => self.on_ping(p),
-            Frame::GoAway(g) => self.on_goaway(g),
-            Frame::RstStream(r) => self.on_rst(r),
-            Frame::PushPromise(pp) => self.on_push(pp).await,
+            Frame::Settings(s) => {
+                self.on_settings(s)?;
+                Ok(None)
+            }
+            Frame::WindowUpdate(w) => {
+                self.on_window(w)?;
+                Ok(None)
+            }
+            Frame::Ping(p) => {
+                self.on_ping(p)?;
+                Ok(None)
+            }
+            Frame::GoAway(g) => {
+                self.on_goaway(g)?;
+                Ok(None)
+            }
+            Frame::RstStream(r) => {
+                self.on_rst(r)?;
+                Ok(None)
+            }
+            Frame::PushPromise(pp) => Ok(Some(Frame::PushPromise(pp))),
             Frame::Continuation { .. } => Err(H2Error::Connection {
                 code: ErrorCode::ProtocolError,
                 reason: "unexpected CONTINUATION".into(),
             }),
-            Frame::Priority | Frame::Unknown => Ok(()),
+            Frame::Priority | Frame::Unknown => Ok(None),
+        }
+    }
+
+    #[cold]
+    pub(super) async fn on_inbound_frame_slow(&mut self, frame: Frame) -> Result<(), H2Error> {
+        match frame {
+            Frame::Headers(h) => self.on_headers_continued(h).await,
+            Frame::PushPromise(pp) => self.on_push(pp).await,
+            _ => unreachable!("only continued HEADERS and PUSH_PROMISE take the slow path"),
         }
     }
 
     pub(super) fn on_data(&mut self, d: DataFrame) -> Result<(), H2Error> {
         let stream_id = d.stream_id;
+        let end_stream = d.end_stream;
         let len = d.wire_len as i64;
         self.charge_conn_window(len)?;
-        match self.receive_data(&d, len) {
+        match self.receive_data(d, len) {
             Intake::NoStream => {
                 self.maybe_top_up_conn_window();
                 Ok(())
             }
             Intake::Illegal(err) => self.reject_data(stream_id, err),
             Intake::Taken { queued, failure } => {
-                self.streams.add_stalled(queued);
+                if queued > 0 {
+                    self.streams.add_stalled(stream_id, queued);
+                }
                 match failure {
                     Some((err, code)) => {
                         self.reset_stream(stream_id, err, code)?;
                         self.maybe_top_up_conn_window();
                         Ok(())
                     }
-                    None => self.settle_data(stream_id, d.end_stream),
+                    None => self.settle_data(stream_id, end_stream),
                 }
             }
         }
@@ -217,7 +265,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         Ok(())
     }
 
-    fn receive_data(&mut self, d: &DataFrame, len: i64) -> Intake {
+    fn receive_data(&mut self, d: DataFrame, len: i64) -> Intake {
         match self.streams.get_mut(d.stream_id) {
             Some(actor) if !actor.state.is_reset_local() => actor.accept_data(d, len),
             Some(_) => Intake::NoStream,
@@ -244,7 +292,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub(super) fn maybe_top_up_conn_window(&mut self) {
-        let initial = self.config.initial_connection_window_size as i64;
+        if self.streams.has_stalled() {
+            return;
+        }
+        let initial = self.config.advertised_initial_connection_window_size() as i64;
         if let Some(increment) = refill(initial, self.conn_recv_window) {
             WindowUpdateFrame {
                 stream_id: 0,
@@ -260,7 +311,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let increment = self
             .streams
             .get(stream_id)
-            .filter(|a| a.stalled.is_empty())
+            .filter(|a| !a.has_stalled())
             .and_then(|a| refill(initial, a.recv_window));
         if let Some(increment) = increment {
             WindowUpdateFrame {
@@ -276,5 +327,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 }
 
 fn refill(initial: i64, current: i64) -> Option<u32> {
-    (current < initial / 2).then(|| (initial - current).clamp(1, i64::from(U31_MAX)) as u32)
+    ((current <= 0 && initial > 0) || current < initial - (initial / 4).max(1))
+        .then(|| (initial - current).clamp(1, i64::from(U31_MAX)) as u32)
 }

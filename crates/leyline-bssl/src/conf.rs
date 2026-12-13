@@ -35,6 +35,7 @@ foreign_type_and_impl_send_sync! {
 impl Conf {
     /// Create a configuration parser.
     pub fn new(method: ConfMethod) -> Result<Conf, ErrorStack> {
+        // SAFETY: `method` holds a valid method pointer per `ConfMethod::from_ptr`'s contract; `NCONF_new` returns an owned CONF or null, which `cvt_p` rejects before `from_ptr` takes ownership.
         unsafe { cvt_p(ffi::NCONF_new(method.as_ptr())).map(|p| Conf::from_ptr(p)) }
     }
 }

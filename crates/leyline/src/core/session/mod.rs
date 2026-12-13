@@ -16,6 +16,7 @@ mod tests;
 
 pub(crate) use builder::BeforeSend;
 pub use builder::SessionBuilder;
+pub(crate) use guard::Guarded;
 pub(crate) use identity::Identity;
 
 use std::sync::Arc;
@@ -74,10 +75,6 @@ impl Protocol {
         }
     }
 
-    fn dials_h2(self) -> bool {
-        self.tcp_route().is_some_and(|route| route != Route::Http1)
-    }
-
     fn tcp_offers_h2(self) -> bool {
         self.tcp_route().unwrap_or(Route::Auto) != Route::Http1
     }
@@ -122,7 +119,7 @@ pub(crate) struct SessionInner {
     doh: Option<Arc<crate::core::doh::DohResolver>>,
     h2_config: H2Config,
     pool: Arc<Pool>,
-    hsts: Arc<std::sync::Mutex<crate::core::hsts::HstsStore>>,
+    hsts: Arc<crate::core::hsts::Hsts>,
     digest_nonces: Arc<crate::core::digest::DigestNonces>,
     shutdown: Arc<crate::core::shutdown::Shutdown>,
     writers: Arc<std::sync::Mutex<Vec<AutosaveWriter>>>,
@@ -134,4 +131,7 @@ pub(crate) struct SessionInner {
     extra_gates: Option<crate::core::config::HostGates>,
     inputs: SessionBuilder,
     header_id: crate::core::request_headers::HeaderId,
+    bare_headers: crate::core::request_headers::BareHeaderCache,
+    fast_h2_head: execute::FastH2HeadCache,
+    fast_h1_head: execute::FastH1HeadCache,
 }

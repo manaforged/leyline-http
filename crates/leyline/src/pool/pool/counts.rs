@@ -1,5 +1,5 @@
 use crate::pool::Pool;
-use crate::util::lock;
+use crate::util::read;
 
 #[derive(Default)]
 pub(super) struct Counts {
@@ -34,7 +34,7 @@ impl Pool {
             .shards
             .iter()
             .map(|shard| {
-                lock(&shard.h1_permits)
+                read(&shard.h1_permits)
                     .values()
                     .map(|slots| {
                         self.config

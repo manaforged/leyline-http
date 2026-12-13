@@ -53,6 +53,24 @@ impl SessionBuilder {
         self.update_socket(|s| s.tcp_nodelay = on.into())
     }
 
+    /// Sets `TCP_QUICKACK` on new sockets and re-arms it after reads when enabled (Linux); the default leaves the OS setting.
+    pub fn tcp_quickack(self, on: impl Into<Option<bool>>) -> Self {
+        self.update_socket(|s| s.tcp_quickack = on.into())
+    }
+
+    /// Sets `SO_BUSY_POLL` on new sockets in microseconds (Linux); the default leaves the OS setting.
+    pub fn tcp_busy_poll(mut self, d: impl Into<Option<Duration>>) -> Self {
+        let dur = d.into();
+        if let Some(val) = dur
+            && SocketOptions::busy_poll_micros(val).is_none()
+        {
+            self.reject(crate::error::Error::config(
+                SocketOptions::BUSY_POLL_RANGE_ERR,
+            ));
+        }
+        self.update_socket(|s| s.tcp_busy_poll = dur)
+    }
+
     /// Sets the TCP keepalive idle time on new sockets; the default turns keepalive on.
     pub fn tcp_keepalive(self, d: impl Into<Option<Duration>>) -> Self {
         self.update_socket(|s| s.tcp_keepalive = d.into())
@@ -96,6 +114,23 @@ impl SessionBuilder {
     /// Enables Happy Eyeballs with the given limit on connection attempts.
     pub fn happy_eyeballs_attempts(self, n: usize) -> Self {
         self.update_happy_eyeballs(|he| he.attempt_limit = n)
+    }
+
+    /// Tunes address outlier ejection: moves an IP to the back of the dial order after `failures` consecutive connect failures, starting at `base` and capping at `max`.
+    pub fn outlier_ejection(mut self, failures: u32, base: Duration, max: Duration) -> Self {
+        if failures == 0 || base.is_zero() || max < base {
+            self.reject(crate::error::Error::config(
+                "outlier_ejection requires failures >= 1, base > 0, and max >= base",
+            ));
+            return self;
+        }
+        self.update_socket(|s| {
+            s.outliers = Some(crate::net::OutlierConfig {
+                failures,
+                base,
+                max,
+            });
+        })
     }
 }
 

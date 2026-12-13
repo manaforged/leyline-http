@@ -128,7 +128,11 @@ impl Rules {
         Arc::make_mut(&mut self.rules).extend(other.rules.iter().cloned());
     }
 
+    #[inline]
     pub(crate) fn check(&self, response: &Response) -> Option<Block> {
+        if self.rules.is_empty() {
+            return None;
+        }
         self.check_parts(response.status(), &response.parts.headers)
     }
 
@@ -198,6 +202,9 @@ impl BlockRule {
         let Some(header) = &self.header else {
             return true;
         };
+        if header.as_str() == "cf-mitigated" && !headers.seen().cf_mitigated {
+            return false;
+        }
         let Some(expected) = &self.value else {
             return headers.any_value(header, |_| true);
         };

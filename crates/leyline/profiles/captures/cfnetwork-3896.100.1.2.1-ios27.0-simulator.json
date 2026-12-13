@@ -2,7 +2,7 @@
   "donate": "Please consider donating to keep this API running. Visit https://tls.peet.ws",
   "http_version": "h2",
   "method": "GET",
-  "user_agent": "probe-ios (unknown version) CFNetwork/3896.100.1.2.1 Darwin/25.6.0",
+  "user_agent": "CFNetwork/3896.100.1.2.1 Darwin/25.6.0",
   "tls": {
     "ciphers": [
       "TLS_GREASE (0xCACA)",
@@ -170,7 +170,7 @@
           ":path: /api/all",
           ":authority: tls.peet.ws",
           "accept: */*",
-          "user-agent: probe-ios (unknown version) CFNetwork/3896.100.1.2.1 Darwin/25.6.0",
+          "user-agent: CFNetwork/3896.100.1.2.1 Darwin/25.6.0",
           "priority: u=3",
           "accept-language: en-US,en;q=0.9",
           "accept-encoding: gzip, deflate, br"

@@ -70,6 +70,7 @@ impl<T> ToOwned for RsaRef<T> {
     type Owned = Rsa<T>;
 
     fn to_owned(&self) -> Rsa<T> {
+        // SAFETY: `self` is a live RSA; `RSA_up_ref` adds the reference the new owned `Rsa` releases on drop.
         unsafe {
             ffi::RSA_up_ref(self.as_ptr());
             Rsa::from_ptr(self.as_ptr())
@@ -106,6 +107,7 @@ where
     #[corresponds(RSA_get0_key)]
     #[must_use]
     pub fn d(&self) -> &BigNumRef {
+        // SAFETY: `HasPrivate` keys are built or parsed with `d` set, so the `get0` result is non-null and borrowed from `self`.
         unsafe {
             let mut d = ptr::null();
             RSA_get0_key(self.as_ptr(), ptr::null_mut(), ptr::null_mut(), &mut d);
@@ -117,6 +119,7 @@ where
     #[corresponds(RSA_get0_factors)]
     #[must_use]
     pub fn p(&self) -> Option<&BigNumRef> {
+        // SAFETY: `self` is a live RSA; the `get0` factor is null-checked and borrowed from `self` for the returned lifetime.
         unsafe {
             let mut p = ptr::null();
             RSA_get0_factors(self.as_ptr(), &mut p, ptr::null_mut());
@@ -132,6 +135,7 @@ where
     #[corresponds(RSA_get0_factors)]
     #[must_use]
     pub fn q(&self) -> Option<&BigNumRef> {
+        // SAFETY: `self` is a live RSA; the `get0` factor is null-checked and borrowed from `self` for the returned lifetime.
         unsafe {
             let mut q = ptr::null();
             RSA_get0_factors(self.as_ptr(), ptr::null_mut(), &mut q);
@@ -185,6 +189,7 @@ where
     #[allow(clippy::unnecessary_cast)]
     #[must_use]
     pub fn size(&self) -> u32 {
+        // SAFETY: `self.as_ptr()` is a live RSA with a modulus, borrowed for the call.
         unsafe { ffi::RSA_size(self.as_ptr()) as u32 }
     }
 
@@ -192,6 +197,7 @@ where
     #[corresponds(RSA_get0_key)]
     #[must_use]
     pub fn n(&self) -> &BigNumRef {
+        // SAFETY: `HasPublic` keys always carry `n`, so the `get0` result is non-null and borrowed from `self`.
         unsafe {
             let mut n = ptr::null();
             RSA_get0_key(self.as_ptr(), &mut n, ptr::null_mut(), ptr::null_mut());
@@ -203,6 +209,7 @@ where
     #[corresponds(RSA_get0_key)]
     #[must_use]
     pub fn e(&self) -> &BigNumRef {
+        // SAFETY: `HasPublic` keys always carry `e`, so the `get0` result is non-null and borrowed from `self`.
         unsafe {
             let mut e = ptr::null();
             RSA_get0_key(self.as_ptr(), ptr::null_mut(), &mut e, ptr::null_mut());
@@ -262,14 +269,19 @@ impl RsaPrivateKeyBuilder {
     /// `e` is the public exponent and `d` is the private exponent.
     #[corresponds(RSA_new)]
     pub fn new(n: BigNum, e: BigNum, d: BigNum) -> Result<RsaPrivateKeyBuilder, ErrorStack> {
+        // SAFETY: `RSA_new` returns an owned key or null, which `cvt_p` rejects; `Rsa` then owns it and frees it on drop, also on error.
+        let rsa = unsafe { Rsa::from_ptr(cvt_p(ffi::RSA_new())?) };
+        // SAFETY: `rsa` is live; on success `RSA_set0_key` takes ownership of `n`, `e`, `d`, so they are forgotten only then.
         unsafe {
-            let rsa = cvt_p(ffi::RSA_new())?;
-            cvt(RSA_set0_key(rsa, n.as_ptr(), e.as_ptr(), d.as_ptr()))?;
-            mem::forget((n, e, d));
-            Ok(RsaPrivateKeyBuilder {
-                rsa: Rsa::from_ptr(rsa),
-            })
-        }
+            cvt(RSA_set0_key(
+                rsa.as_ptr(),
+                n.as_ptr(),
+                e.as_ptr(),
+                d.as_ptr(),
+            ))?
+        };
+        mem::forget((n, e, d));
+        Ok(RsaPrivateKeyBuilder { rsa })
     }
 
     /// Returns the Rsa key.
@@ -294,6 +306,7 @@ impl Rsa<Private> {
     /// Unless you have specific needs and know what you're doing, use `Rsa::generate` instead.
     #[corresponds(RSA_generate_key_ex)]
     pub fn generate_with_e(bits: u32, e: &BigNumRef) -> Result<Rsa<Private>, ErrorStack> {
+        // SAFETY: `RSA_new` returns an owned RSA, null-checked and freed by `rsa` on error; `e` is borrowed (copied by BoringSSL) and the callback may be null.
         unsafe {
             let rsa = Rsa::from_ptr(cvt_p(ffi::RSA_new())?);
             cvt(ffi::RSA_generate_key_ex(

@@ -42,14 +42,16 @@ impl HeaderPosition {
 }
 
 pub(crate) fn infer_anchor(name: &str) -> Option<HeaderPosition> {
-    let lower = name.to_ascii_lowercase();
-    match lower.as_str() {
-        "origin" => Some(HeaderPosition::AfterContentType),
-
-        "authorization" | "x-requested-with" | "x-csrf-token" | "x-requested-by" | "x-api-key" => {
-            Some(HeaderPosition::AfterUserAgent)
-        }
-
-        _ => None,
+    if name.eq_ignore_ascii_case("origin") {
+        Some(HeaderPosition::AfterContentType)
+    } else if name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("x-requested-with")
+        || name.eq_ignore_ascii_case("x-csrf-token")
+        || name.eq_ignore_ascii_case("x-requested-by")
+        || name.eq_ignore_ascii_case("x-api-key")
+    {
+        Some(HeaderPosition::AfterUserAgent)
+    } else {
+        None
     }
 }

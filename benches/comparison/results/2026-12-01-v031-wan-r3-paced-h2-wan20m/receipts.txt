@@ -1,0 +1,61 @@
+stop_ref none stop_min_rounds 3 stop_margin 0.05
+date_utc 2026-12-01T21:12:39Z
+kernel 7.0.0-44-generic
+loadavg_before 0.25 0.52 3.45
+loadavg_after 0.49 0.43 2.67
+governor powersave
+cpu AMD Ryzen 9 9950X3D 16-Core Processor
+server_cpus 2-7,18-23 client_cpus 8-13,24-29 cpu_source env
+idle_gate busy_under_pct 10 sample_s 0.5 max_wait_s 600 busy_pct_max 1
+window min_ms 5000 target_ms 10000 shortest_s  resized 0
+order latin-square rotation per round; warmup_rounds 1 discarded; see order.txt
+server_addr 198.51.100.2:0 netns leyline-wan-2715807 link veth
+qdisc_client lwh2715807 qdisc netem 800d: root refcnt 33 limit 10000 delay 10ms loss 0.5%
+qdisc_server qdisc netem 800e: dev lwn2715807 root refcnt 33 limit 10000 delay 10ms loss 0.5%
+leyline_source_hash 9112f75742fd5ec8b3726116d9029a26646ea097269981604a9683b9f59457f4
+leyline_source_hash_now bc5f2c9f1059c942422a21d86dfb4a1cbe30c79f7ea2e808cfe92e8fe747809c (tree changed after bin/leyline was built)
+leyline_commit 2d6997ba58f0e0b37a52882c020be65b9a93d396 clean
+profile bare
+timeout 30s
+leyline_chrome bare
+tls matched
+certificate_verification enabled
+certificate_checks untrusted-issuer wrong-hostname; see tls.txt
+pki generated
+ca_sha256 0f8a13dc2f3fc671260deca000b3d0d86e0527017248c589783f3f77d08469e3
+server_cert_sha256 34ee0724818594019dd269a0f0a7bcdfa4669721ba67ed52f0b997776547f8fd
+tls_backend curl OpenSSL curl-sys=0.4.91+curl-8.22.0 openssl-sys=0.9.117
+tls_backend floor BoringSSL leyline-bssl-sys=0.3.1
+tls_backend h2 rustls aws-lc-sys=0.47.0 ring=0.17.14 rustls=0.23.46
+tls_backend hyper rustls aws-lc-sys=0.47.0 ring=0.17.14 rustls=0.23.46
+tls_backend leyline BoringSSL leyline-bssl-sys=0.3.1
+tls_backend pingora rustls aws-lc-sys=0.47.0 pingora-rustls=0.9.0 ring=0.17.14 rustls=0.23.46
+tls_backend reqwest rustls aws-lc-sys=0.45.0 ring=0.17.14 rustls=0.23.46
+tls_backend ureq rustls ring=0.17.14 rustls=0.23.46
+tls_backend wreq BoringSSL btls-sys=0.5.6
+tls_backend go crypto/tls (nethttp, fasthttp) utls (tlsclient) go1.27.1
+curl-client/Cargo.lock name = "curl-sys" version = "0.4.91+curl-8.22.0"
+floor-client/Cargo.lock name = "leyline-http" version = "0.3.1"
+h2-client/Cargo.lock name = "h2" version = "0.4.20"
+hyper-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "hyper" version = "1.12.0" -- name = "hyper-util" version = "0.1.21"
+leyline-client/Cargo.lock name = "leyline-http" version = "0.3.1"
+pingora-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "pingora-core" version = "0.9.0"
+reqwest-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "hyper" version = "1.12.0" -- name = "hyper-util" version = "0.1.20" -- name = "reqwest" version = "0.13.5"
+ureq-client/Cargo.lock 
+wreq-client/Cargo.lock name = "wreq" version = "0.16.3"
+go go version go1.27.1 linux/amd64
+node v22.19.0 builtin_undici 6.21.2 undici  axios  got 
+python Python 3.12.3 httpcore==1.0.9 httpx==0.28.1 requests==2.31.0 urllib3==2.0.7 
+java openjdk version "21.0.13.1" 2026-11-17
+okhttp 
+dotnet 
+proto h2
+mode paced paced_seconds 10
+56dccdb00a783d17329d351d9113ebc27b4b3bf256c0e3824732b1576d0284b1  server
+a539f824aa964fda402a9dc70823cd9d9992c8255d7e680819707ab4ddfc17b7  leyline
+dd6c9c46749a19c9b9d19007f465fe0e3b3ec1296001a603b0d30c594c231bd2  leyline-blocking
+3b22e84400b278d503899a878fabff8d4a503844c107bdc58d5100afaae20676  reqwest
+702b712f04d3c95f8affb5071c9478ccd9c4d17683184ac7642f68357387757a  hyper
+b0f912e1bab061bc12a428c60e3bce947a5f4f5d6bfe4585e3d0ea5c2eb4c428  h2
+f4bb0ef002bfa879839c658aa2ab2f7e841d59733c4d04862b3f1824a9cc7eec  fasthttp
+c5d6321b15a07b67413492218f7bc7cddb5e63b6f01a2862ac0acebc69c4cf8a  pingora

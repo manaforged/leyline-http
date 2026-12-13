@@ -26,16 +26,19 @@ impl MessageDigest {
 
     #[must_use]
     pub fn md5() -> MessageDigest {
+        // SAFETY: `EVP_md5` takes no arguments and returns a static, immutable EVP_MD.
         unsafe { MessageDigest(ffi::EVP_md5()) }
     }
 
     #[must_use]
     pub fn sha1() -> MessageDigest {
+        // SAFETY: `EVP_sha1` takes no arguments and returns a static, immutable EVP_MD.
         unsafe { MessageDigest(ffi::EVP_sha1()) }
     }
 
     #[must_use]
     pub fn sha256() -> MessageDigest {
+        // SAFETY: `EVP_sha256` takes no arguments and returns a static, immutable EVP_MD.
         unsafe { MessageDigest(ffi::EVP_sha256()) }
     }
 
@@ -49,11 +52,14 @@ impl MessageDigest {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn size(&self) -> usize {
+        // SAFETY: `self.0` is a valid static EVP_MD, from an `EVP_*` getter or the `from_ptr` contract.
         unsafe { ffi::EVP_MD_size(self.0) }
     }
 }
 
+// SAFETY: the pointer targets a static, immutable EVP_MD table, so sharing it across threads is sound.
 unsafe impl Sync for MessageDigest {}
+// SAFETY: the pointer targets a static, immutable EVP_MD table with no thread affinity.
 unsafe impl Send for MessageDigest {}
 
 #[derive(PartialEq, Copy, Clone)]
@@ -109,7 +115,9 @@ pub struct Hasher {
     state: State,
 }
 
+// SAFETY: every method that touches `ctx` takes `&mut self`, except `clone`, which only reads it via `EVP_MD_CTX_copy_ex`; `md` is a static table.
 unsafe impl Sync for Hasher {}
+// SAFETY: `ctx` is exclusively owned with no thread affinity, and `md` is a static table.
 unsafe impl Send for Hasher {}
 
 impl Hasher {
@@ -117,6 +125,7 @@ impl Hasher {
     pub fn new(ty: MessageDigest) -> Result<Hasher, ErrorStack> {
         ffi::init();
 
+        // SAFETY: `EVP_MD_CTX_new` returns an owned context or null, rejected by `cvt_p`; `Hasher`'s drop frees it.
         let ctx = unsafe { cvt_p(EVP_MD_CTX_new())? };
 
         let mut h = Hasher {
@@ -137,6 +146,7 @@ impl Hasher {
             }
             Finalized => (),
         }
+        // SAFETY: `self.ctx` is the live context this value owns, and `self.md` is a valid static EVP_MD.
         unsafe {
             cvt(ffi::EVP_DigestInit_ex(self.ctx, self.md, ptr::null_mut()))?;
         }
@@ -149,6 +159,7 @@ impl Hasher {
         if self.state == Finalized {
             self.init()?;
         }
+        // SAFETY: `self.ctx` is initialized by the state check above, and `data` is valid for `data.len()` bytes.
         unsafe {
             cvt(ffi::EVP_DigestUpdate(
                 self.ctx,
@@ -165,6 +176,7 @@ impl Hasher {
         if self.state == Finalized {
             self.init()?;
         }
+        // SAFETY: `self.ctx` is initialized by the state check above, and `buf` holds `EVP_MAX_MD_SIZE` bytes, the most any digest writes.
         unsafe {
             let mut len = try_int(ffi::EVP_MAX_MD_SIZE)?;
             let mut buf = [0; ffi::EVP_MAX_MD_SIZE as usize];
@@ -196,6 +208,7 @@ impl Write for Hasher {
 
 impl Clone for Hasher {
     fn clone(&self) -> Hasher {
+        // SAFETY: the new context is asserted non-null and owned by the clone; `self.ctx` is a live context only read by the copy.
         let ctx = unsafe {
             let ctx = EVP_MD_CTX_new();
             assert!(!ctx.is_null());
@@ -214,6 +227,7 @@ impl Clone for Hasher {
 
 impl Drop for Hasher {
     fn drop(&mut self) {
+        // SAFETY: `self.ctx` is the non-null context this value owns, freed exactly once here.
         unsafe {
             if self.state != Finalized {
                 drop(self.finish());

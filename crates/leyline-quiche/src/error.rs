@@ -201,36 +201,6 @@ impl Error {
             _ => WireErrorCode::ProtocolViolation as u64,
         }
     }
-
-    #[cfg(feature = "ffi")]
-    pub(crate) fn to_c(self) -> libc::ssize_t {
-        match self {
-            Error::Done => -1,
-            Error::BufferTooShort => -2,
-            Error::UnknownVersion => -3,
-            Error::InvalidFrame => -4,
-            Error::InvalidPacket => -5,
-            Error::InvalidState => -6,
-            Error::InvalidStreamState(_) => -7,
-            Error::InvalidTransportParam => -8,
-            Error::CryptoFail => -9,
-            Error::TlsFail => -10,
-            Error::FlowControl => -11,
-            Error::StreamLimit => -12,
-            Error::FinalSize => -13,
-            Error::CongestionControl => -14,
-            Error::StreamStopped { .. } => -15,
-            Error::StreamReset { .. } => -16,
-            Error::IdLimit => -17,
-            Error::OutOfIdentifiers => -18,
-            Error::KeyUpdate => -19,
-            Error::CryptoBufferExceeded => -20,
-            Error::InvalidAckRange => -21,
-            Error::OptimisticAckDetected => -22,
-            Error::InvalidDcidInitialization => -23,
-            Error::VersionNegotiation => -24,
-        }
-    }
 }
 
 impl std::fmt::Display for Error {

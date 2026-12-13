@@ -73,6 +73,8 @@ pub const fn ERR_GET_REASON(l: c_uint) -> c_int {
 }
 
 pub fn init() {
+    // SAFETY: CRYPTO_library_init takes no arguments and is a documented no-op
+    // in this BoringSSL, so any number of calls from any thread is fine.
     unsafe {
         CRYPTO_library_init();
     }

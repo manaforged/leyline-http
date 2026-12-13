@@ -60,7 +60,7 @@ async fn an_error_prefix_success_is_buffered_with_its_trailers() {
     .expect("response");
 
     assert!(
-        matches!(&response.body, leyline::internals::pool::TransportBody::Buffered(body) if body == b"ok"),
+        matches!(&response.body, leyline::internals::pool::TransportBody::Buffered(body) if body.as_ref() == b"ok"),
         "{:?}",
         response.body
     );

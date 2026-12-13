@@ -47,20 +47,25 @@ impl Id {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe trait HasParams {}
 
+// SAFETY: `Params` marks keys constructed only after their domain parameters are set.
 unsafe impl HasParams for Params {}
 
+// SAFETY: every key with a public component also carries the domain parameters that component is defined over.
 unsafe impl<T> HasParams for T where T: HasPublic {}
 
 #[allow(clippy::missing_safety_doc)]
 pub unsafe trait HasPublic {}
 
+// SAFETY: `Public` marks keys constructed or parsed with their public component set.
 unsafe impl HasPublic for Public {}
 
+// SAFETY: BoringSSL private keys always hold the matching public component as well.
 unsafe impl<T> HasPublic for T where T: HasPrivate {}
 
 #[allow(clippy::missing_safety_doc)]
 pub unsafe trait HasPrivate {}
 
+// SAFETY: `Private` marks keys constructed, generated or parsed with their private component set.
 unsafe impl HasPrivate for Private {}
 
 generic_foreign_type_and_impl_send_sync! {
@@ -75,6 +80,7 @@ impl<T> ToOwned for PKeyRef<T> {
     type Owned = PKey<T>;
 
     fn to_owned(&self) -> PKey<T> {
+        // SAFETY: `self` is a live EVP_PKEY; `EVP_PKEY_up_ref` adds the reference the new owned `PKey` releases on drop.
         unsafe {
             EVP_PKEY_up_ref(self.as_ptr());
             PKey::from_ptr(self.as_ptr())
@@ -85,6 +91,7 @@ impl<T> ToOwned for PKeyRef<T> {
 impl<T> PKeyRef<T> {
     #[corresponds(EVP_PKEY_get1_RSA)]
     pub fn rsa(&self) -> Result<Rsa<T>, ErrorStack> {
+        // SAFETY: `get1` returns a new owned reference (or null, rejected by `cvt_p`), which `Rsa` releases on drop.
         unsafe {
             let rsa = cvt_p(ffi::EVP_PKEY_get1_RSA(self.as_ptr()))?;
             Ok(Rsa::from_ptr(rsa))
@@ -94,12 +101,14 @@ impl<T> PKeyRef<T> {
     #[corresponds(EVP_PKEY_id)]
     #[must_use]
     pub fn id(&self) -> Id {
+        // SAFETY: `self.as_ptr()` is a live EVP_PKEY borrowed for the call.
         unsafe { Id::from_raw(ffi::EVP_PKEY_id(self.as_ptr())) }
     }
 
     #[corresponds(EVP_PKEY_size)]
     #[must_use]
     pub fn size(&self) -> usize {
+        // SAFETY: `self.as_ptr()` is a live EVP_PKEY borrowed for the call.
         unsafe { ffi::EVP_PKEY_size(self.as_ptr()) as usize }
     }
 }
@@ -122,6 +131,7 @@ where
 
     #[must_use]
     pub fn bits(&self) -> u32 {
+        // SAFETY: `self.as_ptr()` is a live EVP_PKEY with a public component, borrowed for the call.
         unsafe { ffi::EVP_PKEY_bits(self.as_ptr()) as u32 }
     }
 }
@@ -178,6 +188,7 @@ impl<T> Clone for PKey<T> {
 impl<T> PKey<T> {
     #[corresponds(EVP_PKEY_assign_RSA)]
     pub fn from_rsa(rsa: Rsa<T>) -> Result<PKey<T>, ErrorStack> {
+        // SAFETY: the null-checked EVP_PKEY is owned by `pkey`; on success `EVP_PKEY_assign` takes `rsa`'s reference, so `rsa` is forgotten, and on failure `rsa` still frees it.
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
             let pkey = PKey::from_ptr(evp);
@@ -193,6 +204,7 @@ impl<T> PKey<T> {
 
     #[corresponds(EVP_PKEY_assign_EC_KEY)]
     pub fn from_ec_key(ec_key: EcKey<T>) -> Result<PKey<T>, ErrorStack> {
+        // SAFETY: the null-checked EVP_PKEY is owned by `pkey`; on success `EVP_PKEY_assign` takes `ec_key`'s reference, so it is forgotten, and on failure `ec_key` still frees it.
         unsafe {
             let evp = cvt_p(ffi::EVP_PKEY_new())?;
             let pkey = PKey::from_ptr(evp);
@@ -210,6 +222,7 @@ impl<T> PKey<T> {
 impl PKey<Private> {
     #[corresponds(EVP_PKEY_keygen)]
     pub fn generate(id: Id) -> Result<PKey<Private>, ErrorStack> {
+        // SAFETY: the null-checked `ctx` is owned here and freed once after the closure; a successful keygen writes an owned non-null key that `PKey` takes.
         unsafe {
             ffi::init();
 

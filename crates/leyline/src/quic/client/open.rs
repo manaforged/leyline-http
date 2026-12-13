@@ -1,10 +1,9 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use tokio::sync::mpsc;
 
-use super::{H3Client, H3Driver};
+use super::{H3Client, H3Driver, H3Shared, H3Streams};
 use crate::error::Error;
 use crate::quic::H3Config;
 use crate::quic::connection::connect_and_handshake;
@@ -50,17 +49,19 @@ pub(crate) async fn open_fresh_h3(
         closed: Arc::clone(&closed),
         open_streams: Arc::clone(&open_streams),
         last_idle: Arc::clone(&last_idle),
-        streams: HashMap::new(),
+        streams: H3Streams::default(),
     };
     drop(tokio::spawn(driver.run()));
 
     Ok((
         H3Client {
-            tx,
-            closed,
-            open_streams,
-            last_idle,
-            pseudo_order: h3_cfg.pseudo_order,
+            shared: Arc::new(H3Shared {
+                tx,
+                closed,
+                open_streams,
+                last_idle,
+                pseudo_order: h3_cfg.pseudo_order,
+            }),
         },
         tls,
     ))

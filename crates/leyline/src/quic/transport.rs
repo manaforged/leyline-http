@@ -140,14 +140,32 @@ impl DatagramTransport {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn try_send_batch(
+    pub(crate) fn try_send_batch(&self, buf: &[u8], lens: &[usize]) -> io::Result<usize> {
+        match self {
+            Self::Direct(socket) => crate::net::try_send_udp_batch(socket, buf, lens),
+            #[cfg(feature = "socks")]
+            Self::Socks5(_) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_send_gso(&self, buf: &[u8], segment_size: u16) -> io::Result<usize> {
+        match self {
+            Self::Direct(socket) => crate::net::try_send_udp_gso(socket, buf, segment_size),
+            #[cfg(feature = "socks")]
+            Self::Socks5(_) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_recv_batch(
         &self,
-        buf: &[u8],
+        buf: &mut [u8],
         slot_len: usize,
-        lens: &[usize],
+        lens: &mut [usize],
     ) -> io::Result<usize> {
         match self {
-            Self::Direct(socket) => crate::net::try_send_udp_batch(socket, buf, slot_len, lens),
+            Self::Direct(socket) => crate::net::try_recv_udp_batch(socket, buf, slot_len, lens),
             #[cfg(feature = "socks")]
             Self::Socks5(_) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
         }

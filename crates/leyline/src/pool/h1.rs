@@ -10,7 +10,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http::Method;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 
 use super::Prepared;
 use crate::deadline::within;
@@ -96,7 +96,7 @@ pub(crate) fn closed(message: &str) -> H1Error {
     H1Error::Connection(Error::new(Kind::Io).with_source(source))
 }
 
-fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
+pub(crate) fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
     use std::task::{Context, Poll};
     use tokio::io::ReadBuf;
 
@@ -110,15 +110,20 @@ fn conn_is_live(io: &mut dyn H1Io, strict: bool) -> bool {
     }
 }
 
+pub(crate) const FRESH_PROBE_SKIP: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn checkout_live_h1(
     pool: &Arc<Pool>,
     key: &PoolKey,
     strict: bool,
     now: Instant,
-) -> Option<(H1Slot, TlsInfo)> {
-    while let Some((mut slot, tls)) = pool.checkout_h1(key, now) {
-        if conn_is_live(slot.io.as_mut(), strict) {
-            return Some((slot, tls));
+    skip_fresh_probe: bool,
+) -> Option<(H1Slot, TlsInfo, Arc<crate::pool::types::H1Entry>)> {
+    while let Some((mut slot, tls, idle, entry)) = pool.checkout_h1_aged(key, now) {
+        if (skip_fresh_probe && idle < FRESH_PROBE_SKIP)
+            || conn_is_live(slot.inner.io.as_mut(), strict)
+        {
+            return Some((slot, tls, entry));
         }
         pool.note(Counter::StaleProbed);
     }
@@ -157,10 +162,9 @@ pub async fn send_request_h1_pooled(
         response: ResponseMode::from(stream),
         body_limit: BodyLimit::session(crate::wire::DEFAULT_MAX_BODY_SIZE),
         stale_resend: true,
+        early_hints: None,
     };
-    send_http1(pool, connector, req)
-        .await
-        .map(|response| *response)
+    send_http1(pool, connector, req).await
 }
 
 struct H1Request<'a> {
@@ -175,6 +179,7 @@ struct H1Request<'a> {
     response: ResponseMode,
     body_limit: BodyLimit,
     stale_resend: bool,
+    early_hints: Option<&'a crate::wire::EarlyHints>,
 }
 
 impl<'a> H1Request<'a> {
@@ -188,6 +193,7 @@ impl<'a> H1Request<'a> {
             response,
             body_limit,
             stale_resend,
+            early_hints,
         } = req;
         check_framing(&headers)?;
         let (host, port) = crate::wire::host_port(url)?;
@@ -210,6 +216,7 @@ impl<'a> H1Request<'a> {
             response,
             body_limit,
             stale_resend,
+            early_hints,
         };
         Ok((request, body))
     }
@@ -253,6 +260,21 @@ fn proxy_target(
     (H1Target::AbsoluteForm, extra)
 }
 
+pub(crate) fn h1_key(
+    pool: &Pool,
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    proxy: Option<&crate::net::ProxyUrl>,
+    h1_only_lane: bool,
+) -> PoolKey {
+    let mut key = pool.key(scheme, host, port, proxy, Carrier::Tcp);
+    if h1_only_lane && scheme.is_secure() {
+        key.lane = H1_ONLY_LANE;
+    }
+    key
+}
+
 pub(super) async fn send_h1<W: Copy + Send>(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
@@ -266,18 +288,63 @@ pub(super) async fn send_h1<W: Copy + Send>(
         None => &req.headers,
     };
     validate(req.method, checked)?;
-    let mut key = pool.key(req.scheme, req.host, req.port, req.proxy, Carrier::Tcp);
-    if offer.is_none() && req.scheme.is_secure() {
-        key.lane = H1_ONLY_LANE;
-    }
-    let permit = pool.acquire_h1_permit(&key).await?;
+    let key = h1_key(
+        pool,
+        req.scheme,
+        req.host,
+        req.port,
+        req.proxy,
+        offer.is_none(),
+    );
+    let resendable = req.stale_resend && !body.is_stream() && is_idempotent(req.method);
     let now = Instant::now();
     pool.evict_idle(now);
-    let resendable = !body.is_stream() && is_idempotent(req.method);
-    let (started, first) = first_leg(pool, &key, opened, !resendable, now);
+    let (permit, started, first, h1_entry) = if opened.is_none()
+        && let Some((permit, mut slot, tls, idle)) = pool.checkout_h1_with_permit(&key, now)
+    {
+        if (resendable && idle < FRESH_PROBE_SKIP)
+            || conn_is_live(slot.inner.io.as_mut(), !resendable)
+        {
+            pool.note_checkout(crate::pool::types::Proto::H1, true);
+            let entry = Arc::clone(permit.entry());
+            (
+                crate::pool::types::H1LegPermit::Fast(permit),
+                now,
+                Some(Opened {
+                    started: now,
+                    ..Opened::pooled((slot, tls))
+                }),
+                Some(entry),
+            )
+        } else {
+            pool.note(Counter::StaleProbed);
+            let (started, first, h1_entry) = first_leg(pool, &key, None, !resendable, now);
+            (
+                crate::pool::types::H1LegPermit::Fast(permit),
+                started,
+                first,
+                h1_entry,
+            )
+        }
+    } else {
+        let permit = match pool.try_acquire_h1_permit_fast(&key) {
+            Some(permit) => permit,
+            None => Box::pin(pool.acquire_h1_permit_slow(&key)).await?,
+        };
+        let now = Instant::now();
+        pool.evict_idle(now);
+        let (started, first, h1_entry) = first_leg(pool, &key, opened, !resendable, now);
+        (
+            crate::pool::types::H1LegPermit::Owned(permit),
+            started,
+            first,
+            h1_entry,
+        )
+    };
     let exchange = &Exchange {
         pool,
         key: &key,
+        h1_entry: h1_entry.as_ref(),
         req: &req,
         started,
         parked: first.as_ref().is_some_and(|o| o.leg() == LegKind::Fresh),
@@ -315,12 +382,41 @@ pub(super) async fn send_h1<W: Copy + Send>(
     }
 }
 
+/// Opens one HTTP/1.1 connection and parks it in `pool` when none is already idle.
+pub(crate) async fn warm_h1(
+    pool: &Arc<Pool>,
+    connector: &FingerprintConnector,
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    proxy: Option<&crate::net::ProxyUrl>,
+    h2_offer: Option<&H2Config>,
+) -> Result<(), Error> {
+    let key = h1_key(pool, scheme, host, port, proxy, h2_offer.is_none());
+    let Some(_permit) = pool.try_acquire_h1_permit(&key) else {
+        return Ok(());
+    };
+    let now = Instant::now();
+    pool.evict_idle(now);
+    if let Some((slot, tls, entry)) = checkout_live_h1(pool, &key, false, now, false) {
+        pool.return_h1_direct(Some(&entry), &key, slot, tls);
+        return Ok(());
+    }
+    match dial::open_new(pool, &key, connector, h2_offer.map(|cfg| (cfg, ()))).await? {
+        dial::Dialed::H1(io, tls) => {
+            pool.install_h1(&key, H1Slot::new(io), tls);
+            Ok(())
+        }
+        dial::Dialed::H2(_, _, ()) => Ok(()),
+    }
+}
+
 /// Sends one request over HTTP/1.1 on a dial that never offers h2.
-pub(super) async fn send_http1(
+pub(crate) async fn send_http1(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
     req: Prepared<'_>,
-) -> Result<Box<TransportResponse>, Error> {
+) -> Result<TransportResponse, Error> {
     let H1Outcome::Response(response) =
         send_h1(pool, connector, None::<(&H2Config, Infallible)>, req, None).await?;
     Ok(response)
@@ -375,18 +471,18 @@ fn resend_after_failure(
     )
 }
 
-struct H1Head {
-    status: u16,
-    headers: crate::wire::Fields,
-    minor: u8,
-    framing: BodyFraming,
-    initial_body: Vec<u8>,
+pub(crate) struct H1Head {
+    pub(crate) status: u16,
+    pub(crate) headers: crate::wire::Fields,
+    pub(crate) minor: u8,
+    pub(crate) framing: BodyFraming,
+    pub(crate) initial_body: bytes::BytesMut,
 }
 
 struct H1StreamPump {
     opened_at: Instant,
     io: Box<dyn H1Io>,
-    permit: Option<OwnedSemaphorePermit>,
+    permit: Option<crate::pool::types::H1LegPermit>,
     pool: Arc<Pool>,
     key: PoolKey,
     tls: TlsInfo,
@@ -420,6 +516,7 @@ use wire::*;
 
 #[cfg(feature = "websocket")]
 pub(crate) use wire::upgrade_on_stream;
+pub(crate) use wire::{compute_reusable, encode_bare_h1_request};
 
 #[cfg(test)]
 mod tests;

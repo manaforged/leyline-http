@@ -19,7 +19,7 @@ If [cargo-nextest](https://nexte.st/docs/running/) is installed, filter to the c
 ```sh
 CARGO_TARGET_DIR=target/verify cargo nextest run --workspace --locked \
   --features leyline-http/full,leyline-http/bench-internals \
-  --test it -E 'test(h1_failures) | test(h2_stream_state)' \
+  --test h1_failures --test h2_stream_state \
   --no-tests=fail --retries 0
 ```
 

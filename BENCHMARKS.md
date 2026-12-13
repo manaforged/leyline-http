@@ -1,6 +1,49 @@
 # Benchmarks
 
-Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3 over loopback, 10-byte response, medians of three runs). Each section links to its raw receipts; see [Method](#method) for CPU pinning, source hashes, peer versions, and reproduction commands.
+Client-library comparisons on one machine (Ryzen 9 9950X3D, verified TLS 1.3, medians of three runs). The API-shaped and WAN sections use 8 or 32 KiB bodies with dynamic headers; the v0.3.0 sections use 10-byte responses over loopback. Each section links to its raw receipts; see [Method](#method) for CPU pinning, source hashes, peer versions, and reproduction commands.
+
+## API-shaped workloads (2026-12-01, `2d6997ba`)
+
+Every response carries six headers (`x-request-id` and `etag` change per response, `date` updates every 1,000 responses, and `cache-control`, `x-cache`, and `vary` are constant). Gateway cells also send a unique path and `x-request-id` per request and check non-empty `x-request-id` and `etag` headers on each response. Verified TLS 1.3 (`TLS_AES_128_GCM_SHA256`, `X25519`), uniform 30 s timeout, origin pinned to CPUs `2-7,18-23` (CCD 0), clients pinned to CPUs `8-13,24-29` (CCD 1). Medians of three runs of three rounds; intervals are 95% t-intervals on paired per-round log ratios across runs.
+
+### Loopback
+
+| Workload | Leyline (`req/s` / `µs CPU`) | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/2, 8 KiB, 8 × 256 | 568,473 / **10.81** | 566,193 / 16.32 | **588,112** / 18.16 | 582,906 / 16.87 | — | 514,199 / 21.34 |
+| HTTP/2, 32 KiB, 8 × 256 | 337,804 / **19.79** | 339,317 / 25.51 | 343,002 / 28.90 | 353,811 / 28.17 | — | **366,468** / 29.79 |
+| HTTP/2 gateway, 8 KiB, 8 × 256 | 551,916 / **12.82** | **556,568** / 17.42 | 550,437 / 18.59 | 519,711 / 18.21 | — | 457,186 / 23.19 |
+| HTTP/1.1, 8 KiB, 64 parallel | 669,738 / **10.97** | — | 528,971 / 18.15 | 531,403 / 19.31 | **731,441** / 13.60 | 427,945 / 25.15 |
+| HTTP/1.1 gateway, 8 KiB, 64 parallel | **684,922** / **11.59** | — | 533,701 / 19.12 | 487,583 / 21.45 | — | 398,366 / 27.84 |
+
+| Comparison | req/s ratio | CPU/req ratio |
+| --- | --- | --- |
+| HTTP/2 8 KiB vs h2 | `0.984× [0.965, 1.002]` (tie) | **`0.670× [0.630, 0.714]`** |
+| HTTP/2 32 KiB vs h2 | `0.967× [0.896, 1.044]` (tie; `0.905×` reqwest) | **`0.775× [0.763, 0.787]`** |
+| HTTP/2 gateway vs h2 | `0.986× [0.900, 1.079]` (tie) | **`0.749× [0.736, 0.761]`** |
+| HTTP/1.1 8 KiB vs fasthttp | `0.956× [0.808, 1.132]` (tie) | **`0.797× [0.749, 0.847]`** |
+| HTTP/1.1 gateway vs hyper-util | **`1.329× [1.237, 1.428]`** | **`0.614× [0.588, 0.640]`** |
+
+Open loop at 10,000 HTTP/2 req/s, 8 KiB (100% achieved by all clients): p99 **122 µs** (Leyline, **18.10 µs/req** CPU), 132 µs (h2, 23.02 µs/req; `0.894× [0.884, 0.904]` p99, `0.786× [0.767, 0.806]` CPU), 139 µs (hyper-util, 27.67 µs/req), 157 µs (reqwest, 39.41 µs/req).
+
+Receipts: `benches/comparison/results/2026-12-01-v031-realworld-*` and `2026-12-01-v031-gateway-*`. Reproduce: `benches/comparison/real-world.sh`, `benches/comparison/gateway.sh`.
+
+### Emulated WAN
+
+`tc netem` on a `veth` pair inside a network namespace: 10 ms delay each way (20 ms round trip), 0.5% loss each way, 10 s paced and throughput windows, uniform 30 s timeout. Same 8 KiB dynamic-header workload.
+
+| Workload | Leyline | h2 | hyper-util | Pingora | fasthttp | reqwest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HTTP/2, 8 × 256, req/s | 1,583 | 1,811 | 1,419 | 1,788 | — | 1,689 |
+| HTTP/2, CPU µs per request | **18.13** | 20.56 | 33.14 | 23.47 | — | 39.13 |
+| HTTP/1.1, 64 parallel, req/s | 2,682 | — | 2,605 | 2,652 | 2,753 | 2,676 |
+| HTTP/1.1, CPU µs per request | **12.20** | — | 16.91 | 17.88 | 18.45 | 20.84 |
+| HTTP/2 open loop 2,000 req/s (~70% achieved), p99 ms | 4,026 | 4,036 | 4,103 | — | — | 3,777 |
+| HTTP/2 open loop 2,000 req/s, CPU µs per request | **19.84** | 23.31 | 32.56 | — | — | 40.54 |
+
+The link sets the ceiling, so throughput and p99 tie across clients: Leyline against h2 is `0.828× [0.597, 1.150]` on HTTP/2, against fasthttp is `0.938× [0.718, 1.225]` on HTTP/1.1, and open-loop p99 against h2 is `0.998× [0.933, 1.068]`. CPU per request is lower in every WAN cell: `0.861× [0.795, 0.933]` vs h2 on HTTP/2, `0.671× [0.610, 0.737]` vs fasthttp on HTTP/1.1, and `0.850× [0.836, 0.864]` vs h2 (`0.616×` hyper-util, `0.490×` reqwest) in the open-loop cell.
+
+Receipts: `benches/comparison/results/2026-12-01-v031-wan-*`. Reproduce: `benches/comparison/wan.sh` (Linux, `sudo` for `ip netns` and `tc`).
 
 ## v0.3.0 measurements
 
@@ -357,10 +400,11 @@ Each client uses its own recommended pooled setup, with the limits raised where 
 | Client | Setting in this harness | Library default it changes |
 | --- | --- | --- |
 | Leyline | One `Session` per connection, cloned into workers | None |
-| hyper-util | Legacy `Client`, `set_nodelay(true)`, `http2_only` for HTTP/2 | `HttpConnector` leaves `TCP_NODELAY` off by default (hyper-util 0.1.21) |
-| reqwest | One `Client` per connection, `http1_only` or `http2_prior_knowledge` | None; `tcp_nodelay` is on by default |
+| Pingora | One `Connector` per connection (`pingora-core` 0.9.0, `rustls` feature), `max_h2_streams = usize::MAX` | Uses `rustls` rather than BoringSSL; raises per-connection H2 stream cap |
+| hyper-util | One legacy `Client` per connection, `set_nodelay(true)`, `http2_only`, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Enables `TCP_NODELAY`; matches Leyline's H2 flow-control windows and max frame size |
+| reqwest | One `Client` per connection, `http1_only` or `http2_prior_knowledge`, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Matches Leyline's H2 flow-control windows and max frame size (`tcp_nodelay` is on by default) |
 | wreq | One `Client` per connection, `http1_only` for HTTP/1.1 | None |
-| h2 | One `SendRequest` per connection, cloned into workers | None |
+| h2 | One `SendRequest` per connection, cloned into workers, 2 MiB stream / 5 MiB conn window, 64 KiB max frame | Matches Leyline's H2 flow-control windows and max frame size |
 | ureq | One `Agent`, `max_idle_connections` and `max_idle_connections_per_host` set to the worker count | 10 idle connections, 3 per host (ureq 3.5.0) |
 | libcurl | One multi handle per connection; HTTP/2 uses `CURLMOPT_PIPELINING` multiplexing, `CURLOPT_PIPEWAIT` and one connection per multi handle | None; `TCP_NODELAY` is on by default since 7.50.2 |
 | Go net/http | `MaxIdleConns` and `MaxIdleConnsPerHost` set to the worker count; HTTP/2 uses `ForceAttemptHTTP2` and one connection | `DefaultMaxIdleConnsPerHost` is 2 |
@@ -368,40 +412,17 @@ Each client uses its own recommended pooled setup, with the limits raised where 
 
 ## Limits
 
-- One machine. The HTTP/2 tables ran over loopback only, which removes network latency, so they show client CPU cost.
-- One response size (10 bytes). Large bodies measure decompression and copy
-  cost, which this table does not cover.
+- One machine. The HTTP/2 and HTTP/1.1 loopback tables remove network latency, so they isolate client CPU cost; the Emulated WAN tables add 20 ms RTT and 0.5% packet loss each way via Linux `tc netem` over a `veth` pair.
+- The 2026-11-23 baseline tables used 10-byte static responses; the API-shaped, Gateway, and Emulated WAN tables cover 8 KiB and 32 KiB bodies with dynamic per-request/per-response headers.
 - HTTP/3 is not compared here.
 
 ## Reproduce
 
 You need Linux, Rust 1.96 or later, Go 1.26 or later, Python 3, `taskset`,
-and OpenSSL.
+`perf`, `tc`, `ip`, and OpenSSL. Install other runtimes only for the clients selected in `LIBS`.
 
-1. From `benches/comparison`, create a test CA and a server certificate for `127.0.0.1`:
+1. From `benches/comparison`, run a suite: `bash real-world.sh`, `bash gateway.sh`, or `bash wan.sh` (the WAN suite needs passwordless `sudo` for its network namespace). `libs.sh` runs `pki.sh`, which creates a test CA, a server certificate for every address the origin is dialed at, and a wrong-name certificate under `pki/`. Every client verifies the origin against that CA and exits when `CMP_CA` is missing.
+2. Before it measures, the run starts an origin signed by an unknown issuer and an origin with the wrong name, and stops if any client accepts either one.
+3. Server and client run on separate L3 domains with an idle gate, each window lasts at least 5 s, a discarded warm-up round runs first, and the client order rotates each round. `SERVER_CPUS` and `CLIENT_CPUS` override the CPU sets.
 
-   ```bash
-   mkdir -p pki && cd pki
-   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=leyline-cmp-ca" \
-     -keyout ca-key.pem -out ca.pem
-   openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" \
-     -keyout server-key.pem -out server.csr
-   printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n' > leaf.ext
-   openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
-     -days 30 -extfile leaf.ext -out server.pem
-   openssl x509 -in ca.pem -outform DER -out ca.der
-   openssl x509 -in server.pem -outform DER -out server.der
-   openssl pkcs8 -topk8 -nocrypt -in server-key.pem -outform DER -out server-key.der
-   cd ..
-   ```
-
-2. Run the client-library comparison from `benches/comparison`. It also needs `perf`. Install other runtimes only for the clients selected in `LIBS`:
-
-   ```bash
-   CMP_CA=$PWD/pki/ca.der CMP_CERT=$PWD/pki/server.der CMP_KEY=$PWD/pki/server-key.der \
-     SERVER_CPUS=0-6,16-22 CLIENT_CPUS=8-15,24-31 ./libs.sh
-   ```
-
-3. Run the HTTP/1.1 comparison with `PROTO=h1 ROUNDS=10`. For the delayed link, put the origin in a network namespace joined to the host by a veth pair with `tc qdisc add dev <veth> root netem delay 50us` on each end, issue a server certificate that also covers the namespace address, and set `SERVER_NETNS=<namespace>` and `SERVER_ADDR=<address>:0`.
-
-`libs.sh` builds the selected clients, checks their response bodies and request headers, and writes `rows.txt`, `table.txt`, and `receipts.txt` to `results/<date>-libs-<protocol>-<profile>-timeout-<timeout>/`. The receipts record versions, binary hashes, host state, TLS mode, certificate verification, and the CA hash. `LIBS`, `CELLS`, `ROUNDS`, `PROFILE`, `TIMEOUT`, and `TAG` override the defaults. The table tool refuses to pool runs with different or unknown trust settings.
+`libs.sh` builds the selected clients, checks their response bodies and request headers, and writes `rows.txt`, `table.txt`, `receipts.txt`, `headers.txt`, `tls.txt`, `order.txt`, `gate.txt`, `rss.txt`, `conns.txt`, and for WAN `qdisc.txt` to `results/<date>-libs-<protocol>-<profile>-timeout-<timeout>/`. The receipts record versions, binary hashes, host state, TLS mode, certificate verification, and the CA hash. `LIBS`, `CELLS`, `ROUNDS`, `PROFILE`, `TIMEOUT`, and `TAG` override the defaults. The table tool refuses to pool runs with different or unknown trust settings.

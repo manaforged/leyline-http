@@ -79,8 +79,11 @@ where
     let Some(first) = queue.next() else {
         return Err(no_connection(last_err));
     };
-    in_flight.push(launch(first));
     let mut waiting = queue.next();
+    if waiting.is_none() {
+        return connect_fn(first).await.map(|stream| (stream, first));
+    }
+    in_flight.push(launch(first));
     let timer = sleep(config.resolve_delay);
     tokio::pin!(timer);
     loop {

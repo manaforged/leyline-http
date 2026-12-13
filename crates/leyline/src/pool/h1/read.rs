@@ -1,3 +1,4 @@
+use bytes::{Buf, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use super::*;
@@ -39,7 +40,7 @@ impl Chunked {
     pub(super) async fn next<S>(
         &mut self,
         stream: &mut S,
-        buf: &mut Vec<u8>,
+        buf: &mut BytesMut,
     ) -> Result<Step, H1Error>
     where
         S: AsyncRead + Unpin + ?Sized,
@@ -56,7 +57,7 @@ impl Chunked {
         self.trailers
     }
 
-    fn step(&mut self, buf: &mut Vec<u8>) -> Result<Option<Step>, Error> {
+    fn step(&mut self, buf: &mut BytesMut) -> Result<Option<Step>, Error> {
         loop {
             match self.state {
                 State::Size => {
@@ -64,7 +65,7 @@ impl Chunked {
                         return Ok(None);
                     };
                     let size = chunk_size(&buf[..end]).map_err(malformed)?;
-                    buf.drain(..end + 2);
+                    buf.advance(end + 2);
                     if size == 0 {
                         self.state = State::Trailers;
                         continue;
@@ -93,7 +94,7 @@ impl Chunked {
                     if &buf[..2] != b"\r\n" {
                         return Err(malformed("chunk missing CRLF terminator"));
                     }
-                    buf.drain(..2);
+                    buf.advance(2);
                     self.state = State::Size;
                 }
                 State::Trailers => {
@@ -106,7 +107,7 @@ impl Chunked {
         }
     }
 
-    fn trailer_line(&mut self, buf: &mut Vec<u8>) -> Result<bool, Error> {
+    fn trailer_line(&mut self, buf: &mut BytesMut) -> Result<bool, Error> {
         let Some(end) = line_end(buf)? else {
             return Ok(false);
         };
@@ -121,7 +122,7 @@ impl Chunked {
         } else {
             self.trailer(&buf[..end])?;
         }
-        buf.drain(..end + 2);
+        buf.advance(end + 2);
         Ok(true)
     }
 
@@ -171,11 +172,12 @@ pub(super) fn cut_short() -> H1Error {
     closed("before HTTP/1.1 body completed")
 }
 
-pub(super) async fn read_more<S>(stream: &mut S, buf: &mut Vec<u8>) -> Result<(), H1Error>
+pub(super) async fn read_more<S>(stream: &mut S, buf: &mut BytesMut) -> Result<(), H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
 {
-    if read_into(stream, buf, READ_CHUNK).await? == 0 {
+    buf.reserve(READ_CHUNK);
+    if read_limit(stream, buf, READ_CHUNK).await? == 0 {
         return Err(closed("during chunked body"));
     }
     Ok(())

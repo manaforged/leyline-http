@@ -25,6 +25,9 @@ impl SslEchKeysBuilder {
         }
     }
 
+    /// # Safety
+    ///
+    /// `keys` must be a valid `SSL_ECH_KEYS` pointer, and the caller hands its reference to the returned value.
     pub unsafe fn from_ptr(keys: *mut ffi::SSL_ECH_KEYS) -> Self {
         Self {
             // SAFETY: caller transfers ownership of a valid `SSL_ECH_KEYS` pointer.

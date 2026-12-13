@@ -39,6 +39,11 @@ impl Session {
         let referer = request.referer;
         let ctx = self.header_context(&request);
         let mut headers = plan.headers(&ctx, !matches!(current_body.0, BodyKind::Empty));
+        let extra_cap = extra_headers.map_or(0, HeaderList::len)
+            + usize::from(!matches!(current_body.0, BodyKind::Empty));
+        if extra_cap > 0 {
+            headers.reserve(extra_cap);
+        }
         if plan.has_origin() {
             shape_origin(&mut headers, current_method, request.origin_downgrade);
         }
@@ -96,18 +101,30 @@ impl Session {
         preset: Option<RequestKind>,
         header_order: Option<&[String]>,
     ) -> RequestHeaders {
+        let has_cookies = self.stores_cookies() && !self.inner.inputs.jar().is_empty();
+        let extra = journey.authorized.as_ref().or(journey.extra.as_ref());
+        let plain = extra.is_none() && header_order.is_none();
+        let strip_sensitive = journey.strips_credentials();
+        if plain
+            && preset.is_none()
+            && !self.impersonates()
+            && !strip_sensitive
+            && self.caches_headers(journey, has_cookies)
+            && matches!(journey.method, Method::GET | Method::HEAD)
+        {
+            return self.bare_headers_for(&journey.url, &journey.method, &journey.body);
+        }
         let plan = self.inner.header_plan.plan(preset);
         let origin = journey.origin_of(&journey.url);
         let referrer = (journey.initiated || plan.reads_referer()).then(|| journey.referrer());
         let referer = referrer.as_deref().map_or(Cow::Borrowed(""), |referrer| {
             referer_for(Some(referrer), &journey.url, &origin)
         });
-        let fetch_site = if plan.reads_site() || !self.inner.inputs.jar().is_empty() {
+        let fetch_site = if plan.reads_site() || has_cookies {
             fetch_site_for(journey.initiator.as_deref(), &journey.chain, &journey.url)
         } else {
             FetchSite::CrossSite
         };
-        let strip_sensitive = journey.strips_credentials();
         let initiator = journey
             .initiator
             .as_deref()
@@ -120,7 +137,6 @@ impl Session {
             (Some(origin), false) => origin.as_ref(),
             (None, false) => original_origin.as_ref(),
         };
-        let extra = journey.authorized.as_ref().or(journey.extra.as_ref());
         let build = || {
             self.attempt_headers(
                 plan,
@@ -143,8 +159,7 @@ impl Session {
                 header_order,
             )
         };
-        let plain = extra.is_none() && header_order.is_none();
-        if !plain || strip_sensitive || !self.caches_headers(journey) {
+        if !plain || strip_sensitive || !self.caches_headers(journey, has_cookies) {
             return build().into();
         }
         let key = HeaderKey {
@@ -159,11 +174,168 @@ impl Session {
         request_headers::cached(&key, build)
     }
 
-    fn caches_headers(&self, journey: &Journey) -> bool {
+    pub(super) fn can_append_extra(&self, base: &RequestHeaders, extra: &HeaderList) -> bool {
+        if extra.is_empty() {
+            return true;
+        }
+        if self.impersonates() && extra.contains_lower("user-agent") {
+            return false;
+        }
+        if base.is_h2_ready() {
+            !base.iter().any(|(k, _)| extra.contains_lower(k))
+        } else {
+            !base.iter().any(|(k, _)| extra.get(k).is_some())
+        }
+    }
+
+    pub(super) fn fast_headers_with_extra(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+        extra: &HeaderList,
+    ) -> Option<RequestHeaders> {
+        let mut headers = self.fast_headers_for(url, method, body, preset);
+        if extra.is_empty() {
+            return Some(headers);
+        }
+        if self.impersonates() && extra.get("user-agent").is_some() {
+            return None;
+        }
+        let pairs = headers.to_mut();
+        pairs.retain(|(k, _)| extra.get(k).is_none());
+        pairs.reserve(extra.len());
+        for (k, v) in extra.iter() {
+            let value = v.to_str().ok()?;
+            pairs.push((
+                Cow::Owned(k.as_str().to_owned()),
+                HeaderStr::from(value.to_owned()),
+            ));
+        }
+        Some(headers)
+    }
+
+    #[inline]
+    pub(super) fn fast_headers_for_target(
+        &self,
+        target: &crate::core::into_url::TargetUrl,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+    ) -> RequestHeaders {
+        if let Some(origin) = target.fast_origin() {
+            if let Some(hit) = self
+                .inner
+                .bare_headers
+                .get_fast_origin(origin, preset, method)
+            {
+                return hit;
+            }
+            let headers = self.fast_headers_for(target.origin_url(), method, body, preset);
+            self.inner
+                .bare_headers
+                .store_fast_origin(origin, preset, method, &headers);
+            return headers;
+        }
+        self.fast_headers_for(target.origin_url(), method, body, preset)
+    }
+
+    pub(super) fn fast_headers_for(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+        preset: Option<RequestKind>,
+    ) -> RequestHeaders {
+        if !self.impersonates() && preset.is_none() {
+            return self.bare_headers_for(url, method, body);
+        }
+        let plan = self.inner.header_plan.plan(preset);
+        let origin = Origin::ascii(url);
+        let referrer = plan.reads_referer().then(|| match &origin {
+            Cow::Borrowed(orig) if url.path().starts_with('/') => {
+                Cow::Borrowed(&url.as_str()[..=orig.len()])
+            }
+            orig => Cow::Owned(format!("{orig}/")),
+        });
+        let referer = referrer
+            .as_deref()
+            .map_or(Cow::Borrowed(""), |r| referer_for(Some(r), url, &origin));
+        let fetch_site = if plan.reads_site() {
+            FetchSite::of(url, url)
+        } else {
+            FetchSite::CrossSite
+        };
+        let key = HeaderKey {
+            session: self.inner.header_id.get(),
+            preset,
+            method: method.as_str(),
+            origin: &origin,
+            referer: &referer,
+            site: fetch_site,
+            downgrade: false,
+        };
+        self.inner.bare_headers.get_or_init_keyed(&key, || {
+            self.attempt_headers(
+                plan,
+                RequestContext {
+                    origin: &origin,
+                    origin_downgrade: false,
+                    referer: &referer,
+                    initiated: false,
+                    site: SiteContext {
+                        fetch_site,
+                        initiator: Some(url),
+                        chain: &[],
+                    },
+                },
+                url,
+                method,
+                body,
+                None,
+                false,
+                None,
+            )
+        })
+    }
+
+    pub(super) fn bare_headers_for(
+        &self,
+        url: &Url,
+        method: &Method,
+        body: &Body,
+    ) -> RequestHeaders {
+        self.inner.bare_headers.get_or_init(|| {
+            let plan = self.inner.header_plan.plan(None);
+            self.attempt_headers(
+                plan,
+                RequestContext {
+                    origin: "",
+                    origin_downgrade: false,
+                    referer: "",
+                    initiated: false,
+                    site: SiteContext {
+                        fetch_site: FetchSite::CrossSite,
+                        initiator: None,
+                        chain: &[],
+                    },
+                },
+                url,
+                method,
+                body,
+                None,
+                false,
+                None,
+            )
+        })
+    }
+
+    fn caches_headers(&self, journey: &Journey, has_cookies: bool) -> bool {
         !journey.initiated
             && matches!(journey.body.0, BodyKind::Empty)
             && self.inner.inputs.credential.is_none()
-            && self.inner.inputs.jar().is_empty()
+            && !has_cookies
     }
 
     pub(super) fn audit_copy(&self, headers: &[HeaderPair]) -> Vec<(String, String)> {
@@ -183,6 +355,12 @@ impl Session {
         strip_sensitive: bool,
         target: &Url,
     ) {
+        if self.inner.header_plan.append().is_empty()
+            && self.inner.default_headers.is_empty()
+            && self.inner.inputs.credential.is_none()
+        {
+            return;
+        }
         let caller_has = |name: &str| caller.is_some_and(|h| h.get(name).is_some());
         let profile = self
             .inner
@@ -319,10 +497,7 @@ fn set_content_length(headers: &mut Vec<HeaderPair>, method: &Method, body: &Bod
         }
     } else if let Some(len) = body.len_hint() {
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
-        headers.insert(
-            0,
-            ("content-length".into(), HeaderStr::from(len.to_string())),
-        );
+        headers.insert(0, ("content-length".into(), HeaderStr::from_u64(len)));
     }
 }
 

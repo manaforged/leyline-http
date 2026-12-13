@@ -17,6 +17,7 @@ pub fn encode(value: usize, prefix_bits: u8, prefix_pattern: u8, dst: &mut Vec<u
     }
 }
 
+#[inline]
 pub fn decode(first_byte: u8, prefix_bits: u8, src: &[u8]) -> Result<(usize, usize), &'static str> {
     let max_prefix = (1usize << prefix_bits) - 1;
     let value = (first_byte & max_prefix as u8) as usize;
@@ -25,6 +26,12 @@ pub fn decode(first_byte: u8, prefix_bits: u8, src: &[u8]) -> Result<(usize, usi
         return Ok((value, 0));
     }
 
+    decode_continuation(max_prefix, src)
+}
+
+#[cold]
+#[inline(never)]
+fn decode_continuation(max_prefix: usize, src: &[u8]) -> Result<(usize, usize), &'static str> {
     let mut result = max_prefix;
     let mut shift = 0u32;
     let mut i = 0;

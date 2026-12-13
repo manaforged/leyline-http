@@ -482,10 +482,20 @@ async fn read_request(stream: &mut SslStream<TcpStream>) -> Option<usize> {
 
 #[tokio::test]
 async fn a_key_update_from_the_server_rekeys_both_directions() {
+    run_key_update_check(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ktls_tls13_key_update_rekeys_both_directions() {
+    run_key_update_check(true).await;
+}
+
+async fn run_key_update_check(ktls: bool) {
     use foreign_types::ForeignTypeRef;
 
     let (cert, key) = tls_support::self_signed();
-    let der = cert.to_der().unwrap();
+    let der = cert.to_der().expect("cert der");
     let read_sequence = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&read_sequence);
     let port = tls_support::tls_server_per_connection(
@@ -504,7 +514,7 @@ async fn a_key_update_from_the_server_rekeys_both_directions() {
                         let sequence = unsafe {
                             leyline_bssl_sys::SSL_get_read_sequence(stream.ssl().as_ptr())
                         };
-                        *seen.lock().unwrap() = Some(sequence);
+                        *seen.lock().expect("lock") = Some(sequence);
                     }
                     let body = if served == 4 {
                         vec![b'x'; length]
@@ -532,18 +542,71 @@ async fn a_key_update_from_the_server_rekeys_both_directions() {
         },
     )
     .await;
-    let session = http1_session(bare_trust().ca_der(der));
+    let session = http1_session(bare_trust().ca_der(der).ktls(ktls));
     let url = format!("https://127.0.0.1:{port}/");
     for _ in 0..3 {
-        let reply = session.get(&url).send().await.unwrap();
-        assert_eq!(reply.text().await.unwrap(), "ok");
+        let reply = session
+            .get(&url)
+            .send()
+            .await
+            .expect("GET across key update");
+        assert_eq!(reply.text().await.expect("body"), "ok");
     }
     let reply = session
         .post(&url)
         .body(vec![b'y'; 100 * 1024])
         .send()
         .await
-        .unwrap();
-    assert_eq!(reply.bytes().await.unwrap().len(), 100 * 1024);
-    assert_eq!(*read_sequence.lock().unwrap(), Some(1));
+        .expect("large POST after key update");
+    assert_eq!(reply.bytes().await.expect("large body").len(), 100 * 1024);
+    assert_eq!(*read_sequence.lock().expect("lock"), Some(1));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ktls_tls13_roundtrip_and_large_body() {
+    let (cert, key) = tls_support::self_signed();
+    let der = cert.to_der().expect("cert der");
+    let port = tls_support::tls_server_per_connection(
+        cert,
+        key,
+        Arc::new(AtomicUsize::new(0)),
+        |_| tls_support::HTTP11,
+        |_, mut stream: SslStream<TcpStream>| async move {
+            let mut served = 0;
+            while let Some(length) = read_request(&mut stream).await {
+                served += 1;
+                let payload = if served == 4 {
+                    vec![b'k'; length]
+                } else {
+                    b"ktls-ok".to_vec()
+                };
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                    payload.len()
+                );
+                if stream.write_all(resp_head.as_bytes()).await.is_err()
+                    || stream.write_all(&payload).await.is_err()
+                {
+                    return;
+                }
+            }
+        },
+    )
+    .await;
+    let session = http1_session(bare_trust().ca_der(der).ktls(true));
+    let url = format!("https://127.0.0.1:{port}/");
+    for _ in 0..3 {
+        let reply = session.get(&url).send().await.expect("small kTLS GET");
+        assert_eq!(reply.text().await.expect("small body"), "ktls-ok");
+    }
+    let reply = session
+        .post(&url)
+        .body(vec![b'k'; 64 * 1024])
+        .send()
+        .await
+        .expect("large kTLS POST");
+    let body = reply.bytes().await.expect("large body");
+    assert_eq!(body.len(), 64 * 1024);
+    assert!(body.iter().all(|&b| b == b'k'));
 }

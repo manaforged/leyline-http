@@ -9,20 +9,104 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## Unreleased
+## 0.3.1 - 2026-12-05
+
+Leyline 0.3.1 rewrites the HTTP/1.1, HTTP/2, HPACK, and TLS 1.3 hot paths (lowest client CPU per request across all 9 verified-TLS loopback, gateway, and emulated WAN suites, 685k HTTP/1.1 gateway req/s, and 122 µs open-loop HTTP/2 p99), adds Linux kernel TLS (`Tls::ktls`), `103 Early Hints`, hedged retries, low-latency socket options, and `TCP_INFO` telemetry, updates browser profiles through Firefox 161 and Opera 141, and ships prebuilt BoringSSL archives with zero-git source builds.
 
 ### Added
 
+- An Opera 141 brand profile, `Browser::Opera141`, mapped onto Chromium 158.
 - A Firefox 161 profile, `Browser::Firefox161`, from captures of Firefox 161.0
   on macOS, Linux, and Windows.
+- `SessionBuilder::tcp_quickack` (`TCP_QUICKACK`, re-armed once per drained
+  read batch on persistent Linux TCP/TLS streams) and
+  `SessionBuilder::tcp_busy_poll` (`SO_BUSY_POLL`) low-latency socket options
+  on Linux, honoring `strict_socket_options` on unsupported platforms.
+- `SessionBuilder::run_per_core_with(workers, work)` to cap the per-core worker
+  count explicitly in containerized deployments.
+- `SessionBuilder::outlier_ejection(failures, base, max)` to tune Happy Eyeballs
+  per-IP outlier ejection thresholds and backoff caps.
+- `Retry::hedge(delay)` for speculative backup requests on idempotent
+  buffered requests, honoring `any_method` and `Retry::budget`.
+- `Tls::ktls(bool)` for opt-in Linux kernel TLS (`SOL_TLS`) offload from
+  BoringSSL TLS 1.3 traffic keys, with pre-TX fallback, post-TX error
+  protection, and TLS 1.3 `KeyUpdate` handling.
+- `RequestBuilder::early_hints` to handle `103 Early Hints` responses across
+  HTTP/1.1, HTTP/2, and HTTP/3 with zero overhead when unset.
+- `trace::Event::Tcp` to surface Linux `TCP_INFO` kernel metrics (RTT, cwnd,
+  retransmits) when tracing is active.
+- Prebuilt BoringSSL static archives (`leyline-bssl-x86_64-unknown-linux-gnu`
+  and `leyline-bssl-aarch64-apple-darwin`, with `.sha256` checksums) attached
+  to GitHub Releases for zero-C++-compile builds via `LEYLINE_BSSL_PATH`.
 
 ### Changed
 
-- `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead of invoking `git init` and `git apply`, so published builds need only a C and C++ compiler.
+- BoringSSL is pinned to `ea9f3a3`, the `boringssl_revision` in Chromium's DEPS
+  at tag `158.0.8127.107`, and carries 7 patches. The new patch keeps
+  `SSL_CTX_set_grease_sigalgs_enabled`, which this revision removed, so
+  profiles from before Chrome 152 send the same ClientHello.
+- **HTTP/2 and HPACK hot path:** unboxed `FastH2` state machine, synchronous
+  framing without `yield_now` stalls, 25% `WINDOW_UPDATE` refill threshold,
+  lock-free `ResponseRx` and `CommandRx` idle polling, zero-alloc dynamic
+  headers (flat arena HPACK `DynamicTable`, zero-clone packed headers,
+  two-symbol left-aligned Huffman decode, 32-bit Huffman encode, and SWAR
+  header validation), and literal-without-indexing `:path`/extra headers to
+  preserve cached HPACK tails.
+- **HTTP/1.1, pool, and TLS 1.3 hot path:** unboxed `FastH1`, 16 KiB H1 read
+  slab, DNS response cache, single-address Happy Eyeballs fast path, lock-free
+  atomic fast paths on `CookieJar`/`Hsts`/`Outliers`/`Pool::memory`, 128-byte
+  cache-line aligned pool shards, direct-to-`ReadBuf` TLS 1.3 `open_into`
+  decryption, zero-copy `EVP_AEAD_CTX_seal_scatter` sealing, and vectored
+  `RecordStream::poll_write_vectored`. Warm signed `POST` requests through
+  `before_send` stay within 15 allocations/request (inline 30-byte header
+  values, thread-local `HeaderMap` recycling, 1,400 B header+body coalescing,
+  and an 8-slot URL cache).
+- **Verified-TLS benchmarks:** updated [README.md](README.md) and
+  [BENCHMARKS.md](BENCHMARKS.md) with 3-run medians and 95% confidence
+  intervals across loopback, gateway, and Linux `tc netem` WAN suites
+  (`2026-12-01-v031-*`).
+- `SessionBuilder::run_per_core` now pins each worker thread to a distinct CPU
+  (`sched_setaffinity`, supporting >1024 CPUs) on Linux when the worker count
+  matches the process's allowed CPU set, and skips pinning whenever a tighter
+  cgroup CPU quota caps `available_parallelism()` below the allowed CPU set.
+- `Session::preconnect` now warms HTTP/1.1 connections (both `http://` and
+  `Protocol::Http1` / HTTP/1.1-only HTTPS origins), resolves relative paths
+  against `base_url`, returns `Kind::Config` for `https_only` violations,
+  unsupported schemes, or `Protocol::Http2` with `http://` (and `Kind::Http2`
+  when a strict `Protocol::Http2` origin negotiates HTTP/1.1), and is a no-op
+  for `Protocol::Http3`, `Proxy::list`, or an already-busy HTTP/1.1 pool.
+- Enforced RFC 9113 HTTP/2 header validation (rejecting `te` and other
+  connection-specific fields in responses), coarse request deadlines, and peer
+  HTTP/2 window accounting.
+- Removed the unused C API from bundled `leyline-quiche`, documented every
+  `unsafe` block across the workspace, added 5 Kani formal proofs (Huffman
+  decode, packed header iteration, and `io_uring` buffer rings), and added the
+  `tls_records` fuzz target for `leyline-bssl::records`.
+- Companion crate `leyline-bssl` soundness updates: `SslRef::ciphers` now
+  returns `Option<&StackRef<SslCipher>>`, `SslRef::set_enable_ech_grease` takes
+  `&mut self`, and `X509StoreRef::objects` was removed.
+- `SystemResolver` now caches DNS lookups in a process-global 30-second LRU
+  cache; pass a custom `SessionBuilder::dns_resolver` if you need uncached or
+  shorter-TTL resolution (see [UPGRADE.md](UPGRADE.md#upgrading-from-030-to-031)).
+- `leyline-bssl-sys` now applies its BoringSSL patches directly in Rust instead
+  of invoking `git init` and `git apply`, so published builds need only a C and
+  C++ compiler.
+- **Bundled `Session::profile_id()` values changed for all bundled browsers**
+  because `brands.toml` is now hashed per brand instead of globally (so future
+  brand additions do not churn unrelated `profile_id` values). `Session::load`
+  continues to accept `0.3.0` saved sessions without `ProfileChanged`; code
+  comparing `profile_id()` directly should refresh stored IDs (see
+  [UPGRADE.md](UPGRADE.md#upgrading-from-030-to-031)).
 
 ### Security
 
-- Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`, `CVE-2026-84785`, and `CVE-2026-84786` against the bundled BoringSSL revision (`5b83e5d1abf0`); none apply.
+- Zeroized TLS 1.3 traffic secrets, derived AEAD keys, and IVs in
+  `leyline-bssl` (`Direction::drop` and key-derivation paths) via
+  `OPENSSL_cleanse`.
+- Reviewed OpenSSL advisories `CVE-2026-107494`, `CVE-2026-121482`,
+  `CVE-2026-84785`, `CVE-2026-84786`, `CVE-2026-120665`, `CVE-2026-120666`,
+  `CVE-2026-120667`, and `CVE-2026-123780` against the bundled BoringSSL
+  revision (`ea9f3a34c397`); none apply.
 
 ## 0.3.0 - 2026-11-24
 

@@ -51,7 +51,7 @@ impl PoolConfig {
         self.max_h2_conns_per_host.unwrap_or(if impersonates {
             1
         } else {
-            self.max_h1_conns_per_host
+            self.max_h1_conns_per_host.min(8)
         })
     }
 }

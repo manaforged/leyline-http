@@ -177,3 +177,51 @@ async fn forced_http1_requests_keep_their_connection_beside_an_h2_one() {
     );
     assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn preconnect_on_remembered_h1_only_origin_still_offers_browser_alpn() {
+    use tokio::io::AsyncReadExt;
+    let (cert, key) = tls_support::self_signed();
+    let der = cert.to_der().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let alpn = |index: usize| {
+        if index == 0 {
+            tls_support::HTTP11
+        } else {
+            tls_support::H2
+        }
+    };
+    let port = tls_support::tls_server_per_connection(
+        cert,
+        key,
+        Arc::clone(&connections),
+        alpn,
+        |index, mut stream| async move {
+            if index == 0 {
+                let mut buf = [0u8; 4096];
+                drop(stream.read(&mut buf).await);
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nh1";
+                stream.write_all(resp).await.unwrap();
+                drop(stream.shutdown().await);
+            } else {
+                serve_h2(stream, None).await;
+            }
+        },
+    )
+    .await;
+    let session = Session::builder()
+        .tls(Tls::new().env_roots(false).system_roots(false).ca_der(der))
+        .retry(0)
+        .build()
+        .unwrap();
+    let url = format!("https://127.0.0.1:{port}/");
+
+    let first = session.get(&url).send().await.unwrap();
+    assert_eq!(first.version(), http::Version::HTTP_11);
+    assert_eq!(first.text().await.unwrap(), "h1");
+
+    session.preconnect(&url).await.unwrap();
+    let second = session.get(&url).send().await.unwrap();
+    assert_eq!(second.version(), http::Version::HTTP_2);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}

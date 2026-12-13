@@ -160,3 +160,34 @@ fn anchor_absent_falls_back_to_end() {
     apply_extra_headers(&mut headers, &extra, false);
     assert_eq!(headers.last().unwrap().0, "x-d");
 }
+
+#[test]
+fn multiple_anchored_after_last_header_preserve_caller_order() {
+    let mut headers = vec![
+        ("user-agent".into(), "Mozilla/5.0".into()),
+        ("content-type".into(), "application/json".into()),
+    ];
+    let mut extra = HeaderList::new();
+    drop(extra.append_anchored(HeaderPosition::AfterContentType, "x-first", "1"));
+    drop(extra.append_anchored(HeaderPosition::AfterContentType, "x-second", "2"));
+    apply_extra_headers(&mut headers, &extra, false);
+    let names: Vec<&str> = headers.iter().map(|(k, _)| k.as_ref()).collect();
+    assert_eq!(names, ["user-agent", "content-type", "x-first", "x-second"]);
+}
+
+#[test]
+fn unanchored_then_anchored_after_last_header_preserves_order() {
+    let mut headers = vec![
+        ("user-agent".into(), "Mozilla/5.0".into()),
+        ("content-type".into(), "application/json".into()),
+    ];
+    let mut extra = HeaderList::new();
+    drop(extra.append("x-unanchored", "1"));
+    drop(extra.append_anchored(HeaderPosition::AfterContentType, "x-after-last", "2"));
+    apply_extra_headers(&mut headers, &extra, false);
+    let names: Vec<&str> = headers.iter().map(|(k, _)| k.as_ref()).collect();
+    assert_eq!(
+        names,
+        ["user-agent", "content-type", "x-unanchored", "x-after-last"]
+    );
+}

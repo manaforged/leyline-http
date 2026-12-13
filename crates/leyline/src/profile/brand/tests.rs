@@ -118,3 +118,58 @@ fn an_edge_profile_drops_the_chrome_trust_anchors_and_reference() {
     assert!(!edge.tls.request_trust_anchors);
     assert!(edge.tls.fingerprint.is_none());
 }
+
+#[test]
+fn brand_profile_digest_tracks_brand_rules_and_isolates_unrelated_versions() {
+    let edge = BrandRow {
+        product: Some("Microsoft Edge"),
+        ua_token: Some("Edg"),
+        follow_chromium: true,
+        desktop_only: true,
+        versions: &[],
+        header_style: None,
+        tls: BrandTls {
+            request_trust_anchors: Some(false),
+        },
+    };
+    let edge_changed_tls = BrandRow {
+        tls: BrandTls {
+            request_trust_anchors: Some(true),
+        },
+        ..edge
+    };
+    assert_ne!(
+        edge.digest_for("edge", 158),
+        edge_changed_tls.digest_for("edge", 158)
+    );
+
+    let opera_base = BrandRow {
+        product: Some("Opera"),
+        ua_token: Some("OPR"),
+        follow_chromium: false,
+        desktop_only: true,
+        versions: &[("157", &["140.0.0.0"])],
+        header_style: None,
+        tls: BrandTls {
+            request_trust_anchors: None,
+        },
+    };
+    let opera_with_158 = BrandRow {
+        versions: &[("158", &["141.0.0.0"]), ("157", &["140.0.0.0"])],
+        ..opera_base
+    };
+    let opera_changed_157 = BrandRow {
+        versions: &[("157", &["140.1.0.0"])],
+        ..opera_base
+    };
+    assert_eq!(
+        opera_base.digest_for("opera", 157),
+        opera_with_158.digest_for("opera", 157),
+        "adding an Opera 141 row for Chrome 158 must not change Opera 140's digest"
+    );
+    assert_ne!(
+        opera_base.digest_for("opera", 157),
+        opera_changed_157.digest_for("opera", 157),
+        "changing Opera 140's own version entry must change Opera 140's digest"
+    );
+}

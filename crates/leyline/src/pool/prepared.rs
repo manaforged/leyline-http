@@ -15,6 +15,7 @@ pub(crate) struct Prepared<'a> {
     pub(crate) response: ResponseMode,
     pub(crate) body_limit: BodyLimit,
     pub(crate) stale_resend: bool,
+    pub(crate) early_hints: Option<&'a crate::wire::EarlyHints>,
 }
 
 impl<'a> Prepared<'a> {
@@ -28,6 +29,7 @@ impl<'a> Prepared<'a> {
             response: self.response,
             body_limit: self.body_limit,
             stale_resend: self.stale_resend,
+            early_hints: self.early_hints,
         }
     }
 }

@@ -1,3 +1,5 @@
+#[path = "../../harness.rs"]
+mod harness;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_threads.rs"]
@@ -13,15 +15,12 @@ use ureq::Agent;
 use ureq::http::Version;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-fn build(ca: Option<&[u8]>, idle: usize) -> Agent {
-    let tls = match ca {
-        Some(ca) => TlsConfig::builder()
-            .root_certs(RootCerts::Specific(Arc::new(vec![
-                Certificate::from_der(ca).to_owned(),
-            ])))
-            .build(),
-        None => TlsConfig::builder().disable_verification(true).build(),
-    };
+fn build(ca: &[u8], idle: usize) -> Agent {
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::Specific(Arc::new(vec![
+            Certificate::from_der(ca).to_owned(),
+        ])))
+        .build();
     Agent::new_with_config(
         Agent::config_builder()
             .tls_config(tls)
@@ -91,32 +90,13 @@ fn check(agent: &Agent, url: &str, expected: &[u8]) {
     assert!(body == expected, "response body mismatch");
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 fn main() {
     if env::var("CMP_PROTO").as_deref() != Ok("h1") {
         eprintln!("ureq speaks only HTTP/1.1; set CMP_PROTO=h1");
         std::process::exit(1);
     }
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
-    let expected: Arc<[u8]> = match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    };
+    let ca = harness::ca();
+    let expected = harness::expected_body();
     let args: Vec<String> = env::args().collect();
     let url = args
         .get(1)
@@ -124,10 +104,10 @@ fn main() {
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
 
     if args.get(2).map(|s| s.as_str()) == Some("equiv") {
-        let (status, _, body) = fetch(&build(ca.as_deref(), 1), &url);
+        let (status, _, body) = fetch(&build(&ca, 1), &url);
         println!(
             "EQUIV ureq status={status} fnv={:016x} len={}",
-            fnv1a(&body),
+            harness::fnv1a(&body),
             body.len()
         );
         return;
@@ -136,13 +116,11 @@ fn main() {
     if args.get(2).map(|s| s.as_str()) == Some("window") {
         let seconds: f64 = args.get(3).and_then(|s| s.parse().ok()).expect("seconds");
         let streams: usize = args.get(4).and_then(|s| s.parse().ok()).expect("streams");
-        let agents: Vec<Agent> = (0..streams)
-            .map(|_| build(ca.as_deref(), streams))
-            .collect();
+        let agents: Vec<Agent> = (0..streams).map(|_| build(&ca, streams)).collect();
         for agent in &agents {
             check(agent, &url, &expected);
         }
-        let open = Instant::now() + Duration::from_millis(300);
+        let open = Instant::now() + harness::WINDOW_WARM;
         let close = open + Duration::from_secs_f64(seconds);
         let handles: Vec<_> = agents
             .into_iter()
@@ -167,20 +145,13 @@ fn main() {
             .into_iter()
             .map(|h| h.join().expect("join"))
             .collect();
-        let total: u64 = counts.iter().sum();
-        println!(
-            "WINDOW rps={:.1} tasks={} task_min={} task_max={}",
-            total as f64 / seconds,
-            counts.len(),
-            counts.iter().min().copied().unwrap_or(0),
-            counts.iter().max().copied().unwrap_or(0)
-        );
+        println!("{}", harness::window_line(&counts, seconds));
         return;
     }
 
     if let Some(plan) = paced::Plan::from_args(&args) {
         let agents: Vec<Agent> = (0..paced::connections().max(plan.workers))
-            .map(|_| build(ca.as_deref(), plan.workers))
+            .map(|_| build(&ca, plan.workers))
             .collect();
         for agent in &agents {
             check(agent, &url, &expected);
@@ -204,7 +175,7 @@ fn main() {
         .max(conc_c)
         .max(1);
     let agents: Vec<Agent> = (0..connections)
-        .map(|_| build(ca.as_deref(), conc_c.max(1)))
+        .map(|_| build(&ca, conc_c.max(1)))
         .collect();
     for agent in &agents {
         check(agent, &url, &expected);
@@ -262,7 +233,7 @@ fn main() {
 
     let start = Instant::now();
     for _ in 0..cold_n {
-        let fresh = build(ca.as_deref(), 1);
+        let fresh = build(&ca, 1);
         check(&fresh, &url, &expected);
     }
     let cold_rps = cold_n as f64 / start.elapsed().as_secs_f64();

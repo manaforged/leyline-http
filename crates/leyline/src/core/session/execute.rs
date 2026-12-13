@@ -10,42 +10,109 @@ use self::journey::Journey;
 use super::Session;
 use crate::core::Redirect;
 use crate::core::config::Origin;
-use crate::core::request::Draft;
+use crate::core::request::DraftBox;
 use crate::core::response::{Response, ResponseBody};
 use crate::error::{Error, Result};
 use crate::util::{is_redirect_status, redirect_target, without_userinfo};
 use crate::wire::Body;
 
 mod auth;
+mod fast_h1;
+mod fast_h2;
 mod headers;
 mod journey;
 mod response;
 
+pub(super) use fast_h1::{FastH1, FastH1HeadCache};
+pub(super) use fast_h2::{FastH2, FastH2HeadCache, FastPoll};
+
+pub(super) trait SendMode: Send + 'static {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a;
+}
+
+pub(super) struct FullMode;
+pub(super) struct H1DirectMode;
+pub(super) struct H2DirectMode;
+
+impl SendMode for FullMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_with_policy(req, protocol)
+    }
+}
+
+impl SendMode for H1DirectMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        _protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_h1_direct(req)
+    }
+}
+
+impl SendMode for H2DirectMode {
+    fn send<'a>(
+        session: &'a Session,
+        req: Prepared<'a>,
+        _protocol: super::Protocol,
+    ) -> impl std::future::Future<Output = Result<crate::wire::TransportResponse>> + Send + 'a {
+        session.send_h2_direct(req)
+    }
+}
+
 impl Session {
-    pub(super) async fn execute_inner(&self, mut attempt: Box<Draft>) -> Result<Response> {
-        let overrides = attempt.carry.overrides.as_deref_mut();
-        let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
-            Some(o) => (
-                o.first_hop.take(),
-                o.initiator.take(),
-                o.trusted_origin.take(),
-                o.digest_auth.take(),
-            ),
-            None => (None, None, None, None),
+    pub(super) async fn execute_inner<M: SendMode>(
+        &self,
+        mut attempt: DraftBox,
+        pre: Option<Box<Journey>>,
+    ) -> Result<Response> {
+        let answered_init = pre.is_some();
+        let (mut journey, first_hop, mut digest) = match pre {
+            Some(journey) => (*journey, None, None),
+            None => {
+                let overrides = attempt.carry.overrides.as_deref_mut();
+                let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
+                    Some(o) => (
+                        o.first_hop.take(),
+                        o.initiator.take(),
+                        o.trusted_origin.take(),
+                        o.digest_auth.take(),
+                    ),
+                    None => (None, None, None, None),
+                };
+                let url = attempt
+                    .url
+                    .take()
+                    .expect("invariant: send stores the prepared URL before the attempt")
+                    .into_url();
+                let extra_headers = std::mem::take(&mut attempt.headers);
+                let journey = Journey::begin(
+                    self.hsts_upgrade(&url),
+                    attempt.method.clone(),
+                    std::mem::take(&mut attempt.body),
+                    (!extra_headers.is_empty()).then_some(extra_headers),
+                    initiator,
+                    self.session_referer(),
+                )
+                .trusting(trusted_origin);
+                let digest = digest_auth.map(|auth| {
+                    Box::new(DigestLeg::new(
+                        auth,
+                        std::sync::Arc::clone(&self.inner.digest_nonces),
+                    ))
+                });
+                (journey, first_hop, digest)
+            }
         };
-        let url = attempt
-            .url
-            .expect("invariant: send stores the prepared URL before the attempt");
         let response = attempt.response;
-        let mut journey = Journey::begin(
-            self.hsts_upgrade(&url),
-            attempt.method,
-            attempt.body,
-            (!attempt.headers.is_empty()).then_some(attempt.headers),
-            initiator,
-            self.session_referer(),
-        )
-        .trusting(trusted_origin);
         let redirect_policy = attempt
             .carry
             .redirect()
@@ -57,20 +124,28 @@ impl Session {
             .unwrap_or(self.inner.inputs.protocol_policy);
         let header_order = attempt.carry.header_order();
 
-        let mut digest = digest_auth
-            .map(|auth| DigestLeg::new(auth, std::sync::Arc::clone(&self.inner.digest_nonces)));
         let mut pass = None;
-        let mut answered = false;
+        let mut answered = answered_init;
         let mut refreshed = false;
-        let mut hop_proxy: Option<Option<crate::net::ProxyUrl>> = first_hop;
-        let mut hop_leased: Option<crate::core::proxy_pool::Leased> = None;
+        enum HopProxy {
+            Unresolved,
+            Direct,
+            Proxy(Box<crate::net::ProxyUrl>),
+        }
+        let mut hop_proxy = match first_hop {
+            None => HopProxy::Unresolved,
+            Some(None) => HopProxy::Direct,
+            Some(Some(p)) => HopProxy::Proxy(Box::new(p)),
+        };
+        let mut hop_leased: Option<Box<crate::core::proxy_pool::Leased>> = None;
         loop {
             drop(pass.take());
             pass = self.admit_host(&journey.url).await?;
 
             let proxy = match &hop_proxy {
-                Some(chosen) => chosen.as_ref().map(std::borrow::Cow::Borrowed),
-                None => {
+                HopProxy::Direct => None,
+                HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
+                HopProxy::Unresolved => {
                     let chosen = if request_proxy.is_none()
                         && let Some(pool) = self.proxy_pool()
                         && let Some(leased) = pool
@@ -82,23 +157,27 @@ impl Session {
                             .proxy_for(&journey.url, Some(leased.lease.config()))
                             .map_err(leg_error(answered))?
                             .map(std::borrow::Cow::into_owned);
-                        hop_leased = Some(leased);
+                        hop_leased = Some(Box::new(leased));
                         p
                     } else {
                         self.proxy_for(&journey.url, request_proxy)
                             .map_err(leg_error(answered))?
                             .map(std::borrow::Cow::into_owned)
                     };
-                    hop_proxy
-                        .insert(chosen)
-                        .as_ref()
-                        .map(std::borrow::Cow::Borrowed)
+                    hop_proxy = match chosen {
+                        Some(p) => HopProxy::Proxy(Box::new(p)),
+                        None => HopProxy::Direct,
+                    };
+                    match &hop_proxy {
+                        HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
+                        HopProxy::Direct | HopProxy::Unresolved => None,
+                    }
                 }
             };
             let leg_session = hop_leased.as_ref().map_or(self, |l| &l.session);
 
             let refresh = leg_session
-                .refresh_version(&journey, digest.as_ref())
+                .refresh_version(&journey, digest.as_deref())
                 .filter(|_| !refreshed);
             let headers = leg_session.leg_headers(&journey, attempt.carry.preset, header_order);
             journey.authorized = None;
@@ -119,8 +198,9 @@ impl Session {
                         attempt.carry.body_rules.max_body_size,
                     ),
                     stale_resend: !attempt.carry.retrying,
+                    early_hints: attempt.carry.early_hints(),
                 };
-                let send = std::pin::pin!(leg_session.send_with_policy(prepared, protocol));
+                let send = std::pin::pin!(M::send(leg_session, prepared, protocol));
                 attempt.deadline.response_header(send).await
             }
             .map_err(leg_error(answered));
@@ -152,19 +232,7 @@ impl Session {
             answered |= leg.status != http::StatusCode::UNAUTHORIZED;
             journey.timing.add_leg(&leg.timing);
 
-            let seen = leg.headers.seen();
-            if seen.cookies {
-                leg_session.store_cookies(leg.headers.map(), &journey.url);
-            }
-            if seen.hsts {
-                leg_session.note_hsts(&journey.url, leg.headers.map());
-            }
-            #[cfg(feature = "http3")]
-            if seen.alt_svc {
-                leg_session.note_alt_svc(&journey.url, leg.headers.map());
-            }
-            #[cfg(not(feature = "http3"))]
-            let _ = seen.alt_svc;
+            leg_session.record_response_headers(&leg, &journey.url);
 
             if leg.status == http::StatusCode::UNAUTHORIZED
                 && let Some(version) = refresh
@@ -184,33 +252,46 @@ impl Session {
                 continue;
             }
 
+            let code = leg.status.as_u16();
             let next = Turn {
-                code: leg.status.as_u16(),
+                code,
                 headers: &leg.headers,
                 redirect_policy,
             };
-            let prev_url = std::sync::Arc::clone(&journey.url);
-            if next.take(&mut journey, digest.as_mut(), replay_body, |u| {
+            let prev_url = matches!(code, 301 | 302 | 303 | 307 | 308)
+                .then(|| std::sync::Arc::clone(&journey.url));
+            if next.take(&mut journey, digest.as_deref_mut(), replay_body, |u| {
                 self.hsts_upgrade(u)
             })? {
                 drop(leg.body);
-                if journey.url != prev_url {
-                    hop_proxy = None;
+                if prev_url.is_none_or(|prev| journey.url != prev) {
+                    hop_proxy = HopProxy::Unresolved;
                     hop_leased = None;
                 }
                 continue;
             }
 
-            let mut response = leg_session
-                .assemble_response(
+            let mut response = if matches!(leg.body, crate::wire::TransportBody::Streaming(_))
+                && !response.keeps_stream(leg.status.as_u16())
+            {
+                Box::pin(leg_session.assemble_streaming_buffered(
+                    leg,
+                    journey,
+                    audit_headers,
+                    attempt.carry.body_rules,
+                    &attempt.deadline,
+                ))
+                .await?
+            } else {
+                leg_session.assemble_sync_response(
                     leg,
                     journey,
                     audit_headers,
                     response,
                     attempt.carry.body_rules,
                     &attempt.deadline,
-                )
-                .await?;
+                )?
+            };
             if hop_leased.is_some() {
                 response.set_proxy(proxy.as_deref().map(|p| p.url().as_str()));
             }
@@ -221,19 +302,21 @@ impl Session {
         }
     }
 
-    pub(crate) fn download_key(
+    pub(crate) fn download_keys(
         &self,
         url: &Url,
         headers: &crate::core::headers::HeaderList,
-    ) -> Result<[u8; 32]> {
-        use sha2::{Digest, Sha256};
+    ) -> Result<([u8; 32], Option<[u8; 32]>)> {
         let headers: Vec<_> = headers
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_bytes()))
             .collect();
-        let bytes = serde_json::to_vec(&(url.as_str(), headers, self.profile_id()))
-            .map_err(Error::from_json)?;
-        Ok(Sha256::digest(bytes).into())
+        let current = hash_download_key(url.as_str(), &headers, self.profile_id())?;
+        let legacy = self
+            .legacy_profile_id()
+            .map(|id| hash_download_key(url.as_str(), &headers, Some(id)))
+            .transpose()?;
+        Ok((current, legacy))
     }
 
     fn session_referer(&self) -> Option<&str> {
@@ -244,6 +327,16 @@ impl Session {
             .map(|(_, v)| v.as_str())
             .filter(|v| !v.is_empty())
     }
+}
+
+fn hash_download_key(
+    url: &str,
+    headers: &[(&str, &[u8])],
+    profile_id: Option<String>,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(url, headers, profile_id)).map_err(Error::from_json)?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 pub(super) struct RequestContext<'a> {

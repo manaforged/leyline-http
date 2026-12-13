@@ -126,7 +126,7 @@ async fn checkout_live_h1_drains_dead_and_counts_stale() {
     client.readable().await.unwrap();
     pool.return_h1(&key, H1Slot::new(Box::new(client)), TlsInfo::default());
 
-    assert!(checkout_live_h1(&pool, &key, true, std::time::Instant::now()).is_none());
+    assert!(checkout_live_h1(&pool, &key, true, std::time::Instant::now(), false).is_none());
     let stats = pool.stats();
     assert_eq!(stats.stale_probed, 1, "probe catch must count as stale");
     assert_eq!(stats.evictions_dead, 0, "no mid-exchange failure occurred");
@@ -141,7 +141,7 @@ async fn checkout_live_h1_returns_a_live_connection_uncounted() {
     pool.return_h1(&key, H1Slot::new(Box::new(client)), TlsInfo::default());
 
     assert!(
-        checkout_live_h1(&pool, &key, true, std::time::Instant::now()).is_some(),
+        checkout_live_h1(&pool, &key, true, std::time::Instant::now(), false).is_some(),
         "a live pooled connection must be handed out"
     );
     assert_eq!(
@@ -161,7 +161,7 @@ fn a_chunk_size_must_be_hex_digits_only() {
 
 #[tokio::test]
 async fn a_buffered_body_leaves_the_read_buffer_with_the_connection() {
-    let mut initial_body = Vec::with_capacity(4096);
+    let mut initial_body = bytes::BytesMut::with_capacity(4096);
     initial_body.extend_from_slice(b"ok-10byte!");
     let mut head = H1Head {
         status: 200,
@@ -175,10 +175,10 @@ async fn a_buffered_body_leaves_the_read_buffer_with_the_connection() {
         read_h1_body(&mut client, &mut head, BodyLimit::session(usize::MAX))
             .await
             .expect("buffered body");
-    assert_eq!(body, b"ok-10byte!");
+    assert_eq!(body.as_ref(), b"ok-10byte!");
     assert!(!excess);
     assert!(head.initial_body.is_empty());
-    assert!(head.initial_body.capacity() >= 4096);
+    assert!(head.initial_body.capacity() >= 4096 - 10);
 }
 
 #[test]
@@ -405,7 +405,7 @@ async fn chunked_body_rejects_bare_lf_malformed_trailer_and_oversized_line() {
             headers: crate::wire::Fields::default(),
             minor: 1,
             framing: BodyFraming::Chunked,
-            initial_body: payload.to_vec(),
+            initial_body: bytes::BytesMut::from(payload),
         };
         let (mut client, _server) = tcp_pair().await;
         assert!(

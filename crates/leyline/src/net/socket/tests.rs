@@ -134,3 +134,64 @@ fn strict_unsupported_maps_to_config_and_send_buffer_applies() {
     configure(&socket, V4, &TcpProfile::default(), &sized).unwrap();
     assert!(socket.send_buffer_size().unwrap() >= 64 * 1024);
 }
+
+#[test]
+fn sub_microsecond_busy_poll_rounds_up_to_one_microsecond() {
+    assert_eq!(
+        SocketOptions::busy_poll_micros(std::time::Duration::ZERO),
+        Some(0)
+    );
+    assert_eq!(
+        SocketOptions::busy_poll_micros(std::time::Duration::from_nanos(500)),
+        Some(1)
+    );
+    assert_eq!(
+        SocketOptions::busy_poll_micros(std::time::Duration::from_micros(50)),
+        Some(50)
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn low_latency_options_enforce_strict_on_non_linux() {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("TCP socket");
+    let loose = SocketOptions {
+        strict: false,
+        tcp_quickack: Some(true),
+        tcp_busy_poll: Some(std::time::Duration::from_micros(50)),
+        ..SocketOptions::default()
+    };
+    configure(&socket, V4, &TcpProfile::default(), &loose).expect("loose mode warns and succeeds");
+
+    for strict_cfg in [
+        SocketOptions {
+            strict: true,
+            tcp_quickack: Some(true),
+            ..SocketOptions::default()
+        },
+        SocketOptions {
+            strict: true,
+            tcp_busy_poll: Some(std::time::Duration::from_micros(50)),
+            ..SocketOptions::default()
+        },
+    ] {
+        let err = configure(&socket, V4, &TcpProfile::default(), &strict_cfg)
+            .expect_err("strict mode rejects unsupported Linux options");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(strict_cfg.is_interface_config_error(&err));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn low_latency_options_apply_on_linux() {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("TCP socket");
+    let config = SocketOptions {
+        strict: false,
+        tcp_quickack: Some(true),
+        tcp_busy_poll: Some(std::time::Duration::from_micros(50)),
+        ..SocketOptions::default()
+    };
+    configure(&socket, V4, &TcpProfile::default(), &config)
+        .expect("TCP_QUICKACK and SO_BUSY_POLL apply cleanly on Linux");
+}

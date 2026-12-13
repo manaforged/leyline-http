@@ -67,6 +67,13 @@ impl ChromiumBrand {
         BRAND_LABELS[self as usize]
     }
 
+    pub(crate) fn profile_digest(self, chromium_major: u32) -> u64 {
+        let Some(row) = brand_row(self) else {
+            return crate::profile::browser::digest(&[self.id().as_bytes()]);
+        };
+        row.digest_for(self.id(), chromium_major)
+    }
+
     pub(crate) fn overlay(
         self,
         chromium_major: u32,
@@ -151,7 +158,7 @@ struct BrandRow {
     tls: BrandTls,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct BrandTls {
     request_trust_anchors: Option<bool>,
 }
@@ -188,6 +195,36 @@ impl BrandRow {
             .iter()
             .find(|(major, _)| *major == chromium_major)
             .map(|(_, builds)| *builds)
+    }
+
+    fn digest_for(&self, id: &str, chromium_major: u32) -> u64 {
+        let flags = [
+            u8::from(self.follow_chromium),
+            u8::from(self.desktop_only),
+            match self.tls.request_trust_anchors {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+        ];
+        let style = self.header_style.map(|s| format!("{s:?}"));
+        let mut parts: Vec<&[u8]> = vec![
+            id.as_bytes(),
+            self.product.unwrap_or_default().as_bytes(),
+            self.ua_token.unwrap_or_default().as_bytes(),
+            &flags,
+            style.as_deref().unwrap_or_default().as_bytes(),
+        ];
+        let major;
+        if !self.follow_chromium {
+            major = chromium_major.to_string();
+            if let Some(builds) = self.builds(&major) {
+                for build in builds {
+                    parts.push(build.as_bytes());
+                }
+            }
+        }
+        crate::profile::browser::digest(&parts)
     }
 }
 

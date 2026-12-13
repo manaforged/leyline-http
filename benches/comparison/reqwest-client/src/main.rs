@@ -1,3 +1,7 @@
+#[path = "../../gateway.rs"]
+mod gateway;
+#[path = "../../harness.rs"]
+mod harness;
 #[path = "../../paced.rs"]
 mod paced;
 #[path = "../../paced_tokio.rs"]
@@ -11,11 +15,15 @@ use std::time::{Duration, Instant};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Certificate, Client};
 
-fn build(ca: Option<&[u8]>) -> Client {
+fn build(ca: &[u8]) -> Client {
     let mut b = if h1() {
         Client::builder().http1_only()
     } else {
-        Client::builder().http2_prior_knowledge()
+        Client::builder()
+            .http2_prior_knowledge()
+            .http2_initial_stream_window_size(gateway::H2_STREAM_WINDOW)
+            .http2_initial_connection_window_size(gateway::H2_CONNECTION_WINDOW)
+            .http2_max_frame_size(gateway::H2_MAX_FRAME)
     };
     if env::var_os("CMP_RECONNECT").is_some() {
         b = b.pool_max_idle_per_host(0);
@@ -32,11 +40,7 @@ fn build(ca: Option<&[u8]>) -> Client {
         }
         b = b.default_headers(headers);
     }
-    if let Some(ca) = ca {
-        b = b.tls_certs_only([Certificate::from_der(ca).expect("CA certificate")]);
-    } else {
-        b = b.danger_accept_invalid_certs(true);
-    }
+    b = b.tls_certs_only([Certificate::from_der(ca).expect("CA certificate")]);
     if let Ok(p) = std::env::var("PROXY")
         && !p.is_empty()
     {
@@ -81,29 +85,10 @@ fn version() -> reqwest::Version {
     }
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 #[tokio::main]
 async fn main() {
-    let ca = env::var_os("CMP_CA").map(|path| fs::read(path).expect("read CA certificate"));
-    let expected: Arc<[u8]> = match env::var_os("CMP_BODY") {
-        Some(size) => (0..size
-            .to_str()
-            .expect("CMP_BODY is UTF-8")
-            .parse::<usize>()
-            .expect("CMP_BODY is a byte count"))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>()
-            .into(),
-        None => Arc::from(b"ok-10byte!".as_slice()),
-    };
+    let ca = harness::ca();
+    let expected = harness::expected_body();
     let args: Vec<String> = std::env::args().collect();
     let url = args
         .get(1)
@@ -111,7 +96,7 @@ async fn main() {
         .unwrap_or_else(|| "https://127.0.0.1:8443/".to_string());
 
     if args.get(2).map(|s| s.as_str()) == Some("print") {
-        let resp = build(ca.as_deref())
+        let resp = build(&ca)
             .get(url.as_str())
             .send()
             .await
@@ -121,7 +106,7 @@ async fn main() {
     }
 
     if args.get(2).map(|s| s.as_str()) == Some("equiv") {
-        let resp = build(ca.as_deref())
+        let resp = build(&ca)
             .get(url.as_str())
             .send()
             .await
@@ -130,16 +115,14 @@ async fn main() {
         let body = resp.bytes().await.expect("body");
         println!(
             "EQUIV reqwest status={status} fnv={:016x} len={}",
-            fnv1a(&body),
+            harness::fnv1a(&body),
             body.len()
         );
         return;
     }
 
     if let Some(plan) = paced::Plan::from_args(&args) {
-        let clients: Vec<Client> = (0..paced::connections())
-            .map(|_| build(ca.as_deref()))
-            .collect();
+        let clients: Vec<Client> = (0..paced::connections()).map(|_| build(&ca)).collect();
         for client in &clients {
             let resp = client.get(url.as_str()).send().await.expect("paced warmup");
             assert_eq!(resp.status().as_u16(), 200);
@@ -176,7 +159,7 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
         .max(1);
-    let clients: Vec<Client> = (0..connections).map(|_| build(ca.as_deref())).collect();
+    let clients: Vec<Client> = (0..connections).map(|_| build(&ca)).collect();
     let client = clients[0].clone();
     let response = client.get(url.as_str()).send().await.expect("warmup");
     assert_eq!(response.status().as_u16(), 200);
@@ -220,6 +203,7 @@ async fn main() {
         pct(0.99)
     );
 
+    let gateway = env::var("CMP_GATEWAY").as_deref() == Ok("1");
     let per = conc_n / conc_c;
     let start = Instant::now();
     let mut handles = Vec::with_capacity(conc_c);
@@ -229,9 +213,32 @@ async fn main() {
         let expected = Arc::clone(&expected);
         handles.push(tokio::spawn(async move {
             let mut lat = Vec::with_capacity(per);
-            for _ in 0..per {
+            for step in 0..per {
                 let t0 = Instant::now();
-                let resp = c.get(u.as_str()).send().await.expect("conc req");
+                let resp = if gateway {
+                    let seq = (index * per + step) as u64;
+                    let req_url = gateway::item_url(&u, seq);
+                    let req_id = gateway::request_id(seq);
+                    let resp = c
+                        .get(req_url.as_str())
+                        .header(gateway::REQUEST_ID, req_id.as_str())
+                        .send()
+                        .await
+                        .expect("conc req");
+                    assert!(
+                        resp.headers()
+                            .get(gateway::REQUEST_ID)
+                            .is_some_and(|v| !v.is_empty()),
+                        "missing x-request-id"
+                    );
+                    assert!(
+                        resp.headers().get("etag").is_some_and(|v| !v.is_empty()),
+                        "missing etag"
+                    );
+                    resp
+                } else {
+                    c.get(u.as_str()).send().await.expect("conc req")
+                };
                 assert_eq!(resp.status().as_u16(), 200);
                 assert!(
                     &resp.bytes().await.expect("body")[..] == expected.as_ref(),
@@ -258,13 +265,13 @@ async fn main() {
     );
 
     let start = Instant::now();
-    let reconnect = env::var_os("CMP_RECONNECT").map(|_| build(ca.as_deref()));
+    let reconnect = env::var_os("CMP_RECONNECT").map(|_| build(&ca));
     for _ in 0..cold_n {
         let fresh;
         let client = match &reconnect {
             Some(client) => client,
             None => {
-                fresh = build(ca.as_deref());
+                fresh = build(&ca);
                 &fresh
             }
         };

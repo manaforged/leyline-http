@@ -1,10 +1,11 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use foldhash::HashMap;
 use leyline_quiche as quiche;
 use quiche::h3::NameValue;
 use tokio::sync::{mpsc, oneshot};
@@ -25,6 +26,8 @@ const LENGTH_MISMATCH: &str = "h3: response body length does not match content-l
 
 type H3BodyChunk = crate::util::upload::BodyChunk<u64>;
 
+type H3Streams = HashMap<u64, H3Stream>;
+
 type StreamBody = (mpsc::Sender<Chunk>, mpsc::OwnedPermit<Chunk>);
 
 enum H3Command {
@@ -36,7 +39,8 @@ enum H3Command {
         mode: ResponseMode,
         head_request: bool,
         body_limit: BodyLimit,
-        resp_tx: oneshot::Sender<Result<Box<TransportResponse>, H3SendError>>,
+        early_hints: Option<crate::wire::EarlyHints>,
+        resp_tx: oneshot::Sender<Result<TransportResponse, H3SendError>>,
     },
 }
 
@@ -87,8 +91,7 @@ impl std::fmt::Display for H3SendError {
 
 impl std::error::Error for H3SendError {}
 
-#[derive(Clone)]
-pub struct H3Client {
+struct H3Shared {
     tx: mpsc::Sender<H3Command>,
     closed: Arc<AtomicBool>,
     open_streams: Arc<AtomicUsize>,
@@ -96,18 +99,28 @@ pub struct H3Client {
     pseudo_order: [PseudoOrder; 4],
 }
 
+#[derive(Clone)]
+pub struct H3Client {
+    shared: Arc<H3Shared>,
+}
+
+const _: () = assert!(
+    size_of::<H3Client>() == size_of::<usize>(),
+    "the pool clones H3Client for every request; keep it one shared pointer"
+);
+
 impl H3Client {
     /// Returns whether both handles drive the same connection.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.closed, &other.closed)
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     pub fn open_streams(&self) -> usize {
-        self.open_streams.load(Ordering::Relaxed)
+        self.shared.open_streams.load(Ordering::Relaxed)
     }
 
     pub(crate) fn last_idle(&self) -> std::time::Instant {
-        self.last_idle.get()
+        self.shared.last_idle.get()
     }
 
     #[expect(
@@ -124,8 +137,9 @@ impl H3Client {
         body_stream: Option<BoxedStream>,
         mode: ResponseMode,
         body_limit: BodyLimit,
-    ) -> Result<Box<TransportResponse>, H3SendError> {
-        if self.closed.load(Ordering::Acquire) {
+        early_hints: Option<&crate::wire::EarlyHints>,
+    ) -> Result<TransportResponse, H3SendError> {
+        if self.shared.closed.load(Ordering::Acquire) {
             return Err(H3SendError::NotSent("h3 connection closed".into()));
         }
         let (stream_body, stream_body_rx) = match mode {
@@ -136,7 +150,8 @@ impl H3Client {
             }
         };
         let (resp_tx, resp_rx) = oneshot::channel();
-        self.tx
+        self.shared
+            .tx
             .send(H3Command::Request {
                 headers: self.field_list(method, authority, path, headers),
                 body,
@@ -145,6 +160,7 @@ impl H3Client {
                 mode,
                 head_request: *method == http::Method::HEAD,
                 body_limit,
+                early_hints: early_hints.cloned(),
                 resp_tx,
             })
             .await
@@ -166,7 +182,7 @@ impl H3Client {
     ) -> Vec<quiche::h3::Header> {
         let uri_path = if path.is_empty() { "/" } else { path };
         let mut list = Vec::with_capacity(4 + headers.len());
-        for pseudo in self.pseudo_order {
+        for pseudo in self.shared.pseudo_order {
             let (name, value): (&[u8], &[u8]) = match pseudo {
                 PseudoOrder::Method => (b":method", method.as_str().as_bytes()),
                 PseudoOrder::Scheme => (b":scheme", b"https"),
@@ -182,12 +198,12 @@ impl H3Client {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.shared.closed.load(Ordering::Acquire)
     }
 }
 
 struct H3Stream {
-    resp_tx: Option<oneshot::Sender<Result<Box<TransportResponse>, H3SendError>>>,
+    resp_tx: Option<oneshot::Sender<Result<TransportResponse, H3SendError>>>,
     response: ResponseState,
     status: http::StatusCode,
     headers: crate::wire::Fields,
@@ -208,6 +224,7 @@ struct H3Stream {
     body_eof: bool,
     fin_sent: bool,
     upload: Option<Upload>,
+    early_hints: Option<crate::wire::EarlyHints>,
 }
 
 struct H3Driver {
@@ -218,7 +235,7 @@ struct H3Driver {
     closed: Arc<AtomicBool>,
     open_streams: Arc<AtomicUsize>,
     last_idle: Arc<crate::pool::types::Stamp>,
-    streams: HashMap<u64, H3Stream>,
+    streams: H3Streams,
 }
 
 mod driver;

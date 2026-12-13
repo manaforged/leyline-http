@@ -1,0 +1,4 @@
+gw8k leyline 64
+gw8k pingora 64
+gw8k hyper 132
+gw8k reqwest 132

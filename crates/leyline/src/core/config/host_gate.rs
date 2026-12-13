@@ -304,7 +304,7 @@ impl HostGates {
         self.gate(origin).pause_until(until);
     }
 
-    fn is_unlimited(&self) -> bool {
+    pub(crate) fn is_unlimited(&self) -> bool {
         self.limits.is_unlimited() && !(self.floors && self.gates.has_floors())
     }
 

@@ -4,7 +4,6 @@ use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::h2::stream_state::StreamEvent;
-use crate::wire::HeaderPair;
 use crate::wire::{Body, BodyKind, BoxedStream};
 
 use super::lifecycle::Admit;
@@ -102,24 +101,42 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let (tx, _) = self
             .body_chunks
             .get_or_insert_with(|| tokio::sync::mpsc::channel(STREAM_REQ_BODY_CAPACITY * 4));
-        actor.upload = Some(crate::wire::Upload::start(stream_id, body, tx.clone()));
+        actor.extras_mut().upload = Some(crate::wire::Upload::start(stream_id, body, tx.clone()));
     }
 
     fn open_stream(&mut self, head: &Head, upload: Upload, sink: ResponseSink) {
         let stream_id = self.alloc_stream_id();
-        let (pseudo_list, pseudo_len) = match head.build_pseudo_list(&self.config.pseudo_order) {
-            Ok(list) => list,
-            Err(e) => {
-                sink.fail(e);
-                return;
-            }
+        let limit = self.header_list_limit();
+        let cached_hit = head.extra.is_empty()
+            && head.url_target().is_some_and(|(method, url)| {
+                self.encoder
+                    .try_cached_request(method, url, &head.headers, limit)
+                    .is_some()
+            });
+        let (pseudo_list, pseudo_len, list_size) = if cached_hit {
+            (Default::default(), 0, 0)
+        } else {
+            let (pseudo_list, pseudo_len) = match head.build_pseudo_list(&self.config.pseudo_order)
+            {
+                Ok(list) => list,
+                Err(e) => {
+                    sink.fail(e);
+                    return;
+                }
+            };
+            let list_size = match self.check_header_list(
+                &pseudo_list[..pseudo_len],
+                &head.headers,
+                &head.extra,
+            ) {
+                Ok(size) => size,
+                Err(e) => {
+                    sink.fail(e);
+                    return;
+                }
+            };
+            (pseudo_list, pseudo_len, list_size)
         };
-        let pseudo = &pseudo_list[..pseudo_len];
-        let headers: &[HeaderPair] = &head.headers;
-        if let Err(e) = self.check_header_list(pseudo, headers) {
-            sink.fail(e);
-            return;
-        }
 
         let end_stream = matches!(upload, Upload::None);
         let initial_send = self.peer_settings.initial_window_size as i64;
@@ -128,11 +145,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let mut actor =
             StreamActor::new(initial_send, initial_recv, sink, is_head, head.body_limit);
         if matches!(upload, Upload::Stream(_)) {
-            actor.send_body_input = SendBodyInput::Streaming {
+            actor.extras_mut().send_body_input = SendBodyInput::Streaming {
                 pending_buf: VecDeque::new(),
                 closed: false,
                 error: None,
             };
+        }
+        if let Some(hook) = head.early_hints.as_ref() {
+            actor.extras_mut().early_hints = Some(Arc::clone(hook));
         }
         if let Err(e) = actor
             .state
@@ -143,7 +163,57 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
 
         self.streams.insert(stream_id, actor);
-        self.write_headers_block(stream_id, end_stream, (pseudo, headers));
+        let max_frame = self.peer_settings.max_frame_size as usize;
+        let priority = self.config.default_priority;
+        let prio_overhead = if priority.is_some() {
+            crate::h2::frame::PRIORITY_LEN
+        } else {
+            0
+        };
+        let encode_headers = |writer: &mut FrameWriter, fragment: &[u8]| -> Option<Vec<u8>> {
+            if fragment.len() + prio_overhead <= max_frame {
+                HeadersFrame {
+                    stream_id,
+                    end_stream,
+                    end_headers: true,
+                    priority,
+                    fragment,
+                }
+                .encode(writer.out());
+                None
+            } else {
+                Some(fragment.to_vec())
+            }
+        };
+        if cached_hit {
+            let (method, url) = head.url_target().expect("checked cached_hit above");
+            let fragment = self
+                .encoder
+                .try_cached_request(method, url, &head.headers, limit)
+                .expect("checked cached_hit above");
+            if let Some(owned) = encode_headers(&mut self.writer, fragment) {
+                self.write_encoded_headers(stream_id, end_stream, &owned);
+            }
+        } else {
+            let before = self.encoder.dynamic_mutations();
+            let pseudo = &pseudo_list[..pseudo_len];
+            let fragment = crate::h2::connection::encode_request_pseudos(
+                &mut self.encoder,
+                pseudo,
+                &head.headers,
+                &head.extra,
+            );
+            if let Some(owned) = encode_headers(&mut self.writer, fragment) {
+                self.write_encoded_headers(stream_id, end_stream, &owned);
+            }
+            if head.extra.is_empty()
+                && self.encoder.dynamic_mutations() == before
+                && let Some((method, url)) = head.url_target()
+            {
+                self.encoder
+                    .cache_last_request(method, url, &head.headers, list_size);
+            }
+        }
 
         match upload {
             Upload::None => {}

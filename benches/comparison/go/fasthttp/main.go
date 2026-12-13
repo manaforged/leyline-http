@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"os"
 	"sort"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/valyala/fasthttp"
 
+	"leyline-comparison/cmpca"
 	"leyline-comparison/cmpheaders"
 	"leyline-comparison/cmppaced"
 	"leyline-comparison/cmptimeout"
@@ -23,22 +23,7 @@ var expected = []byte("ok-10byte!")
 var poolSize = 64
 
 func newClient() *fasthttp.Client {
-	tlsConfig := &tls.Config{}
-	if caPath := os.Getenv("CMP_CA"); caPath != "" {
-		der, err := os.ReadFile(caPath)
-		if err != nil {
-			panic(err)
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			panic(err)
-		}
-		pool := x509.NewCertPool()
-		pool.AddCert(cert)
-		tlsConfig.RootCAs = pool
-	} else {
-		tlsConfig.InsecureSkipVerify = true
-	}
+	tlsConfig := &tls.Config{RootCAs: cmpca.Pool()}
 	c := &fasthttp.Client{
 		TLSConfig:       tlsConfig,
 		MaxConnsPerHost: poolSize,

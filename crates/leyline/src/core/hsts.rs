@@ -1,12 +1,56 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use url::{Host, Url};
 
 use crate::util::expiring::ExpiringSet;
+use crate::util::lock;
 use crate::wire::Scheme;
 
 const MAX_AGE: &str = "max-age";
 const INCLUDE_SUBDOMAINS: &str = "includesubdomains";
+
+#[derive(Default)]
+pub(crate) struct Hsts {
+    non_empty: AtomicBool,
+    store: Mutex<HstsStore>,
+}
+
+impl Hsts {
+    pub(crate) fn note(&self, url: &Url, values: &[&str], now: SystemTime) {
+        let mut store = lock(&self.store);
+        store.note(url, values, now);
+        if !store.is_empty() {
+            self.non_empty.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn upgrade(&self, url: &Url) -> Option<Url> {
+        if !HstsStore::applies(url) || !self.non_empty.load(Ordering::Acquire) {
+            return None;
+        }
+        lock(&self.store).upgrade(url, SystemTime::now())
+    }
+
+    pub(crate) fn export(&self, now: SystemTime) -> Vec<(String, bool, SystemTime)> {
+        if !self.non_empty.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        lock(&self.store).export(now)
+    }
+
+    pub(crate) fn import(&self, entries: &[(String, bool, SystemTime)], now: SystemTime) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut store = lock(&self.store);
+        store.import(entries, now);
+        if !store.is_empty() {
+            self.non_empty.store(true, Ordering::Release);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct HstsStore {
@@ -20,6 +64,10 @@ struct Policy {
 }
 
 impl HstsStore {
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.subdomains.is_empty()
+    }
+
     pub(crate) fn note(&mut self, url: &Url, values: &[&str], now: SystemTime) {
         if !Scheme::of(url).is_some_and(Scheme::is_secure) {
             return;
@@ -97,12 +145,12 @@ impl HstsStore {
     }
 
     fn knows(&mut self, host: &str, now: SystemTime) -> bool {
-        if self.exact.contains(&host.to_owned(), now) {
+        if self.exact.contains(host, now) {
             return true;
         }
         let mut rest = host;
         loop {
-            if self.subdomains.contains(&rest.to_owned(), now) {
+            if self.subdomains.contains(rest, now) {
                 return true;
             }
             match rest.split_once('.') {

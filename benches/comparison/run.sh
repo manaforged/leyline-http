@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+C=$(pwd); source "$C/config.sh"; source "$C/pki.sh"; pki_ensure || exit 1
 ADDR="${ADDR:-127.0.0.1:0}"
 WARM="${WARM:-2000}"
 COLD="${COLD:-200}"

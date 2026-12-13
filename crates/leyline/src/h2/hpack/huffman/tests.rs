@@ -115,6 +115,50 @@ fn rejects_bad_padding() {
     result.expect_err("expected Err");
 }
 
+fn reference_decode_rfc7541(src: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    let mut bits: u64 = 0;
+    let mut nbits: u8 = 0;
+    for &byte in src {
+        for shift in (0..8).rev() {
+            bits = (bits << 1) | u64::from((byte >> shift) & 1);
+            nbits += 1;
+            if let Some(sym) = HUFFMAN_TABLE
+                .iter()
+                .position(|&(code, len)| len == nbits && u64::from(code) == bits)
+            {
+                if sym == 256 {
+                    return Err(());
+                }
+                out.push(sym as u8);
+                bits = 0;
+                nbits = 0;
+            } else if nbits > 30 {
+                return Err(());
+            }
+        }
+    }
+    if nbits > 7 || (nbits > 0 && bits != (1u64 << nbits) - 1) {
+        return Err(());
+    }
+    Ok(out)
+}
+
+#[test]
+fn huffman_decode_matches_rfc7541_reference_exhaustively_for_all_1_and_2_byte_inputs() {
+    for b in 0u8..=255 {
+        let got = decode(&[b]).ok();
+        let want = reference_decode_rfc7541(&[b]).ok();
+        assert_eq!(got, want, "1-byte mismatch at {b:#04x}");
+    }
+    for word in 0u16..=u16::MAX {
+        let bytes = word.to_be_bytes();
+        let got = decode(&bytes).ok();
+        let want = reference_decode_rfc7541(&bytes).ok();
+        assert_eq!(got, want, "2-byte mismatch at {word:#06x}");
+    }
+}
+
 #[test]
 fn decode_table_covers_all_symbols() {
     let table = decode_table();
@@ -123,4 +167,35 @@ fn decode_table_covers_all_symbols() {
         total_symbols, 257,
         "decode table must cover all 257 symbols"
     );
+}
+
+#[test]
+fn roundtrip_long_codes_across_refill_boundary() {
+    let high_bytes: Vec<u8> = (0xF0u8..=0xFF).cycle().take(128).collect();
+    let mut encoded = Vec::new();
+    encode(&high_bytes, &mut encoded);
+    let decoded = decode(&encoded).expect("decode long-code stream");
+    assert_eq!(decoded, high_bytes);
+
+    let mut mixed = Vec::new();
+    for b in 0u8..=255 {
+        mixed.push(b'a');
+        mixed.push(b);
+        mixed.push(0xFF);
+    }
+    encoded.clear();
+    encode(&mixed, &mut encoded);
+    let decoded = decode(&encoded).expect("decode mixed short/long stream");
+    assert_eq!(decoded, mixed);
+}
+
+#[test]
+fn rejects_mid_stream_eos() {
+    let mid_stream = [0x1f, 0xff, 0xff, 0xff, 0xe3];
+    let err = decode(&mid_stream).expect_err("mid-stream EOS must be rejected");
+    assert_eq!(err, "EOS symbol in Huffman stream");
+
+    let bare_eos = [0xff, 0xff, 0xff, 0xff];
+    let err = decode(&bare_eos).expect_err("bare EOS must be rejected");
+    assert_eq!(err, "EOS symbol in Huffman stream");
 }

@@ -110,7 +110,10 @@ async fn client_hello(browser: Browser, platform: Platform) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let (mut stream, _) = tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .expect("timed out waiting for ClientHello connection")
+            .unwrap();
         read_record(&mut stream).await
     });
     let session = Session::builder()

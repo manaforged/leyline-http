@@ -106,3 +106,56 @@ fn strong_etag_rejects_weak_and_ctl_exhaustively() {
         assert_eq!(ok, expected, "{s:?}");
     });
 }
+
+#[tokio::test]
+async fn a_v030_browser_download_checkpoint_resumes_with_range_on_v031() {
+    let server = Server::http(resumable("bytes 5-9/10"))
+        .await
+        .expect("server starts");
+    let session = Session::builder()
+        .browser(crate::Browser::Chrome158)
+        .protocol(Protocol::Http1)
+        .proxy(Proxy::new().env(false))
+        .build()
+        .expect("session");
+    let dir = std::env::temp_dir().join(format!(
+        "leyline-download-v030-resume-{}",
+        std::process::id()
+    ));
+    drop(std::fs::remove_dir_all(&dir));
+    std::fs::create_dir_all(&dir).expect("scratch directory");
+    let path = dir.join("file.bin");
+    let url = server.url("/file");
+    session
+        .get(&url)
+        .download_to(&path)
+        .await
+        .expect_err("first attempt ends five bytes short");
+
+    let mut req = session.get(&url);
+    let (current, legacy) = req.prepare_download().expect("download keys");
+    let legacy = legacy.expect("bundled browser has v0.3.0 legacy digest");
+    assert_ne!(current, legacy, "v0.3.1 digest must differ from v0.3.0");
+
+    let meta_path = dir.join("file.bin.leyline.part.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&meta_path).expect("read part metadata"))
+            .expect("valid json");
+    meta["request"] = serde_json::to_value(legacy).expect("serialize legacy key");
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).expect("encode json"))
+        .expect("rewrite metadata with v0.3.0 request key");
+
+    let resumed = session
+        .get(&url)
+        .download_to(&path)
+        .await
+        .expect("v0.3.1 resumes v0.3.0 checkpoint");
+    assert_eq!(resumed, 10);
+    let requests = server.requests().await;
+    assert_eq!(
+        requests.last().expect("two requests").header("range"),
+        Some("bytes=5-"),
+    );
+    assert_eq!(std::fs::read(&path).expect("final file"), b"0123456789");
+    drop(std::fs::remove_dir_all(&dir));
+}

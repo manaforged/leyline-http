@@ -37,7 +37,7 @@ pub struct FingerprintConnector {
     connect_timeout: Option<Duration>,
 }
 
-const SHARED_CONTEXTS: NonZeroUsize = NonZeroUsize::new(8).unwrap();
+const SHARED_CONTEXTS: NonZeroUsize = NonZeroUsize::new(8).expect("invariant: 8 is nonzero");
 
 static PLAIN_CONTEXTS: LazyLock<Mutex<LruCache<TrustKey, Context>>> =
     LazyLock::new(|| Mutex::new(LruCache::new(SHARED_CONTEXTS)));

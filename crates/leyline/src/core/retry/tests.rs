@@ -13,20 +13,14 @@ fn grid_response(status: u16, retry_after: Option<&str>) -> Response {
         status: StatusCode::from_u16(status).unwrap(),
         version: http::Version::HTTP_2,
         headers: headers.into(),
-        trailers: None,
-        body: crate::core::response::ResponseBody::Buffered(Vec::new()),
-        url: std::sync::Arc::new(url::Url::parse("https://example.test/").unwrap()),
-        redirect_chain: Vec::new(),
-        request_headers: Vec::new(),
+        body: crate::core::response::ResponseBody::Buffered(bytes::Bytes::new()),
+        url: std::sync::Arc::new(url::Url::parse("https://example.test/").unwrap()).into(),
+        url_cache: std::sync::OnceLock::new(),
         tls: None,
-        request_method: Some(http::Method::GET),
-        audit_tls: None,
-        audit_cache: std::sync::OnceLock::new(),
         timing: crate::wire::ResponseTiming::default(),
         compression: crate::core::BodyRules::default(),
         attempts: 1,
-        proxy: None,
-        block: None,
+        extras: None,
     })
 }
 
@@ -100,7 +94,7 @@ fn backoff_doubles_from_min_and_stops_at_max() {
 fn when_replaces_the_default_rule() {
     let conflict = Ok(grid_response(409, None));
     let mut blocked = grid_response(429, None);
-    blocked.parts.block = Some(crate::core::Block::Denied("status".into()));
+    blocked.set_block(crate::core::Block::Denied("status".into()));
     let limited = Ok(blocked);
     let on_conflict = Retry::new(3).when(|attempt| attempt.status() == Some(StatusCode::CONFLICT));
     let skip_blocks = Retry::new(3).when(|attempt| attempt.is_transient() && !attempt.is_block());

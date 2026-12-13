@@ -1,0 +1,16 @@
+warmup1 cdyn8k leyline busy_pct=0 waited_s=0 loadavg=17.81
+warmup1 cdyn8k h2 busy_pct=5 waited_s=1 loadavg=15.07
+warmup1 cdyn8k hyper busy_pct=0 waited_s=1 loadavg=13.86
+warmup1 cdyn8k reqwest busy_pct=0 waited_s=0 loadavg=12.75
+1 cdyn8k h2 busy_pct=1 waited_s=1 loadavg=10.87
+1 cdyn8k hyper busy_pct=0 waited_s=0 loadavg=10.00
+1 cdyn8k reqwest busy_pct=0 waited_s=1 loadavg=9.84
+1 cdyn8k leyline busy_pct=0 waited_s=1 loadavg=8.48
+2 cdyn8k hyper busy_pct=0 waited_s=0 loadavg=7.80
+2 cdyn8k reqwest busy_pct=1 waited_s=1 loadavg=7.18
+2 cdyn8k leyline busy_pct=1 waited_s=0 loadavg=6.60
+2 cdyn8k h2 busy_pct=1 waited_s=1 loadavg=5.66
+3 cdyn8k reqwest busy_pct=0 waited_s=1 loadavg=5.21
+3 cdyn8k leyline busy_pct=0 waited_s=0 loadavg=4.79
+3 cdyn8k h2 busy_pct=0 waited_s=1 loadavg=4.05
+3 cdyn8k hyper busy_pct=3 waited_s=0 loadavg=3.73

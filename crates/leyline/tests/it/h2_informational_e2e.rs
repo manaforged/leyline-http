@@ -125,7 +125,7 @@ async fn early_hints_103_is_skipped_final_status_wins() {
     let leyline::internals::pool::TransportBody::Buffered(body) = resp.body else {
         panic!("buffered body")
     };
-    assert_eq!(body, b"<html>ok</html>");
+    assert_eq!(body.as_ref(), b"<html>ok</html>");
     assert!(
         resp.headers
             .iter()

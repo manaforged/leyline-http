@@ -1,11 +1,17 @@
+use bytes::{Buf, BytesMut};
+
 use super::*;
 use crate::error::BodyLimit;
 use crate::wire::{Fields, ResponseState, Seen, has_body};
 
+pub(crate) const READ_SLAB_MIN_SPARE: usize = 16 * 1024;
+pub(crate) const READ_SLAB_SIZE: usize = 32 * 1024;
+
 pub(super) async fn read_h1_head<S>(
     stream: &mut S,
     method: &Method,
-    mut buf: Vec<u8>,
+    mut buf: BytesMut,
+    early_hints: Option<&crate::wire::EarlyHints>,
 ) -> Result<H1Head, H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
@@ -13,19 +19,29 @@ where
     let mut state = ResponseState::default();
     let mut head_bytes = 0usize;
     loop {
-        let header_end = read_h1_headers(stream, &mut buf).await?;
+        let header_end = read_h1_headers_slab(stream, &mut buf).await?;
         let body_start = header_end + 4;
         head_bytes += body_start;
         if head_bytes > MAX_H1_HEADER_BYTES {
             return Err(headers_too_large());
         }
-        let head = &buf[..header_end];
-        let Some((status, minor, framing, seen)) = final_head(head, method, &mut state)? else {
-            buf.drain(..body_start);
+        let (status, minor, scanned) = classify(&buf[..header_end], &mut state)?;
+        if state != ResponseState::Final {
+            if status == http::StatusCode::EARLY_HINTS.as_u16() && early_hints.is_some() {
+                let seen = scanned.seen();
+                let headers = Fields::raw(Bytes::copy_from_slice(&buf[..header_end]), seen);
+                crate::wire::deliver_early_hints(
+                    http::StatusCode::EARLY_HINTS,
+                    headers,
+                    early_hints,
+                );
+            }
+            buf.advance(body_start);
             continue;
-        };
-        let headers = Fields::raw(Bytes::copy_from_slice(head), seen);
-        buf.drain(..body_start);
+        }
+        let (framing, seen) = finish_final_head(status, method, &scanned)?;
+        let headers = Fields::raw(buf.split_to(header_end).freeze(), seen);
+        buf.advance(4);
         return Ok(H1Head {
             status,
             headers,
@@ -36,7 +52,21 @@ where
     }
 }
 
-fn final_head(
+fn finish_final_head(
+    status: u16,
+    method: &Method,
+    scanned: &Scanned<'_>,
+) -> Result<(BodyFraming, Seen), Error> {
+    scanned.body.validate()?;
+    let framing = if has_body(*method == Method::HEAD, status) {
+        scanned.body.framing()
+    } else {
+        BodyFraming::None
+    };
+    Ok((framing, scanned.seen()))
+}
+
+pub(crate) fn final_head(
     head: &[u8],
     method: &Method,
     state: &mut ResponseState,
@@ -45,13 +75,8 @@ fn final_head(
     if *state != ResponseState::Final {
         return Ok(None);
     }
-    scanned.body.validate()?;
-    let framing = if has_body(*method == Method::HEAD, status) {
-        scanned.body.framing()
-    } else {
-        BodyFraming::None
-    };
-    Ok(Some((status, minor, framing, scanned.seen())))
+    let (framing, seen) = finish_final_head(status, method, &scanned)?;
+    Ok(Some((status, minor, framing, seen)))
 }
 
 pub(super) fn classify<'h>(
@@ -75,43 +100,56 @@ pub fn parse_validated_h1_head(head: &[u8]) -> Result<(u16, http::HeaderMap, u8)
     Ok((status, headers, minor))
 }
 
-pub(super) struct Buffered {
-    pub(super) body: Vec<u8>,
-    pub(super) trailers: http::HeaderMap,
-    pub(super) excess: bool,
+pub(crate) struct Buffered {
+    pub(crate) body: Bytes,
+    pub(crate) trailers: http::HeaderMap,
+    pub(crate) excess: bool,
 }
 
-pub(super) async fn read_h1_body<S>(
+pub(crate) async fn read_h1_body<S>(
     stream: &mut S,
     head: &mut H1Head,
     limit: BodyLimit,
 ) -> Result<Buffered, H1Error>
 where
-    S: AsyncRead + Unpin + ?Sized,
+    S: AsyncRead + Unpin + Send + ?Sized,
 {
-    let mut excess = has_excess(head.framing, head.initial_body.len());
-    let mut trailers = http::HeaderMap::new();
+    let excess = has_excess(head.framing, head.initial_body.len());
     if let Some(body) = buffered_body(head, limit) {
         return Ok(Buffered {
             body,
-            trailers,
+            trailers: http::HeaderMap::new(),
             excess,
         });
     }
+    Box::pin(read_h1_body_slow(stream, head, limit, excess)).await
+}
+
+#[cold]
+async fn read_h1_body_slow<S>(
+    stream: &mut S,
+    head: &mut H1Head,
+    limit: BodyLimit,
+    mut excess: bool,
+) -> Result<Buffered, H1Error>
+where
+    S: AsyncRead + Unpin + Send + ?Sized,
+{
+    let mut trailers = http::HeaderMap::new();
     let buf = std::mem::take(&mut head.initial_body);
     let body = match head.framing {
-        BodyFraming::None => Vec::new(),
+        BodyFraming::None => Bytes::new(),
         BodyFraming::Chunked => {
-            let (body, sent, trailing) = read_chunked(stream, buf, limit).await?;
+            let (body, sent, trailing) = read_chunked(stream, buf.to_vec(), limit).await?;
             trailers = sent;
             excess |= trailing;
-            body
+            Bytes::from(body)
         }
         BodyFraming::Fixed(len) => {
             let len = usize::try_from(len).map_err(|e| oversized(&e, limit))?;
-            read_fixed_body(stream, buf, len, limit).await?
+            Bytes::from(read_fixed_body(stream, &buf, len, limit).await?)
         }
-        BodyFraming::ToClose => read_to_close(stream, buf, limit).await?,
+        BodyFraming::ToClose => Bytes::from(read_to_close(stream, buf.to_vec(), limit).await?),
     };
     Ok(Buffered {
         body,
@@ -120,7 +158,7 @@ where
     })
 }
 
-fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Vec<u8>> {
+pub(crate) fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Bytes> {
     let len = match head.framing {
         BodyFraming::None => 0,
         BodyFraming::Fixed(len) => usize::try_from(len)
@@ -128,12 +166,19 @@ fn buffered_body(head: &mut H1Head, limit: BodyLimit) -> Option<Vec<u8>> {
             .filter(|len| limit.admit(0, *len).is_ok())?,
         BodyFraming::Chunked | BodyFraming::ToClose => return None,
     };
-    let body = head.initial_body.get(..len)?.to_vec();
+    if head.initial_body.len() < len {
+        return None;
+    }
+    let body = if len == 0 {
+        Bytes::new()
+    } else {
+        head.initial_body.split_to(len).freeze()
+    };
     head.initial_body.clear();
     Some(body)
 }
 
-pub(super) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
+pub(crate) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
     match framing {
         BodyFraming::None => buffered > 0,
         BodyFraming::Fixed(len) => buffered as u64 > len,
@@ -141,6 +186,36 @@ pub(super) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
     }
 }
 
+async fn read_h1_headers_slab<S>(stream: &mut S, buf: &mut BytesMut) -> Result<usize, H1Error>
+where
+    S: AsyncRead + Unpin + ?Sized,
+{
+    loop {
+        match crate::wire::h1::scan_header_end(buf) {
+            crate::wire::h1::HeaderEnd::Found(header_end) => {
+                if header_end + 4 > MAX_H1_HEADER_BYTES {
+                    return Err(headers_too_large());
+                }
+                return Ok(header_end);
+            }
+            crate::wire::h1::HeaderEnd::BareLf => {
+                return Err(malformed("HTTP/1.1 head has a bare LF line ending").into());
+            }
+            crate::wire::h1::HeaderEnd::Incomplete => {}
+        }
+        if buf.len() > MAX_H1_HEADER_BYTES {
+            return Err(headers_too_large());
+        }
+        if buf.capacity() - buf.len() < READ_SLAB_MIN_SPARE {
+            buf.reserve(READ_SLAB_SIZE);
+        }
+        if read::read_limit(stream, buf, READ_SLAB_MIN_SPARE).await? == 0 {
+            return Err(closed("before HTTP/1.1 headers"));
+        }
+    }
+}
+
+#[cfg(feature = "websocket")]
 pub(super) async fn read_h1_headers<S>(stream: &mut S, buf: &mut Vec<u8>) -> Result<usize, H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
@@ -161,14 +236,16 @@ where
         if buf.len() > MAX_H1_HEADER_BYTES {
             return Err(headers_too_large());
         }
-        if read::read_into(stream, buf, 2048).await? == 0 {
+        if read::read_into(stream, buf, 8192).await? == 0 {
             return Err(closed("before HTTP/1.1 headers"));
         }
     }
 }
+const FIXED_READ_CHUNK: usize = 256 * 1024;
+
 pub(super) async fn read_fixed_body<S>(
     stream: &mut S,
-    mut body: Vec<u8>,
+    initial: &[u8],
     len: usize,
     limit: BodyLimit,
 ) -> Result<Vec<u8>, H1Error>
@@ -176,12 +253,11 @@ where
     S: AsyncRead + Unpin + ?Sized,
 {
     limit.admit(0, len).map_err(BodyLimit::error)?;
-    body.reserve(
-        len.saturating_sub(body.len())
-            .min(crate::wire::BODY_RESERVE_CAP),
-    );
+    let take = initial.len().min(len);
+    let cap = len.min(crate::wire::BODY_RESERVE_CAP).max(take);
+    let mut body = Vec::with_capacity(cap);
+    body.extend_from_slice(&initial[..take]);
     read_fixed_into(stream, &mut body, len).await?;
-    body.truncate(len);
     Ok(body)
 }
 
@@ -195,7 +271,7 @@ where
 {
     while body.len() < len {
         let remaining = len - body.len();
-        if read::read_into(stream, body, remaining.min(READ_CHUNK)).await? == 0 {
+        if read::read_into(stream, body, remaining.min(FIXED_READ_CHUNK)).await? == 0 {
             return Err(cut_short());
         }
     }
@@ -235,12 +311,15 @@ where
 
 async fn read_chunked<S>(
     stream: &mut S,
-    mut buf: Vec<u8>,
+    buf: Vec<u8>,
     limit: BodyLimit,
 ) -> Result<(Vec<u8>, http::HeaderMap, bool), H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
 {
+    use bytes::{Buf, BytesMut};
+
+    let mut buf = BytesMut::from(buf.as_slice());
     let mut out = Vec::new();
     let mut chunked = Chunked::new();
     loop {
@@ -251,14 +330,14 @@ where
             }
             Step::Data(n) => {
                 out.extend_from_slice(&buf[..n]);
-                buf.drain(..n);
+                buf.advance(n);
             }
             Step::Done => return Ok((out, chunked.into_trailers(), !buf.is_empty())),
         }
     }
 }
 
-fn headers_too_large() -> H1Error {
+pub(crate) fn headers_too_large() -> H1Error {
     malformed(format!(
         "HTTP/1.1 headers exceed {MAX_H1_HEADER_BYTES} bytes"
     ))

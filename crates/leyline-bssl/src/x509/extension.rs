@@ -177,6 +177,8 @@ impl ExtendedKeyUsage {
         for item in &self.items {
             stack.push(Asn1Object::from_str(item)?)?;
         }
+        // SAFETY: `stack` is a live STACK_OF(ASN1_OBJECT), the structure EXT_KEY_USAGE encodes, and it
+        // outlives the encode call, which does not take ownership.
         unsafe {
             X509Extension::new_internal(Nid::EXT_KEY_USAGE, self.critical, stack.as_ptr().cast())
         }
@@ -329,6 +331,8 @@ impl SubjectAlternativeName {
             stack.push(gn)?;
         }
 
+        // SAFETY: `stack` is a live STACK_OF(GENERAL_NAME), the structure SUBJECT_ALT_NAME encodes, and
+        // it outlives the encode call, which does not take ownership.
         unsafe {
             X509Extension::new_internal(Nid::SUBJECT_ALT_NAME, self.critical, stack.as_ptr().cast())
         }

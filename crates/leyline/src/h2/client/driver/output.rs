@@ -18,7 +18,6 @@ pub(super) struct OutputState {
     stall_ticks: u32,
     stalled: bool,
     deferred: u32,
-    yielded: bool,
 }
 
 impl OutputState {
@@ -30,14 +29,7 @@ impl OutputState {
         written?;
         self.progressed = true;
         self.deferred = 0;
-        self.yielded = false;
         Ok(())
-    }
-
-    pub(super) fn coalesce(&mut self, has_output: bool) -> bool {
-        let first = has_output && !self.yielded;
-        self.yielded |= first;
-        first
     }
 
     pub(super) fn defer(&mut self) {

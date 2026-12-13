@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"leyline-comparison/cmpca"
 	"leyline-comparison/cmpheaders"
 	"leyline-comparison/cmppaced"
 	"leyline-comparison/cmptimeout"
@@ -25,22 +25,7 @@ var h1 = os.Getenv("CMP_PROTO") == "h1"
 var poolSize = 64
 
 func newClient() *http.Client {
-	tlsConfig := &tls.Config{}
-	if caPath := os.Getenv("CMP_CA"); caPath != "" {
-		der, err := os.ReadFile(caPath)
-		if err != nil {
-			panic(err)
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			panic(err)
-		}
-		pool := x509.NewCertPool()
-		pool.AddCert(cert)
-		tlsConfig.RootCAs = pool
-	} else {
-		tlsConfig.InsecureSkipVerify = true
-	}
+	tlsConfig := &tls.Config{RootCAs: cmpca.Pool()}
 	if h1 {
 		protocols := &http.Protocols{}
 		protocols.SetHTTP1(true)

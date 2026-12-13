@@ -292,3 +292,34 @@ async fn a_failure_on_a_replaced_connection_keeps_the_replacement() {
     let pooled = pool.checkout_mux::<crate::h2::client::H2Client>(&key);
     assert!(pooled.is_some_and(|(conn, _)| conn.same(&new)));
 }
+
+#[tokio::test]
+async fn checkout_h1_with_permit_refreshes_last_use_against_eviction() {
+    let idle_timeout = Duration::from_secs(10);
+    let pool = Pool::with_limits(idle_timeout, 64, 8);
+    let key = h1_key("active.test");
+    let (client, _server) = tokio::io::duplex(64);
+    let slot = crate::pool::types::H1Slot::new(Box::new(client));
+    assert!(pool.install_h1(&key, slot, TlsInfo::default()));
+
+    let near_expiry = Instant::now() + idle_timeout - Duration::from_secs(1);
+    let (permit, slot, tls, _) = pool
+        .checkout_h1_with_permit(&key, near_expiry)
+        .expect("entry checked out before idle_timeout");
+
+    let after_original_timeout = near_expiry + Duration::from_secs(5);
+    pool.conns.evict(
+        idle_timeout,
+        pool.config.max_lifetime,
+        after_original_timeout,
+        false,
+    );
+    assert!(
+        !permit.entry().is_detached(),
+        "checkout_h1_with_permit must refresh last_use so an active entry is not detached by evict"
+    );
+    assert!(
+        pool.return_h1_entry(permit.entry(), slot, tls, after_original_timeout),
+        "returning slot to active entry must succeed"
+    );
+}

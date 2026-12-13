@@ -14,24 +14,58 @@ struct FilePatch<'a> {
     hunks: Vec<Hunk<'a>>,
 }
 
-pub(crate) fn apply_file(root: &Path, patch_path: &Path, strip: usize) -> io::Result<()> {
-    let text = fs::read_to_string(patch_path)?;
-    let patches = parse_patch(&text, strip).map_err(|msg| {
+fn parse_file<'a>(
+    patch_path: &Path,
+    text: &'a str,
+    strip: usize,
+) -> io::Result<Vec<FilePatch<'a>>> {
+    parse_patch(text, strip).map_err(|msg| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}: {msg}", patch_path.display()),
         )
-    })?;
-    if patches.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: no file patches found", patch_path.display()),
-        ));
+    })
+}
+
+pub(crate) fn patched_files(patch_path: &Path, strip: usize) -> io::Result<Vec<PathBuf>> {
+    let text = fs::read_to_string(patch_path)?;
+    Ok(parse_file(patch_path, &text, strip)?
+        .into_iter()
+        .map(|p| p.path)
+        .collect())
+}
+
+pub(crate) fn apply_files(root: &Path, patch_paths: &[PathBuf], strip: usize) -> io::Result<()> {
+    let mut backups: Vec<(PathBuf, String)> = Vec::new();
+    let result = (|| -> io::Result<()> {
+        for patch_path in patch_paths {
+            let text = fs::read_to_string(patch_path)?;
+            let patches = parse_file(patch_path, &text, strip)?;
+            if patches.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: no file patches found", patch_path.display()),
+                ));
+            }
+            let mut rendered = Vec::with_capacity(patches.len());
+            for file_patch in patches {
+                rendered.push(render_target(root, patch_path, &file_patch)?);
+            }
+            for (target, orig, out) in rendered {
+                if !backups.iter().any(|(path, _)| path == &target) {
+                    backups.push((target.clone(), orig));
+                }
+                fs::write(&target, out)?;
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for (path, orig) in backups.into_iter().rev() {
+            let _ = fs::write(path, orig);
+        }
     }
-    for file_patch in patches {
-        apply_to_target(root, patch_path, &file_patch)?;
-    }
-    Ok(())
+    result
 }
 
 fn split_lines(raw: &str) -> (&'static str, bool, Vec<String>) {
@@ -47,7 +81,11 @@ fn split_lines(raw: &str) -> (&'static str, bool, Vec<String>) {
     (eol, had_trailing_nl, lines)
 }
 
-fn apply_to_target(root: &Path, patch_path: &Path, file_patch: &FilePatch<'_>) -> io::Result<()> {
+fn render_target(
+    root: &Path,
+    patch_path: &Path,
+    file_patch: &FilePatch<'_>,
+) -> io::Result<(PathBuf, String, String)> {
     let target = root.join(&file_patch.path);
     let raw = fs::read_to_string(&target).map_err(|e| {
         io::Error::new(
@@ -93,7 +131,7 @@ fn apply_to_target(root: &Path, patch_path: &Path, file_patch: &FilePatch<'_>) -
     if had_trailing_nl && !lines.is_empty() {
         out.push_str(eol);
     }
-    fs::write(&target, out)
+    Ok((target, raw, out))
 }
 
 fn find_hunk_pos(lines: &[String], hunk: &Hunk<'_>, delta: isize) -> Option<usize> {
@@ -261,14 +299,14 @@ fn parse_range(part: &str, line_no: usize) -> Result<(usize, usize), String> {
         Some((start, count)) => Ok((
             start
                 .parse()
-                .map_err(|_| format!("line {line_no}: invalid range start '{start}'"))?,
+                .map_err(|e| format!("line {line_no}: invalid range start '{start}': {e}"))?,
             count
                 .parse()
-                .map_err(|_| format!("line {line_no}: invalid range count '{count}'"))?,
+                .map_err(|e| format!("line {line_no}: invalid range count '{count}': {e}"))?,
         )),
         None => Ok((
             part.parse()
-                .map_err(|_| format!("line {line_no}: invalid range '{part}'"))?,
+                .map_err(|e| format!("line {line_no}: invalid range '{part}': {e}"))?,
             1,
         )),
     }

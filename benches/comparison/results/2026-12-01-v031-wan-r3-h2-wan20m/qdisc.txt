@@ -1,0 +1,11 @@
+client side (lwh2715807):
+qdisc netem 800d: root refcnt 33 limit 10000 delay 10ms loss 0.5%
+ Sent 212534584 bytes 2582581 pkt (dropped 12904, overlimits 0 requeues 0) 
+ backlog 972b 18p requeues 0
+server side (leyline-wan-2715807):
+qdisc noqueue 0: dev lo root refcnt 2 
+ Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+qdisc netem 800e: dev lwn2715807 root refcnt 33 limit 10000 delay 10ms loss 0.5%
+ Sent 10407243619 bytes 7024113 pkt (dropped 14780, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0

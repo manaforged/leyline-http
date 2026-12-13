@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/x509"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"leyline-comparison/cmpca"
 	"leyline-comparison/cmpheaders"
 	"leyline-comparison/cmptimeout"
 
@@ -54,23 +54,7 @@ func newClient() tls_client.HttpClient {
 		transport.MaxIdleConns = poolSize
 		transport.MaxIdleConnsPerHost = poolSize
 	}
-	if caPath := os.Getenv("CMP_CA"); caPath != "" {
-		der, err := os.ReadFile(caPath)
-		if err != nil {
-			panic(err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(der) {
-			cert, err := x509.ParseCertificate(der)
-			if err != nil {
-				panic(err)
-			}
-			pool.AddCert(cert)
-		}
-		transport.RootCAs = pool
-	} else {
-		opts = append(opts, tls_client.WithInsecureSkipVerify())
-	}
+	transport.RootCAs = cmpca.Pool()
 	opts = append(opts, tls_client.WithTransportOptions(transport))
 	c, err := tls_client.NewHttpClient(tls_client.NewNoopLogger(), opts...)
 	if err != nil {

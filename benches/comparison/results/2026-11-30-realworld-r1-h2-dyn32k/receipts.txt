@@ -1,0 +1,40 @@
+stop_ref none stop_min_rounds 3 stop_margin 0.05
+date_utc 2026-11-30T00:25:24Z
+kernel 7.0.0-38-generic
+loadavg_before 5.19 4.80 3.75
+loadavg_after 5.54 4.89 3.79
+governor performance
+cpu AMD Ryzen 9 9950X3D 16-Core Processor
+server_cpus any client_cpus any
+server_addr 127.0.0.1:0 netns none link loopback
+leyline_source_hash a8a17a8f8f40407e6976bbf04818b7422ed76b8182cc919b51055a8af3d3ced0
+profile bare
+timeout default
+leyline_chrome bare
+tls matched
+certificate_verification disabled
+ca_sha256 none
+curl-client/Cargo.lock name = "curl-sys" version = "0.4.91+curl-8.22.0"
+h2-client/Cargo.lock name = "h2" version = "0.4.20"
+hyper-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "hyper" version = "1.12.0" -- name = "hyper-util" version = "0.1.21"
+leyline-client/Cargo.lock name = "leyline-http" version = "0.3.1"
+pingora-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "pingora-core" version = "0.9.0"
+reqwest-client/Cargo.lock name = "h2" version = "0.4.20" -- name = "hyper" version = "1.12.0" -- name = "hyper-util" version = "0.1.20" -- name = "reqwest" version = "0.13.5"
+ureq-client/Cargo.lock 
+wreq-client/Cargo.lock name = "wreq" version = "0.16.3"
+go go version go1.27.1 linux/amd64
+node v22.19.0 builtin_undici 6.21.2 undici  axios  got 
+python Python 3.12.3 httpcore==1.0.9 httpx==0.28.1 requests==2.31.0 urllib3==2.0.7 
+java openjdk version "21.0.13.1" 2026-11-17
+okhttp 
+dotnet 
+proto h2
+mode throughput paced_seconds 10
+a8948ec7045a034afea031487d32ddf8022de369ae3e193c1b32ff63d7f1d18b  server
+51354f2ff7e72b9b34b12961c321865a2ad050a9117ad623550cfae12c56d9de  leyline
+4198a03d593af09ffb21d9aa976853a315f4ea68c3abc83651efd52edfd1eb94  leyline-blocking
+004ab19fe4a78c03e4d7e99143a05740b7f378d8057e1cba0fa259f6c473a77f  reqwest
+fe87b0d314e6ec4dce88b3ce8cd8bf33444a94a3200f9ead03a7c4cce0fb4548  hyper
+8fb867cd3be43fdde58f52ab7c379f261c97aa34bef3e6cd73b02a881b7e6edd  h2
+aeb6b3b56f35159c743176d9d274ced3090fd076d87be8cefdc416439074c728  fasthttp
+5c9509f6b287e5a64390e55421602e8a688eefd01f9bcaa894167c9f7b021b64  pingora

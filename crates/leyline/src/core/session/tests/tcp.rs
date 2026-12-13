@@ -90,3 +90,41 @@ async fn each_address_family_keeps_its_own_local_address() {
     };
     assert_eq!(peer.ip(), std::net::IpAddr::from([127, 0, 0, 1]));
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn tcp_busy_poll_warns_and_connects_when_unprivileged() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback socket");
+    let addr = listener.local_addr().expect("listener address");
+    let session = Session::builder()
+        .tcp_busy_poll(std::time::Duration::from_micros(50))
+        .strict_socket_options(false)
+        .build()
+        .expect("session");
+    let stream = session
+        .inner
+        .connector
+        .dialer()
+        .dial("127.0.0.1", addr.port())
+        .await
+        .expect("unprivileged SO_BUSY_POLL should warn and still connect");
+    assert_eq!(stream.peer_addr().expect("peer"), addr);
+}
+
+#[test]
+fn strict_socket_options_maps_only_option_errors_to_config_error() {
+    let strict = crate::net::SocketOptions {
+        strict: true,
+        ..Default::default()
+    };
+    let connect_eperm = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert!(!strict.is_interface_config_error(&connect_eperm));
+    let option_eperm = crate::net::SocketOptions::strict_option_error(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    ));
+    assert!(strict.is_interface_config_error(&option_eperm));
+    let non_strict = crate::net::SocketOptions::default();
+    assert!(!non_strict.is_interface_config_error(&option_eperm));
+}

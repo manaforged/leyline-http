@@ -18,7 +18,7 @@ use crate::wire::ResponseMode;
 use crate::wire::ResponseTiming;
 use crate::wire::TransportResponse;
 use crate::wire::{
-    Failure, RequestHeaders, Scheme, h2_ready, is_idempotent, strip_connection_specific_headers,
+    Failure, RequestHeaders, Scheme, is_idempotent, strip_connection_specific_headers,
 };
 
 use super::connect::{H2Leg, NotH2, checkout_h2, open_h2};
@@ -41,7 +41,7 @@ const STANDARD_METHODS: [&str; 9] = [
     "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "TRACE", "CONNECT",
 ];
 
-fn method_header(method: &Method) -> HeaderStr {
+pub(crate) fn method_header(method: &Method) -> HeaderStr {
     let method = method.as_str();
     STANDARD_METHODS
         .iter()
@@ -72,6 +72,7 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
         response,
         body_limit,
         stale_resend,
+        early_hints,
     } = req;
     if Scheme::of(url) != Some(Scheme::Https) {
         return Err(Error::config("HTTP/2 requires an https:// URL"));
@@ -79,7 +80,7 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
     if !url.has_host() {
         return Err(Error::config("no host in URL"));
     }
-    let headers = if h2_ready(&headers) {
+    let headers = if headers.is_h2_ready() {
         headers
     } else {
         let mut headers = headers.into_vec();
@@ -88,12 +89,10 @@ fn h2_parts(req: Prepared<'_>) -> crate::error::Result<H2Parts<'_>> {
     };
     let (host, port) = crate::wire::host_port(url)?;
     let path = request_target(url);
-    let head = Arc::new(Head::from_url(
-        method_header(method),
-        Arc::clone(url),
-        headers,
-        body_limit,
-    ));
+    let head = Arc::new(
+        Head::from_url(method_header(method), Arc::clone(url), headers, body_limit)
+            .with_early_hints(early_hints),
+    );
     Ok(H2Parts {
         host,
         port,
@@ -133,14 +132,16 @@ impl LegTrace<'_> {
         match leg {
             LegKind::Pooled => trace::connect(self.host, self.port, true, addr),
             LegKind::Fresh => {
-                tracing::Span::current().record("pool.hit", false);
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    tracing::Span::current().record("pool.hit", false);
+                }
             }
         }
         trace::sent(self.host, self.method.as_str(), self.path, self.version);
     }
 
     fn answered(leg: LegKind) {
-        if leg == LegKind::Pooled {
+        if leg == LegKind::Pooled && tracing::enabled!(tracing::Level::DEBUG) {
             tracing::Span::current().record("pool.hit", true);
         }
     }
@@ -188,12 +189,12 @@ where
 
 /// An HTTP/2 exchange, or the HTTP/1.1 answer to its offer.
 pub(crate) enum H2Outcome {
-    Response(Box<TransportResponse>),
+    Response(TransportResponse),
     Http1(NotH2),
 }
 
 impl H2Outcome {
-    pub(crate) fn response(self) -> Result<Box<TransportResponse>, Error> {
+    pub(crate) fn response(self) -> Result<TransportResponse, Error> {
         match self {
             Self::Response(response) => Ok(response),
             Self::Http1(not_h2) => Err(not_h2.error()),
@@ -228,9 +229,15 @@ pub(crate) async fn send_request(
             pool.evict_idle(now);
             opened
         }
-        None => match checkout_h2(pool, connector, h2_config, &mut key, now).await? {
-            H2Leg::Mux(opened) => opened,
-            H2Leg::Http1 { not_h2, .. } => return Ok(H2Outcome::Http1(not_h2)),
+        None => match super::connect::try_checkout_warm_h2(pool, &mut key, now) {
+            Some(opened) => {
+                pool.note_checkout(super::types::Proto::H2, true);
+                opened
+            }
+            None => match Box::pin(checkout_h2(pool, connector, h2_config, &mut key, now)).await? {
+                H2Leg::Mux(opened) => opened,
+                H2Leg::Http1 { not_h2, .. } => return Ok(H2Outcome::Http1(not_h2)),
+            },
         },
     };
     key.lane = opened.lane;
@@ -337,27 +344,30 @@ async fn send_on(
     ))))
 }
 
-pub(super) fn answered(
-    mut resp: Box<TransportResponse>,
+#[inline]
+pub(crate) fn answered(
+    mut resp: TransportResponse,
     host: &str,
     tls: TlsInfo,
     connect_ms: Option<u32>,
     send_started: Instant,
     started: Instant,
-) -> Box<TransportResponse> {
+) -> TransportResponse {
     let answered = Instant::now();
     let waited = answered.saturating_duration_since(send_started);
+    let send_span = ResponseTiming::span(waited);
+    let total_span = if send_started == started {
+        send_span
+    } else {
+        ResponseTiming::span(answered.saturating_duration_since(started))
+    };
     trace::head(host, resp.status.as_u16(), resp.version, &resp.headers);
     resp.tls = Some(tls);
-    resp.timing = ResponseTiming::measured(
-        connect_ms,
-        ResponseTiming::span(waited),
-        ResponseTiming::span(answered.saturating_duration_since(started)),
-    );
+    resp.timing = ResponseTiming::measured(connect_ms, send_span, total_span);
     resp
 }
 
-fn h2_failure(e: &H2Error) -> Failure {
+pub(crate) fn h2_failure(e: &H2Error) -> Failure {
     if matches!(e, H2Error::NotSent) {
         Failure::Unsent
     } else if e.refused() {

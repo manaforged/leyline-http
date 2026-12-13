@@ -20,7 +20,7 @@ pub use body::Body;
 pub(crate) use body::{BodyKind, BoxedStream, Length};
 pub(crate) use failure::Failure;
 pub use fields::Fields;
-pub(crate) use fields::{Seen, text};
+pub(crate) use fields::{Seen, SharedFields, text};
 #[cfg(feature = "http3")]
 pub(crate) use finish::Chunk;
 pub(crate) use finish::{STREAM_CHANNEL_DEPTH, body_channel, has_body, length_mismatch};
@@ -28,7 +28,9 @@ pub(crate) use method::{has_body_by_default, is_idempotent, is_retrieval, is_saf
 pub use mode::{ErrorBudget, ResponseMode};
 pub(crate) use request_headers::{HeaderBlock, RequestHeaders};
 pub(crate) use scheme::{Scheme, authority, host_port};
-pub(crate) use state::{BlockReader, ResponseBlock, ResponseState, is_valid_h2_field};
+pub(crate) use state::{
+    BlockReader, ResponseBlock, ResponseState, is_valid_h2_field_with, is_valid_h2_name,
+};
 pub(crate) use timing::ResponseTiming;
 pub use tls::{TlsFacts, TlsInfo};
 pub(crate) use upload::Upload;
@@ -36,10 +38,29 @@ pub(crate) use upload::Upload;
 /// One request header field as a name and a value.
 pub type HeaderPair = (std::borrow::Cow<'static, str>, crate::header_str::HeaderStr);
 
+pub(crate) type EarlyHints = std::sync::Arc<dyn Fn(&HeaderMap) + Send + Sync>;
+
+pub(crate) fn deliver_early_hints(status: StatusCode, headers: Fields, hook: Option<&EarlyHints>) {
+    if status == StatusCode::EARLY_HINTS
+        && let Some(hook) = hook
+    {
+        let map = headers.into_map();
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(&map)))
+        {
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    drop(payload);
+                },
+            )));
+            tracing::warn!(target: "leyline::early_hints", "early_hints callback panicked");
+        }
+    }
+}
+
 pub(crate) const DEFAULT_MAX_BODY_SIZE: usize = 100 * 1024 * 1024;
 pub(crate) const NO_SIZE_CAP: usize = usize::MAX;
 pub(crate) const DEFAULT_MAX_HEADER_LIST_BYTES: usize = 256 * 1024;
-pub(crate) const BODY_RESERVE_CAP: usize = 64 * 1024;
+pub(crate) const BODY_RESERVE_CAP: usize = 1024 * 1024;
 
 /// The hop-by-hop fields of RFC 9110 section 7.6.1, which never travel past one connection.
 pub(crate) const HOP_BY_HOP: [&str; 6] = [
@@ -50,8 +71,6 @@ pub(crate) const HOP_BY_HOP: [&str; 6] = [
     "transfer-encoding",
     "upgrade",
 ];
-
-const NOT_ON_MUX: [&str; 2] = ["host", "http2-settings"];
 
 pub(crate) fn is_error_status(status: u16) -> bool {
     status >= 400
@@ -121,7 +140,7 @@ impl futures_util::Stream for BodyChannel {
 /// A response body as a transport returns it.
 pub enum TransportBody {
     /// The whole body, read before return.
-    Buffered(Vec<u8>),
+    Buffered(bytes::Bytes),
     /// The body, streamed after the head.
     Streaming(BodyChannel),
 }
@@ -152,8 +171,8 @@ pub struct TransportResponse {
 }
 
 const _: () = assert!(
-    size_of::<TransportResponse>() <= 160,
-    "TransportResponse moves through every response channel; keep it at most 160 bytes"
+    size_of::<TransportResponse>() <= 168,
+    "TransportResponse moves through every response channel; keep it at most 168 bytes"
 );
 
 pub(crate) fn check_framing(headers: &[HeaderPair]) -> Result<()> {
@@ -196,17 +215,38 @@ pub(crate) fn strip_connection_specific_headers(headers: &mut Vec<HeaderPair>) -
     Ok(())
 }
 
+#[inline]
 pub(crate) fn sent_on(version: http::Version, name: &str, value: &str) -> bool {
     if version == http::Version::HTTP_11 {
-        return !name.eq_ignore_ascii_case("priority");
+        return name.len() != 8 || !name.eq_ignore_ascii_case("priority");
     }
-    if name.eq_ignore_ascii_case("te") {
-        return value.eq_ignore_ascii_case("trailers");
+    if !request_allows(name.as_bytes(), value.as_bytes()) {
+        return false;
     }
-    !HOP_BY_HOP
-        .iter()
-        .chain(&NOT_ON_MUX)
-        .any(|field| name.eq_ignore_ascii_case(field))
+    match name.len() {
+        4 => !name.eq_ignore_ascii_case("host"),
+        14 => !name.eq_ignore_ascii_case("http2-settings"),
+        _ => true,
+    }
+}
+
+/// Whether an HTTP/2 or HTTP/3 request may carry a field: RFC 9113 section 8.2.2 allows only `te: trailers` among connection-specific fields.
+#[inline]
+pub(crate) fn request_allows(name: &[u8], value: &[u8]) -> bool {
+    !is_connection_specific(name) || (name.len() == 2 && value == b"trailers")
+}
+
+/// Whether a field name is connection-specific under RFC 9113 section 8.2.2.
+#[inline]
+pub(crate) fn is_connection_specific(name: &[u8]) -> bool {
+    match name.len() {
+        2 => name.eq_ignore_ascii_case(b"te"),
+        7 => name.eq_ignore_ascii_case(b"upgrade"),
+        10 => name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive"),
+        16 => name.eq_ignore_ascii_case(b"proxy-connection"),
+        17 => name.eq_ignore_ascii_case(b"transfer-encoding"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

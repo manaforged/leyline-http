@@ -15,7 +15,7 @@ fingerprint):
 | --- | --- | --- | --- |
 | `Browser::chrome()` / `Browser::default()` | `Chrome158` | Windows | yes |
 | `Browser::edge()` | `Edge158` | Windows | yes |
-| `Browser::opera()` | `Opera140` | Windows | yes |
+| `Browser::opera()` | `Opera141` | Windows | yes |
 | `Browser::brave()` | `Brave158` | Windows | yes |
 | `Browser::firefox()` | `Firefox161` | Windows | yes |
 | `Browser::safari()` | `Safari27` | macOS | yes |

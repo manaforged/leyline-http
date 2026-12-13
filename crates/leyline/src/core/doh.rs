@@ -16,7 +16,7 @@ use crate::net::{EchFuture, ResolveFuture, Resolver, normalize_host};
 use crate::util::lock;
 
 const DNS_MESSAGE: &str = "application/dns-message";
-const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(256).expect("invariant: 256 is nonzero");
 pub(crate) const MAX_DOH_RESPONSE_BYTES: usize = 65_535;
 const MIN_TTL: Duration = Duration::from_secs(1);
 const MAX_TTL: Duration = Duration::from_secs(3600);

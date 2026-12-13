@@ -8,9 +8,9 @@ use crate::wire::Body;
 #[tokio::test]
 async fn command_channel_stores_a_box() {
     let (tx, mut rx) = command_channel(1);
-    let (sink_tx, sink_rx) = tokio::sync::oneshot::channel();
+    let (sink_tx, sink_rx) = crate::h2::client::slot::response_slot();
     tx.send(DriverCommand::SendRequest {
-        head: Arc::new(Head::new(PseudoHeaders::default(), Vec::new())),
+        head: Arc::new(Head::new(PseudoHeaders::default(), Vec::new())).into(),
         body: Body::default(),
         sink: ResponseSink::Buffered(sink_tx),
         slot: None,
@@ -20,10 +20,10 @@ async fn command_channel_stores_a_box() {
     let ResponseSink::Buffered(sink_tx) = rx.try_recv().unwrap().into_sink().unwrap() else {
         panic!("channel returned a different command");
     };
-    if sink_tx.send(Err(H2Error::NotSent)).is_err() {
+    if !sink_tx.send(Err(H2Error::NotSent)) {
         panic!("the response receiver closed");
     }
-    assert!(matches!(sink_rx.await, Ok(Err(H2Error::NotSent))));
+    assert!(matches!(sink_rx.await, Err(H2Error::NotSent)));
 }
 
 fn ping() -> DriverCommand {
@@ -87,4 +87,53 @@ async fn closing_the_driver_side_fails_every_waiting_sender() {
                 .unwrap()
         );
     }
+}
+
+#[test]
+fn deferred_local_drain_wakes_sender_under_backpressure() {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct CountingWaker(AtomicUsize);
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let (tx, mut rx) = command_channel(4);
+    let wakes = Arc::new(CountingWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+
+    for _ in 0..4 {
+        let mut fut = std::pin::pin!(tx.send(ping()));
+        assert!(
+            matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(()))),
+            "queue has room for initial fill"
+        );
+    }
+    rx.try_recv().expect("swap batch into local and pop first");
+
+    let mut blocked = std::pin::pin!(tx.send(ping()));
+    assert!(
+        matches!(blocked.as_mut().poll(&mut cx), Poll::Pending),
+        "sender must park while deferred local decrement has not flushed"
+    );
+    assert_eq!(wakes.0.load(Ordering::Acquire), 0);
+
+    rx.try_recv()
+        .expect("second pop sees waiting sender and flushes deferred sub");
+    assert!(
+        wakes.0.load(Ordering::Acquire) > 0,
+        "flushing deferred decrement must wake the parked sender"
+    );
+    assert!(
+        matches!(blocked.as_mut().poll(&mut cx), Poll::Ready(Ok(()))),
+        "woken sender must complete immediately"
+    );
 }

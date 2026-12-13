@@ -7,16 +7,13 @@ if os.environ.get("CMP_PROTO", "h2") != "h1":
     sys.exit("requests speaks HTTP/1.1 only; set CMP_PROTO=h1")
 
 import requests
-import urllib3
 from requests.adapters import HTTPAdapter
 
 from harness import EXPECTED, POOL, arg, ca_path, connections, headers, is_equiv, print_equiv, report, url
 
 NAME = "requests"
-VERIFY = ca_path() or False
+VERIFY = ca_path()
 HEADERS = headers()
-if not VERIFY:
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 def build():

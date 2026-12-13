@@ -307,3 +307,78 @@ async fn ssl_stream_and_record_stream_roundtrip_multi_record_payloads() {
         assert_eq!(received, expected, "{mode:?} server->client");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ktls_stream_direct_rekey_over_32_updates_and_ulp_verified() {
+    use std::os::fd::AsRawFd;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let acceptor = server_acceptor(SslVersion::TLS1_3, false);
+    let connector = client_connector(SslVersion::TLS1_3);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server_task = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        let mut tls = accept(&acceptor, sock).await.expect("server handshake");
+        for i in 0..35u8 {
+            leyline_bssl::records::request_key_update(tls.ssl_mut(), true)
+                .expect("queue KeyUpdate");
+            tls.write_all(&[i; 64]).await.expect("server write");
+            tls.flush().await.expect("server flush");
+            let mut reply = [0u8; 4];
+            tls.read_exact(&mut reply).await.expect("server read");
+            assert_eq!(reply, [i, i ^ 0x55, i ^ 0xaa, 0xff]);
+        }
+        tls.shutdown().await.expect("server shutdown");
+    });
+
+    let sock = TcpStream::connect(addr).await.expect("connect");
+    let config = connector.configure().expect("configure");
+    let ssl_stream = connect(config, "localhost", sock)
+        .await
+        .expect("client handshake");
+    let mut ktls = match ssl_stream.into_ktls() {
+        Ok(stream) => stream,
+        Err(Ok(_fallback)) => {
+            eprintln!("skipping direct kTLS test: Linux kernel tls ULP unavailable");
+            return;
+        }
+        Err(Err(err)) => panic!("kTLS installation failed after TX install: {err}"),
+    };
+
+    let fd = ktls.get_ref().as_raw_fd();
+    let mut ulp = [0u8; 16];
+    let mut len = ulp.len() as libc::socklen_t;
+    // SAFETY: `fd` is a valid TCP socket and `ulp` has `len` writable bytes.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            31,
+            ulp.as_mut_ptr().cast::<libc::c_void>(),
+            &raw mut len,
+        )
+    };
+    assert_eq!(rc, 0, "getsockopt(TCP_ULP) must succeed on KtlsStream");
+    assert!(
+        ulp.starts_with(b"tls\0"),
+        "expected TCP_ULP == \"tls\", got {:?}",
+        &ulp[..len as usize]
+    );
+
+    for i in 0..35u8 {
+        let mut buf = [0u8; 64];
+        ktls.read_exact(&mut buf).await.expect("client read");
+        assert_eq!(buf, [i; 64]);
+        ktls.write_all(&[i, i ^ 0x55, i ^ 0xaa, 0xff])
+            .await
+            .expect("client write");
+        ktls.flush().await.expect("client flush");
+    }
+    let mut eof = [0u8; 8];
+    assert_eq!(ktls.read(&mut eof).await.expect("clean EOF"), 0);
+    ktls.shutdown().await.expect("client shutdown");
+    server_task.await.expect("server task");
+}

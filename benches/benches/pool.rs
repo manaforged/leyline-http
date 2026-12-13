@@ -220,7 +220,7 @@ async fn send(
         std::borrow::Cow<'static, str>,
         leyline::internals::h2::HeaderStr,
     )>,
-) -> Box<TransportResponse> {
+) -> TransportResponse {
     handle
         .send_shared(
             Arc::new(Head::new(pseudo, headers)),

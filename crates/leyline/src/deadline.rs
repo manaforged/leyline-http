@@ -124,6 +124,10 @@ impl Deadline {
         Ok(())
     }
 
+    pub(crate) fn has_response_header(&self) -> bool {
+        self.response_header.is_some()
+    }
+
     pub(crate) fn read(&self) -> Option<Duration> {
         self.read
     }

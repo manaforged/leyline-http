@@ -14,6 +14,7 @@ Every target starts with `leyline`.
 | `leyline::session` | `Protocol::Race` HTTP/3 fallback and proxy-skip debug events |
 | `leyline::env_proxy::cgi` | An `HTTP_PROXY` value skipped by the CGI httpoxy guard |
 | `leyline::pool` | Connection pool events |
+| `leyline::cores` | Linux `run_per_core` CPU pinning warnings |
 | `leyline::socket` | Unsupported `SessionBuilder` or `TcpProfile` socket option warnings |
 | `leyline::tls::trust` | Loading and checking the trust store |
 | `leyline::h2`, `leyline::h2::flood_guard` | HTTP/2 connection events and flood protection |

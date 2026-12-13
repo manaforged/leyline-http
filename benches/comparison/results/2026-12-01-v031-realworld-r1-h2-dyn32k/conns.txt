@@ -1,0 +1,5 @@
+dyn32k leyline 8
+dyn32k pingora 28
+dyn32k h2 8
+dyn32k hyper 8
+dyn32k reqwest 8

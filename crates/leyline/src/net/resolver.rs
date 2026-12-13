@@ -1,10 +1,78 @@
 use std::future::Future;
+use std::hash::BuildHasher;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use foldhash::fast::FixedState;
+use lru::LruCache;
 
 use crate::util::coalesce::Coalesce;
+use crate::util::lock;
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(30);
+const DNS_SHARDS: usize = 16;
+const DNS_SHARD_CAP: NonZeroUsize = match NonZeroUsize::new(64) {
+    Some(n) => n,
+    None => NonZeroUsize::MIN,
+};
+
+type DnsEntry = (Arc<[SocketAddr]>, Instant);
+type DnsShardMap = Mutex<LruCache<(String, u16), DnsEntry>>;
+
+#[repr(align(128))]
+struct DnsShard(DnsShardMap);
+
+struct DnsCache {
+    shards: [DnsShard; DNS_SHARDS],
+}
+
+impl DnsCache {
+    fn new() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| {
+                let mut map = LruCache::unbounded();
+                map.resize(DNS_SHARD_CAP);
+                DnsShard(Mutex::new(map))
+            }),
+        }
+    }
+
+    fn shard(&self, host: &str, port: u16) -> &DnsShardMap {
+        let idx = FixedState::with_seed(0).hash_one((host, port)) as usize & (DNS_SHARDS - 1);
+        &self.shards[idx].0
+    }
+
+    fn get(&self, host: &str, port: u16) -> Option<Vec<SocketAddr>> {
+        let now = Instant::now();
+        let mut guard = lock(self.shard(host, port));
+        let key = (host.to_owned(), port);
+        if let Some((addrs, expires)) = guard.get(&key) {
+            if now < *expires {
+                return Some(addrs.to_vec());
+            }
+            guard.pop(&key);
+        }
+        None
+    }
+
+    fn insert(&self, host: String, port: u16, addrs: &[SocketAddr]) {
+        if addrs.is_empty() {
+            return;
+        }
+        let expires = Instant::now() + DNS_CACHE_TTL;
+        let shard = self.shard(&host, port);
+        lock(shard).put((host, port), (Arc::from(addrs), expires));
+    }
+}
+
+fn system_dns_cache() -> &'static DnsCache {
+    static CACHE: OnceLock<DnsCache> = OnceLock::new();
+    CACHE.get_or_init(DnsCache::new)
+}
 
 pub(crate) type ResolveFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, io::Error>> + Send + 'a>>;
@@ -39,14 +107,19 @@ impl Resolver for SystemResolver {
             let addr = SocketAddr::new(ip, port);
             return Box::pin(async move { Ok(vec![addr]) });
         }
+        if let Some(cached) = system_dns_cache().get(host, port) {
+            return Box::pin(async move { Ok(cached) });
+        }
         let host = host.to_owned();
         Box::pin(async move {
             let addr = format!("{host}:{port}");
-            tokio::task::spawn_blocking(move || {
+            let resolved = tokio::task::spawn_blocking(move || {
                 addr.to_socket_addrs().map(|it| it.collect::<Vec<_>>())
             })
             .await
-            .map_err(io::Error::other)?
+            .map_err(io::Error::other)??;
+            system_dns_cache().insert(host, port, &resolved);
+            Ok(resolved)
         })
     }
 }

@@ -1,0 +1,13 @@
+
+open-loop cells: latency from the scheduled send time when the worker was behind it (coordinated omission), else from the send; first second left out; CPU per request at the same offered rate; medians over runs and rounds; lower is better
+
+cdyn8k   lib                 rate achieved   p50_us   p99_us  p999_us cpu_us/req  rss_MiB rounds
+         leyline            10000    1.000       59      123      284      18.03     16.9      3
+         h2                 10000    1.000       66      139      172      23.20      8.3      3
+         hyper              10000    1.000       77      139      168      27.64      9.4      3
+         reqwest            10000    1.000       87      164      208      39.35     10.7      3
+
+open-loop paired ratio, leyline over rival (same run, same round); 95% t-interval on log ratio; below 1 means leyline is lower
+cdyn8k   leyline           vs h2         p99 0.890 [0.770, 1.028] tie; CPU/req 0.778 [0.768, 0.789] less CPU; single-run, 3 rounds
+cdyn8k   leyline           vs hyper      p99 0.893 [0.830, 0.962] lower; CPU/req 0.653 [0.636, 0.670] less CPU; single-run, 3 rounds
+cdyn8k   leyline           vs reqwest    p99 0.750 [0.648, 0.869] lower; CPU/req 0.459 [0.451, 0.467] less CPU; single-run, 3 rounds

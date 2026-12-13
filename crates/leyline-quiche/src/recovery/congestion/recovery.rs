@@ -212,7 +212,9 @@ impl RecoveryEpoch {
             }
         }
 
-        self.drain_acked_and_lost_packets(now - rtt_stats.rtt());
+        if let Some(loss_thresh) = now.checked_sub(rtt_stats.rtt()) {
+            self.drain_acked_and_lost_packets(loss_thresh);
+        }
 
         Ok(AckedDetectionResult {
             acked_bytes,
@@ -238,7 +240,7 @@ impl RecoveryEpoch {
         let largest_acked = self.largest_acked_packet.unwrap_or(0);
 
         // Packets sent before this time are deemed lost.
-        let lost_send_time = now.checked_sub(loss_delay).unwrap();
+        let lost_send_time = now.checked_sub(loss_delay);
 
         let mut lost_packets = 0;
         let mut lost_bytes = 0;
@@ -256,7 +258,8 @@ impl RecoveryEpoch {
 
         for unacked in unacked_iter {
             // Mark packet as lost, or set time when it should be marked.
-            if unacked.time_sent <= lost_send_time || largest_acked >= unacked.pkt_num + pkt_thresh
+            if lost_send_time.is_some_and(|t| unacked.time_sent <= t)
+                || largest_acked >= unacked.pkt_num + pkt_thresh
             {
                 self.lost_frames_ack.extend(unacked.frames.drain(..));
 
@@ -561,7 +564,9 @@ impl LegacyRecovery {
         self.bytes_in_flight
             .saturating_subtract(loss.pmtud_lost_bytes, now);
 
-        self.epochs[epoch].drain_acked_and_lost_packets(now - self.rtt_stats.rtt());
+        if let Some(loss_thresh) = now.checked_sub(self.rtt_stats.rtt()) {
+            self.epochs[epoch].drain_acked_and_lost_packets(loss_thresh);
+        }
 
         self.congestion.lost_count += loss.lost_packets;
 
@@ -708,7 +713,10 @@ impl RecoveryOps for LegacyRecovery {
             return Ok(OnAckReceivedOutcome::default());
         }
 
-        let largest_newly_acked = self.newly_acked.last().unwrap();
+        let largest_newly_acked = self
+            .newly_acked
+            .last()
+            .expect("invariant: newly_acked.is_empty() returned early above");
 
         // Update `largest_acked_packet` based on the validated `newly_acked`
         // value.
@@ -746,7 +754,9 @@ impl RecoveryOps for LegacyRecovery {
 
         self.set_loss_detection_timer(handshake_status, now);
 
-        self.epochs[epoch].drain_acked_and_lost_packets(now - self.rtt_stats.rtt());
+        if let Some(loss_thresh) = now.checked_sub(self.rtt_stats.rtt()) {
+            self.epochs[epoch].drain_acked_and_lost_packets(loss_thresh);
+        }
 
         Ok(OnAckReceivedOutcome {
             lost_packets,

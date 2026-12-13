@@ -11,7 +11,6 @@ use crate::core::saved::{ConnectionState, StateParts};
 use crate::core::session::Session;
 use crate::deadline::Deadline;
 use crate::error::{BodyLimit, Result};
-use crate::util::lock;
 use crate::util::since_epoch;
 use crate::wire::Fields;
 use crate::wire::{ResponseMode, TransportResponse};
@@ -51,7 +50,7 @@ impl Session {
             alt_svc: self.inner.pool.alt_svc_entries(),
             #[cfg(not(feature = "http3"))]
             alt_svc: Vec::new(),
-            hsts: lock(&self.inner.hsts).export(now),
+            hsts: self.inner.hsts.export(now),
         })
     }
 
@@ -67,7 +66,7 @@ impl Session {
             .import(&parts.tls_sessions, since_epoch(now).as_secs());
         #[cfg(feature = "http3")]
         self.inner.pool.restore_alt_svc(&parts.alt_svc);
-        lock(&self.inner.hsts).import(&parts.hsts, now);
+        self.inner.hsts.import(&parts.hsts, now);
     }
 
     pub(super) fn note_hsts(&self, url: &Url, resp_headers: &http::HeaderMap) {
@@ -82,16 +81,14 @@ impl Session {
             .filter_map(|v| v.to_str().ok())
             .collect();
         if !values.is_empty() {
-            lock(&self.inner.hsts).note(url, &values, SystemTime::now());
+            self.inner.hsts.note(url, &values, SystemTime::now());
         }
     }
 
     pub(crate) fn hsts_upgrade(&self, url: &Arc<Url>) -> Arc<Url> {
-        if !crate::core::hsts::HstsStore::applies(url) {
-            return Arc::clone(url);
-        }
-        lock(&self.inner.hsts)
-            .upgrade(url, SystemTime::now())
+        self.inner
+            .hsts
+            .upgrade(url)
             .map_or_else(|| Arc::clone(url), Arc::new)
     }
 
@@ -118,9 +115,81 @@ impl Session {
         }
     }
 
-    pub(super) async fn assemble_response(
+    pub(super) fn record_response_headers_target(
         &self,
-        leg: Box<TransportResponse>,
+        leg: &TransportResponse,
+        target: &crate::core::into_url::TargetUrl,
+    ) {
+        let seen = leg.headers.seen();
+        if seen.cookies || seen.hsts || seen.alt_svc {
+            self.record_response_headers(leg, &target.to_url());
+        }
+    }
+
+    pub(super) fn record_response_headers(&self, leg: &TransportResponse, url: &Url) {
+        let seen = leg.headers.seen();
+        if seen.cookies {
+            self.store_cookies(leg.headers.map(), url);
+        }
+        if seen.hsts {
+            self.note_hsts(url, leg.headers.map());
+        }
+        #[cfg(feature = "http3")]
+        if seen.alt_svc {
+            self.note_alt_svc(url, leg.headers.map());
+        }
+        #[cfg(not(feature = "http3"))]
+        let _ = seen.alt_svc;
+    }
+
+    #[inline]
+    pub(super) fn assemble_fast_response(
+        &self,
+        leg: TransportResponse,
+        url: crate::core::into_url::TargetUrl,
+        rules: BodyRules,
+        deadline: &Deadline,
+    ) -> Result<Response> {
+        let TransportResponse {
+            status,
+            headers,
+            trailers,
+            body,
+            version,
+            tls,
+            timing: leg_timing,
+        } = leg;
+        let (body, headers) = self.finalize_sync_body(body, headers, false, &rules, deadline)?;
+        let mut timing = crate::wire::ResponseTiming::accumulator();
+        timing.add_leg(&leg_timing);
+        let extras = trailers.map(|trailers| {
+            Box::new(crate::core::response::ResponseExtras {
+                trailers: Some(trailers),
+                ..Default::default()
+            })
+        });
+        let mut response = Response::from_parts(crate::core::response::Parts {
+            status,
+            headers,
+            body,
+            url,
+            url_cache: std::sync::OnceLock::new(),
+            version,
+            tls,
+            compression: rules,
+            timing,
+            attempts: 1,
+            extras,
+        });
+        if let Some(block) = self.inner.inputs.block_rules.check(&response) {
+            response.set_block(block);
+        }
+        Ok(response)
+    }
+
+    pub(super) fn assemble_sync_response(
+        &self,
+        leg: TransportResponse,
         journey: Journey,
         audit_headers: Vec<(String, String)>,
         response: ResponseMode,
@@ -135,43 +204,161 @@ impl Session {
             version,
             tls,
             ..
-        } = *leg;
+        } = leg;
+        let keep_stream = response.keeps_stream(status.as_u16());
+        let (body, headers) =
+            self.finalize_sync_body(body, headers, keep_stream, &rules, deadline)?;
+        Ok(self.build_response(
+            status,
+            headers,
+            trailers,
+            body,
+            version,
+            tls,
+            journey,
+            audit_headers,
+            rules,
+        ))
+    }
+
+    #[cold]
+    pub(super) async fn assemble_streaming_buffered(
+        &self,
+        leg: TransportResponse,
+        journey: Journey,
+        audit_headers: Vec<(String, String)>,
+        rules: BodyRules,
+        deadline: &Deadline,
+    ) -> Result<Response> {
+        let TransportResponse {
+            status,
+            headers,
+            trailers,
+            body,
+            version,
+            tls,
+            ..
+        } = leg;
+        let crate::wire::TransportBody::Streaming(channel) = body else {
+            unreachable!("caller checked Streaming body");
+        };
         let (body, headers) = self
-            .finalize_response_body(
-                body,
-                headers,
-                response.keeps_stream(status.as_u16()),
-                &rules,
-                deadline,
-            )
+            .buffer_streaming_body(channel, headers, &rules, deadline)
             .await?;
+        Ok(self.build_response(
+            status,
+            headers,
+            trailers,
+            body,
+            version,
+            tls,
+            journey,
+            audit_headers,
+            rules,
+        ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "flat response fields on the sync fast path"
+    )]
+    fn build_response(
+        &self,
+        status: http::StatusCode,
+        headers: Fields,
+        trailers: Option<Box<http::HeaderMap>>,
+        body: crate::core::response::ResponseBody,
+        version: http::Version,
+        tls: Option<crate::wire::TlsInfo>,
+        journey: Journey,
+        mut audit_headers: Vec<(String, String)>,
+        rules: BodyRules,
+    ) -> Response {
         let audited = self.inner.audit_tls.is_some();
-        let mut audit_headers = audit_headers;
-        audit_headers.retain(|(name, value)| crate::wire::sent_on(version, name, value));
+        if !audit_headers.is_empty() {
+            audit_headers.retain(|(name, value)| crate::wire::sent_on(version, name, value));
+        }
+        let has_extras =
+            trailers.is_some() || !journey.chain.is_empty() || !audit_headers.is_empty() || audited;
+        let extras = has_extras.then(|| {
+            Box::new(crate::core::response::ResponseExtras {
+                trailers,
+                redirect_chain: journey.chain,
+                request_headers: audit_headers,
+                request_method: audited.then_some(journey.method),
+                audit_tls: self.inner.audit_tls.clone(),
+                ..Default::default()
+            })
+        });
         let mut response = Response::from_parts(crate::core::response::Parts {
             status,
             headers,
             body,
-            url: journey.url,
-            redirect_chain: journey.chain,
+            url: journey.url.into(),
+            url_cache: std::sync::OnceLock::new(),
             version,
-            trailers,
-            request_headers: audit_headers,
             tls,
-            request_method: audited.then_some(journey.method),
-            audit_tls: self.inner.audit_tls.clone(),
-            audit_cache: std::sync::OnceLock::new(),
             compression: rules,
             timing: journey.timing,
             attempts: 1,
-            proxy: None,
-            block: None,
+            extras,
         });
-        response.parts.block = self.inner.inputs.block_rules.check(&response);
-        Ok(response)
+        if let Some(block) = self.inner.inputs.block_rules.check(&response) {
+            response.set_block(block);
+        }
+        response
     }
 
-    pub(super) async fn finalize_response_body(
+    #[cold]
+    async fn buffer_streaming_body(
+        &self,
+        channel: crate::wire::BodyChannel,
+        resp_headers: Fields,
+        rules: &BodyRules,
+        deadline: &Deadline,
+    ) -> Result<(crate::core::response::ResponseBody, Fields)> {
+        let mut bs = crate::core::body_stream::BodyStream::from(channel);
+        bs.set_read_timeout(deadline.read());
+        bs.set_body_timeout(deadline.body());
+        let (buf, resp_headers) = buffer_and_strip(bs, resp_headers.into_map(), rules).await?;
+        Ok((
+            crate::core::response::ResponseBody::Buffered(bytes::Bytes::from(buf)),
+            resp_headers.into(),
+        ))
+    }
+
+    #[inline]
+    fn finalize_sync_body(
+        &self,
+        resp_body_shape: crate::wire::TransportBody,
+        resp_headers: Fields,
+        keep_stream: bool,
+        rules: &BodyRules,
+        deadline: &Deadline,
+    ) -> Result<(crate::core::response::ResponseBody, Fields)> {
+        if let crate::wire::TransportBody::Buffered(buf) = resp_body_shape {
+            BodyLimit::session(rules.max_body_size)
+                .admit(0, buf.len())
+                .map_err(BodyLimit::error)?;
+            if !keep_stream && !resp_headers.seen().encoded {
+                return Ok((
+                    crate::core::response::ResponseBody::Buffered(buf),
+                    resp_headers,
+                ));
+            }
+            return self.finalize_sync_body_slow(
+                crate::wire::TransportBody::Buffered(buf),
+                resp_headers,
+                keep_stream,
+                rules,
+                deadline,
+            );
+        }
+        self.finalize_sync_body_slow(resp_body_shape, resp_headers, keep_stream, rules, deadline)
+    }
+
+    #[cold]
+    fn finalize_sync_body_slow(
         &self,
         resp_body_shape: crate::wire::TransportBody,
         resp_headers: Fields,
@@ -180,7 +367,7 @@ impl Session {
         deadline: &Deadline,
     ) -> Result<(crate::core::response::ResponseBody, Fields)> {
         Ok(match resp_body_shape {
-            crate::wire::TransportBody::Streaming(channel) if keep_stream => {
+            crate::wire::TransportBody::Streaming(channel) => {
                 let mut bs = Box::new(crate::core::body_stream::BodyStream::from(channel));
                 bs.set_read_timeout(deadline.read());
                 bs.set_body_timeout(deadline.body());
@@ -191,40 +378,20 @@ impl Session {
                     resp_headers,
                 )
             }
-            crate::wire::TransportBody::Streaming(channel) => {
-                let mut bs = crate::core::body_stream::BodyStream::from(channel);
-                bs.set_read_timeout(deadline.read());
-                bs.set_body_timeout(deadline.body());
-                let (buf, resp_headers) =
-                    Box::pin(buffer_and_strip(bs, resp_headers.into_map(), rules)).await?;
-                (
-                    crate::core::response::ResponseBody::Buffered(buf),
-                    resp_headers.into(),
-                )
-            }
             crate::wire::TransportBody::Buffered(buf) => {
-                BodyLimit::session(rules.max_body_size)
-                    .admit(0, buf.len())
-                    .map_err(BodyLimit::error)?;
                 if keep_stream {
-                    let mut bs =
-                        crate::core::body_stream::BodyStream::from_bytes(bytes::Bytes::from(buf));
+                    let mut bs = crate::core::body_stream::BodyStream::from_bytes(buf);
                     bs.stop_on(&self.inner.shutdown);
                     bs.watch_end();
                     (
                         crate::core::response::ResponseBody::Streaming(Box::new(bs)),
                         resp_headers,
                     )
-                } else if !resp_headers.seen().encoded {
-                    (
-                        crate::core::response::ResponseBody::Buffered(buf),
-                        resp_headers,
-                    )
                 } else {
                     let (buf, resp_headers) =
-                        decompress_and_strip(buf, resp_headers.into_map(), rules)?;
+                        decompress_and_strip(buf.to_vec(), resp_headers.into_map(), rules)?;
                     (
-                        crate::core::response::ResponseBody::Buffered(buf),
+                        crate::core::response::ResponseBody::Buffered(bytes::Bytes::from(buf)),
                         resp_headers.into(),
                     )
                 }

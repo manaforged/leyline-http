@@ -20,7 +20,7 @@ use super::config::Io;
 use super::h1::H1Io;
 use super::liveness::{Probe, confirm};
 use super::pool::{OriginFlag, Pool};
-use super::types::{Counter, H1Slot, Opened, PoolKey, Proto};
+use super::types::{H1Slot, Opened, PoolKey, Proto};
 use crate::profile::Carrier;
 use crate::wire::{TlsFacts, TlsInfo};
 
@@ -140,13 +140,14 @@ async fn open_fresh_h2(
         .await
         .map_err(Error::from)?;
     let tls = tls_info(&tls_stream);
+    let quickack = connector.dialer().tcp_quickack();
     if !tls_stream.is_h2() {
         let not_h2 = NotH2::of(tls_stream.alpn.as_deref());
-        park_h1(&pool, key, tls_stream, tls.clone())?;
+        park_h1(&pool, key, tls_stream, tls.clone(), quickack)?;
         return Ok((H2Dial::Http1(not_h2), tls));
     }
 
-    let (handle, tls) = start_h2(&pool, key, tls_stream, tls, h2_config).await?;
+    let (handle, tls) = start_h2(&pool, key, tls_stream, tls, h2_config, quickack).await?;
     Ok((H2Dial::Mux(handle), tls))
 }
 
@@ -157,10 +158,83 @@ pub(crate) async fn start_h2(
     tls_stream: TlsStream,
     tls: TlsInfo,
     h2_config: H2Config,
+    quickack: bool,
 ) -> Result<(H2Client, TlsInfo), Error> {
-    let handle = crate::h2::start(tls_stream.stream, h2_config).await?;
+    #[cfg(target_os = "linux")]
+    let handle = if quickack && let Some(fd) = tls_stream.stream.quickack_fd() {
+        crate::h2::start(
+            crate::net::QuickAckStream::new(tls_stream.stream, fd),
+            h2_config,
+        )
+        .await?
+    } else {
+        crate::h2::start(tls_stream.stream, h2_config).await?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let handle = {
+        let _ = quickack;
+        crate::h2::start(tls_stream.stream, h2_config).await?
+    };
     pool.forget(OriginFlag::H1Only, &key.host, key.port, key.proxy.as_ref());
     Ok(pool.install_mux(key, handle, tls))
+}
+
+pub(crate) trait QuickAckFd {
+    fn quickack_fd(&self) -> Option<i32>;
+}
+
+impl QuickAckFd for TlsIo {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            self.raw_fd()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+impl QuickAckFd for crate::net::BlockingTcp {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            Some(self.raw_fd())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+impl QuickAckFd for tokio::net::TcpStream {
+    fn quickack_fd(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            Some(self.as_raw_fd())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+/// Wraps an H1 stream with Linux `TCP_QUICKACK` re-arming when enabled and an fd is available.
+pub(crate) fn box_h1_io<S>(io: S, quickack: bool) -> Box<dyn H1Io>
+where
+    S: H1Io + QuickAckFd + 'static,
+{
+    #[cfg(target_os = "linux")]
+    if quickack && let Some(fd) = io.quickack_fd() {
+        return Box::new(crate::net::QuickAckStream::new(io, fd));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (io.quickack_fd(), quickack);
+    Box::new(io)
 }
 
 /// Boxes a stream for HTTP/1.1, on blocking IO when the pool uses it and no proxy carries the stream.
@@ -168,15 +242,17 @@ pub(crate) fn h1_io(
     pool: &Pool,
     proxy: Option<&crate::net::ProxyUrl>,
     tls_stream: TlsStream,
+    quickack: bool,
 ) -> std::io::Result<Box<dyn H1Io>> {
     let io = match (pool.io(), proxy) {
         (Io::Blocking(wait), None) => tls_stream.stream.blocking(wait)?,
         _ => tls_stream.stream,
     };
-    Ok(Box::new(io))
+    Ok(box_h1_io(io, quickack))
 }
 
 pub(crate) fn tls_info(tls_stream: &TlsStream) -> TlsInfo {
+    trace::tcp_fd(tls_stream.stream.quickack_fd());
     TlsInfo::from(TlsFacts {
         peer_cert_der: tls_stream.peer_cert_der.clone(),
         version: tls_stream.tls_version.clone(),
@@ -190,6 +266,8 @@ pub(crate) fn remote_addr(io: &TlsIo) -> Option<std::net::SocketAddr> {
     match io {
         TlsIo::Boring(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Records(stream) => stream.get_ref().peer_addr().ok(),
+        #[cfg(target_os = "linux")]
+        TlsIo::Ktls(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Blocking(stream) => stream.get_ref().peer_addr().ok(),
         TlsIo::Nested(stream) => remote_addr(stream.get_ref()),
         #[cfg(unix)]
@@ -197,11 +275,16 @@ pub(crate) fn remote_addr(io: &TlsIo) -> Option<std::net::SocketAddr> {
     }
 }
 
-fn park_h1(pool: &Pool, key: PoolKey, tls_stream: TlsStream, tls: TlsInfo) -> std::io::Result<()> {
-    let io = h1_io(pool, key.proxy.as_ref(), tls_stream)?;
+fn park_h1(
+    pool: &Pool,
+    key: PoolKey,
+    tls_stream: TlsStream,
+    tls: TlsInfo,
+    quickack: bool,
+) -> std::io::Result<()> {
+    let io = h1_io(pool, key.proxy.as_ref(), tls_stream, quickack)?;
     pool.remember(OriginFlag::H1Only, &key.host, key.port, key.proxy.as_ref());
-    pool.park_h1(&key.h1_key(), H1Slot::new(io), tls);
-    pool.note(Counter::Installs);
+    pool.install_h1(&key.h1_key(), H1Slot::new(io), tls);
     Ok(())
 }
 
@@ -247,6 +330,86 @@ pub(super) async fn checkout_h2_opened(
         .map(Some)
 }
 
+pub(crate) fn try_checkout_warm_h2(
+    pool: &Pool,
+    key: &mut PoolKey,
+    now: Instant,
+) -> Option<Opened<H2Client>> {
+    pool.evict_idle(now);
+    let lanes = pool.h2_lanes();
+    let start = if lanes > 1 {
+        (crate::util::thread_ticket() % usize::from(lanes)) as u8
+    } else {
+        0
+    };
+    key.lane = start;
+    struct CachedH2 {
+        pool_id: u64,
+        epoch: u64,
+        key: PoolKey,
+        conn: crate::h2::client::WeakH2Client,
+        tls: TlsInfo,
+        last_touch: Instant,
+    }
+    thread_local! {
+        static LAST_H2: std::cell::RefCell<[Option<CachedH2>; 8]> =
+            const { std::cell::RefCell::new([const { None }; 8]) };
+    }
+    let pool_id = pool.pool_id();
+    let epoch = pool.pool_gen();
+    let idx = ((pool_id as usize) ^ (start as usize)) & 7;
+    let touch_window = pool
+        .config()
+        .h2_ping_after_idle
+        .unwrap_or(std::time::Duration::from_secs(1))
+        .min(pool.config().idle_timeout)
+        .min(std::time::Duration::from_secs(1));
+    if pool.config().max_lifetime.is_none()
+        && let Some((conn, tls)) = LAST_H2.with_borrow(|slots| {
+            let c = slots[idx].as_ref()?;
+            if c.pool_id == pool_id
+                && c.epoch == epoch
+                && c.key == *key
+                && now.saturating_duration_since(c.last_touch) < touch_window
+            {
+                let conn = c.conn.upgrade()?;
+                if !conn.is_closed() && !conn.has_unanswered_timeout() {
+                    return Some((conn, c.tls.clone()));
+                }
+            }
+            None
+        })
+    {
+        let slot = if lanes > 1 {
+            Some(conn.reserve()?)
+        } else {
+            None
+        };
+        return Some(Opened::pooled((conn, tls)).on_lane(start).with_slot(slot));
+    }
+    if let Some((conn, tls)) = super::liveness::checkout_warm_h2(pool, key, now) {
+        let slot = if lanes > 1 {
+            Some(conn.reserve()?)
+        } else {
+            None
+        };
+        if pool.config().max_lifetime.is_none() {
+            LAST_H2.with_borrow_mut(|slots| {
+                slots[idx] = Some(CachedH2 {
+                    pool_id,
+                    epoch,
+                    key: key.clone(),
+                    conn: conn.downgrade(),
+                    tls: tls.clone(),
+                    last_touch: now,
+                });
+            });
+        }
+        return Some(Opened::pooled((conn, tls)).on_lane(start).with_slot(slot));
+    }
+    None
+}
+
 pub(crate) async fn checkout_h2(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
@@ -254,7 +417,11 @@ pub(crate) async fn checkout_h2(
     key: &mut PoolKey,
     now: Instant,
 ) -> Result<H2Leg, Error> {
-    let leg = pick_h2_lane(pool, connector, h2_config, key, now).await;
+    if let Some(opened) = try_checkout_warm_h2(pool, key, now) {
+        pool.note_checkout(Proto::H2, true);
+        return Ok(H2Leg::Mux(opened));
+    }
+    let leg = Box::pin(pick_h2_lane(pool, connector, h2_config, key, now)).await;
     let reused = matches!(&leg, Ok(H2Leg::Mux(opened)) if opened.connect_ms.is_none());
     pool.note_checkout(Proto::H2, reused);
     leg
@@ -322,6 +489,42 @@ async fn scan_lanes(
     now: Instant,
     lanes: u8,
 ) -> ControlFlow<Opened<H2Client>, Scan> {
+    if lanes > 1 {
+        thread_local! {
+            static LANE_CURSOR: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+        }
+        let start = LANE_CURSOR.with(|c| {
+            let cur = c.get() % lanes;
+            c.set(cur.wrapping_add(1));
+            cur
+        });
+        key.lane = start;
+        if let Some(hit) = checkout_live_h2(pool, key, now).await {
+            if let Some(slot) = hit.0.reserve() {
+                return ControlFlow::Break(opened(hit).on_lane(start).with_slot(Some(slot)));
+            }
+            let mut least: Option<(Pooled, u8)> = Some((hit, start));
+            let mut missing = None;
+            for offset in 1..lanes {
+                let lane = (start + offset) % lanes;
+                key.lane = lane;
+                let Some(hit) = checkout_live_h2(pool, key, now).await else {
+                    missing.get_or_insert(lane);
+                    break;
+                };
+                if let Some(slot) = hit.0.reserve() {
+                    return ControlFlow::Break(opened(hit).on_lane(lane).with_slot(Some(slot)));
+                }
+                if least
+                    .as_ref()
+                    .is_none_or(|(l, _)| hit.0.load() < l.0.load())
+                {
+                    least = Some((hit, lane));
+                }
+            }
+            return ControlFlow::Continue((least, missing));
+        }
+    }
     let mut least: Option<(Pooled, u8)> = None;
     let mut missing = None;
     for lane in 0..lanes {

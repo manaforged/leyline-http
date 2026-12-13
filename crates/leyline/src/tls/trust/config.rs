@@ -18,6 +18,7 @@ pub struct Tls {
     pub(crate) accept_invalid_hostnames: bool,
     pub(crate) ech_config_list: Option<Vec<u8>>,
     pub(crate) auto_ech: bool,
+    pub(crate) ktls: bool,
     pub(crate) min_tls_version: TlsVersion,
 }
 
@@ -39,6 +40,7 @@ impl std::fmt::Debug for Tls {
                 &self.ech_config_list.as_ref().map(Vec::len),
             )
             .field("auto_ech", &self.auto_ech)
+            .field("ktls", &self.ktls)
             .field("min_tls_version", &self.min_tls_version)
             .finish()
     }
@@ -57,12 +59,18 @@ impl Default for Tls {
             accept_invalid_hostnames: false,
             ech_config_list: None,
             auto_ech: false,
+            ktls: false,
             min_tls_version: TlsVersion::Tls10,
         }
     }
 }
 
 impl Tls {
+    /// Enables Linux kernel TLS (`SOL_TLS`) offload for TLS 1.3 connections, falling back to userspace records when unavailable.
+    pub fn ktls(mut self, enabled: bool) -> Self {
+        self.ktls = enabled;
+        self
+    }
     /// Returns the default settings: environment and system roots on, TLS 1.0 minimum.
     pub fn new() -> Self {
         Self::default()

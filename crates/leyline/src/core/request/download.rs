@@ -73,7 +73,7 @@ impl RequestBuilder {
             .as_deref_mut()
             .and_then(|b| b.download.take())
             .unwrap_or_default();
-        let key = self.prepare_download()?;
+        let (key, legacy_key) = self.prepare_download()?;
         let target = path.as_ref().to_path_buf();
         let retry = self.draft.carry.take_retry_policy(&self.session);
         self.draft.carry.overrides_mut().retry_policy = Some(crate::core::retry::Retry::unset());
@@ -83,7 +83,7 @@ impl RequestBuilder {
             deadline.check()?;
             let result = self
                 .next_transfer()
-                .transfer_to(target.clone(), key, options.clone())
+                .transfer_to(target.clone(), key, legacy_key, options.clone())
                 .await;
             let failed = match result {
                 Ok(written) => return Ok(written),
@@ -121,11 +121,12 @@ impl RequestBuilder {
         mut self,
         target: std::path::PathBuf,
         key: [u8; 32],
+        legacy_key: Option<[u8; 32]>,
         options: Box<Download>,
     ) -> std::result::Result<u64, TransferFailure> {
         let resume = options.resume;
         let partial = Arc::new(
-            atomic::blocking(move |_| Partial::open(target, key, resume))
+            atomic::blocking(move |_| Partial::open(target, key, legacy_key, resume))
                 .await
                 .map_err(TransferFailure::Error)?,
         );
@@ -204,7 +205,7 @@ impl RequestBuilder {
             .map_err(TransferFailure::Error)
     }
 
-    fn prepare_download(&mut self) -> Result<[u8; 32]> {
+    fn prepare_download(&mut self) -> Result<([u8; 32], Option<[u8; 32]>)> {
         if self.draft.method != Method::GET
             || self.draft.body.len_hint() != Some(0)
             || self.draft.headers.get(header::RANGE.as_str()).is_some()
@@ -224,7 +225,7 @@ impl RequestBuilder {
             .draft
             .url()
             .expect("invariant: download prepares its URL");
-        self.session.download_key(url, &self.draft.headers)
+        self.session.download_keys(&url, &self.draft.headers)
     }
 
     fn resume_headers(&mut self, metadata: Option<&Metadata>) -> Result<()> {

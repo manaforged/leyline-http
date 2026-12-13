@@ -76,8 +76,11 @@ pub enum Algorithm {
 impl Algorithm {
     fn get_evp_digest(self) -> *const EVP_MD {
         match self {
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_MD.
             Algorithm::AES128_GCM => unsafe { EVP_sha256() },
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_MD.
             Algorithm::AES256_GCM => unsafe { EVP_sha384() },
+            // SAFETY: takes no arguments and returns a pointer to a static EVP_MD.
             Algorithm::ChaCha20_Poly1305 => unsafe { EVP_sha256() },
         }
     }
@@ -585,6 +588,8 @@ pub fn verify_slices_are_equal(a: &[u8], b: &[u8]) -> Result<()> {
         return Err(Error::CryptoFail);
     }
 
+    // SAFETY: a.len() == b.len() is checked above, so both pointers have a.len()
+    // readable bytes.
     let rc = unsafe { CRYPTO_memcmp(a.as_ptr(), b.as_ptr(), a.len()) };
 
     if rc == 0 {
