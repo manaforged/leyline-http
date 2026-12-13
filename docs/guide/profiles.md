@@ -13,9 +13,9 @@ fingerprint):
 
 | Helper | Current variant | Default platform | HTTP/3 `Race` |
 | --- | --- | --- | --- |
-| `Browser::chrome()` / `Browser::default()` | `Chrome158` | Windows | yes |
-| `Browser::edge()` | `Edge158` | Windows | yes |
-| `Browser::opera()` | `Opera141` | Windows | yes |
+| `Browser::chrome()` / `Browser::default()` | `Chrome159` | Windows | yes |
+| `Browser::edge()` | `Edge159` | Windows | yes |
+| `Browser::opera()` | `Opera142` | Windows | yes |
 | `Browser::brave()` | `Brave159` | Windows | yes |
 | `Browser::firefox()` | `Firefox162` | Windows | yes |
 | `Browser::safari()` | `Safari27` | macOS | yes |

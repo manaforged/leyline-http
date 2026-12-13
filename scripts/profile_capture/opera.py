@@ -5,7 +5,7 @@ import tomllib
 
 from .binaries import major_of, numeric_key, opera_linux
 from .chrome import dump_chrome
-from .config import BRANDS, OPERA, PEET_URL, ROOT
+from .config import BRANDS, OPERA, PEET_URL, PROFILES, ROOT
 from .docs import TABLE, add_browser_id, write_profiles
 from .net import http_text
 from .toml_text import add_list_item
@@ -42,6 +42,8 @@ def fill_opera(dry: bool) -> list[tuple[str, int, str]]:
     brand = ua_major(OPERA["ua_brand"], agent, source)
     if brand != major_of(ver):
         raise SystemExit(f"{source}: user agent {agent!r} names {OPERA['brand']} {brand}")
+    if not (PROFILES / "chrome" / f"{chromium}.toml").exists():
+        raise SystemExit(f"{source}: needs Chrome {chromium} profile before adding {OPERA['brand']} {brand}")
     section = f"{OPERA['brand']}.versions"
     text = add_list_item(BRANDS.read_text(), section, f'"{chromium}"', OPERA["brand_version"].format(major=brand))
     BRANDS.write_text(text)
