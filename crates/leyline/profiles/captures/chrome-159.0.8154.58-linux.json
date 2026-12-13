@@ -1,0 +1,300 @@
+{
+  "donate": "Please consider donating to keep this API running. Visit https://tls.peet.ws",
+  "http_version": "h2",
+  "method": "GET",
+  "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  "tls": {
+    "ciphers": [
+      "TLS_GREASE (0x9A9A)",
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_RSA_WITH_AES_256_CBC_SHA"
+    ],
+    "extensions": [
+      {
+        "name": "TLS_GREASE (0x3a3a)"
+      },
+      {
+        "name": "psk_key_exchange_modes (45)",
+        "PSK_Key_Exchange_Mode": "PSK with (EC)DHE key establishment (psk_dhe_ke) (1)"
+      },
+      {
+        "name": "supported_groups (10)",
+        "supported_groups": [
+          "TLS_GREASE (0xbaba)",
+          "X25519MLKEM768 (4588)",
+          "X25519 (29)",
+          "P-256 (23)",
+          "P-384 (24)"
+        ]
+      },
+      {
+        "name": "server_name (0)",
+        "server_name": "tls.peet.ws"
+      },
+      {
+        "name": "status_request (5)",
+        "status_request": {
+          "certificate_status_type": "OSCP (1)",
+          "responder_id_list_length": 0,
+          "request_extensions_length": 0
+        }
+      },
+      {
+        "name": "key_share (51)",
+        "shared_keys": [
+          {
+            "TLS_GREASE (0xbaba)": "00"
+          },
+          {
+            "X25519MLKEM768 (4588)": "a87b743c789756902d88722f20688726c65b829034155617f9952fe65bcce6c703d3c714391b0dfda145a846b08de45db7e8befc692527c07727a3010a7715da524bd9535e7234cabc2c8a100ac0ab72535a2547a8e5bd8790372de393115c3775952db3d016601331704aa523e615944067cfc668d375c5d88c0ce6c64ec3c906b5808fab25935279a1102153b3768883c37ded6b503bf4c44ba55862a203f57bcadfa60e0db7ba0323b29ee685ccd94c586424f3564f93c17c77326143d40b30f8827cc551be728fc0e637cc118f1b5cad46b4c20f3538abf927f01832d7f691a376644c271d101b16be84426bc883d6263235a3afb08873b7f228e15b3b7c331b9dc9107432079df77a15ec8d454b50bfcb6709180e9ff1b46047801ec611ac49b0355a348da418ec97c33f305ba999575eaa669e4649ff7a34b8512f03cc5d0e704fe1cca48f8308bc531ef47419d5abb8067c552118b7be2822ba3498e5702d81bcb7d5374eed4960a7465b466185ca2009ebc16dd52403781c78c32b3bcc8906f9f0081d428dcfca156a2c8fd5e8b22aec7af19770aff005d7b92c22578f0d074c2e8c46d330ad1636adb310c862056483286c6246aae9ab086a2ab1fb22836ccb736706cd21d85b1634994cc5462d301b32e42e63164c4b5b2a31270185e686f22ccadf6794737341a8ac3e610babab45b04eac7f9ba70d5e1cbfc94ca88bf833088690b14901dbda96281922bb7522dca5280e057fa4258b80163919435e3ab18e6a987ba203bc70783a53f16aece26d6e5b1c3387871ca540f61ab98fdb02b37c3f43fb8a3485406bdc9a4cb398eaf3c79c4636d4f40add95916c315310ec24d95cad38345f7b7361f0d1818d1262ae2c72047768d45580ab3b2ebc415b3631c37ad688a9987f18e185b16aa51328206a767fb92bcfb248c762f7a0dd7944722180ad0933cc34973f26b94a896c3c81ad34821bf196011702452020c07c682f05c4aa4e374b15babde7d23c09962f560a287adca4656c2a3231aee03b962c833af31915498cab531ccee4f479acd932d8d0cc647823ac44437f509feaa4bcce99889f707a034b0342953fbdeca1bbc524cb321d4d7729b9bc1c8d80911cd203d204bf485bcf3ef26f69236d42b6bb14f1c7dc1357e340126a38191869cd51958013876fdd059ac84a337f3c77a67954a084b4cfd22f82795008597ddb540ede4cc5f56c54ea9cb6e02285ae43ad7bb764cf533c22e2044ad7cd2c74bc3fe0af1c9552e99bcd645556c8fa912d05b4c24914c8d320aa689091701e0753c499215ab0a69cb0d97b659386bfeb211f34057c7aaedad40a4268607fbb296fe20e54313da366caed719d4856829147bffe4a0d4f8389c3547cd956969db344baba843a351db9bb01ce9bb4161c3b67679b34b70f3fd06e21a995d389acbad3b6e74914be13025308628656b84cb107464b6b7828830f107f1c5232a9267673227fe23265ee6588d25c201218a9f3aa2d72fa59292b9b3b6b16642524c750b6248b587b722be95cbdc5c30642c592be4709ddfc1121f661b9c9aedc484c37bc5883e21d56ba18dee5848097bd3a28009f8411b523a45f45ad8d65a202657648bd2943ab69a8178144a716a1ab05896c83db9d9fa38390e371fdbe3946d00744f0476810164b82124cf9af9509f5fe10bf9bf23d62fcd297d71a49bedaac4f"
+          },
+          {
+            "X25519 (29)": "fb2370d75ac7f7a1d1b410109c76c3868afcc16ad4a575d3960fc79d8b616f41"
+          }
+        ]
+      },
+      {
+        "name": "signature_algorithms (13)",
+        "signature_algorithms": [
+          "0xfafa",
+          "0x904",
+          "0x905",
+          "0x906",
+          "ecdsa_secp256r1_sha256",
+          "rsa_pss_rsae_sha256",
+          "rsa_pkcs1_sha256",
+          "ecdsa_secp384r1_sha384",
+          "rsa_pss_rsae_sha384",
+          "rsa_pkcs1_sha384",
+          "rsa_pss_rsae_sha512",
+          "rsa_pkcs1_sha512"
+        ]
+      },
+      {
+        "name": "session_ticket (35)",
+        "data": ""
+      },
+      {
+        "name": "signed_certificate_timestamp (18)"
+      },
+      {
+        "name": "application_layer_protocol_negotiation (16)",
+        "protocols": [
+          "h2",
+          "http/1.1"
+        ]
+      },
+      {
+        "name": "trust_anchors (51764)",
+        "trust_anchors": [
+          "44947.2.1",
+          "44947.2.6",
+          "44947.2.13",
+          "44947.2.14",
+          "44947.2.15",
+          "44947.2.18",
+          "44947.2.19",
+          "44947.2.20",
+          "52580.200109.1.7",
+          "52580.200109.1.8",
+          "52580.200109.1.9",
+          "52580.200109.1.10",
+          "52580.200109.1.11",
+          "52580.200109.1.12",
+          "52580.200109.1.13",
+          "52580.200109.1.18",
+          "52580.200109.1.19",
+          "11129.9.1",
+          "11129.9.4",
+          "11129.9.5",
+          "11129.9.6",
+          "11129.9.7",
+          "11129.9.8",
+          "11129.9.10",
+          "11129.9.11",
+          "11129.9.12",
+          "11129.9.13",
+          "11129.9.15"
+        ]
+      },
+      {
+        "name": "extensionEncryptedClientHello (boringssl) (65037)",
+        "type": "outer (0)",
+        "kdf": "HKDF-SHA256 (1)",
+        "aead": "AES-128-GCM (1)",
+        "config_id": 134,
+        "enc": "adb9be8878b19dccad14716f11f304893a3936582811b859893a06c198d53f32",
+        "payload_length": 240
+      },
+      {
+        "name": "extended_master_secret (23)",
+        "master_secret_data": "",
+        "extended_master_secret_data": ""
+      },
+      {
+        "name": "supported_versions (43)",
+        "versions": [
+          "TLS_GREASE (0x2a2a)",
+          "TLS 1.3",
+          "TLS 1.2"
+        ]
+      },
+      {
+        "name": "application_settings (17613)",
+        "protocols": [
+          "h2"
+        ]
+      },
+      {
+        "name": "ec_point_formats (11)",
+        "elliptic_curves_point_formats": [
+          "0x00"
+        ]
+      },
+      {
+        "name": "extensionRenegotiationInfo (boringssl) (65281)",
+        "data": "00"
+      },
+      {
+        "name": "compress_certificate (27)",
+        "algorithms": [
+          "brotli (2)"
+        ]
+      },
+      {
+        "name": "TLS_GREASE (0xfafa)"
+      }
+    ],
+    "tls_version_record": "771",
+    "tls_version_negotiated": "772",
+    "ja3": "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53,45-10-0-5-51-13-35-18-16-51764-65037-23-43-17613-11-65281-27,4588-29-23-24,0",
+    "ja3_hash": "5758838afeea7970550694123fe5666c",
+    "ja4": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+    "ja4_r": "t13d1517h2_002f,0035,009c,009d,1301,1302,1303,c013,c014,c02b,c02c,c02f,c030,cca8,cca9_0005,000a,000b,000d,0012,0017,001b,0023,002b,002d,0033,44cd,ca34,fe0d,ff01_0904,0905,0906,0403,0804,0401,0503,0805,0501,0806,0601",
+    "peetprint": "GREASE-772-771|2-1.1|GREASE-4588-29-23-24|GREASE-2308-2309-2310-1027-2052-1025-1283-2053-1281-2054-1537|1|2|GREASE-4865-4866-4867-49195-49199-49196-49200-52393-52392-49171-49172-156-157-47-53|0-10-11-13-16-17613-18-23-27-35-43-45-5-51-51764-65037-65281-GREASE-GREASE",
+    "peetprint_hash": "fc97c1cdfb1409c9a9326c1b726d1dee",
+    "client_random": "ef5026e24e027040c3abd5da7ab2a225e6473426f8cfe86c48acf4d2192779d9",
+    "session_id": "5dbb14e2e8f69303249da1aec157f8ec1aadd3307c541fdde5f1e9ce5709bae6"
+  },
+  "http2": {
+    "akamai_fingerprint": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+    "akamai_fingerprint_hash": "52d84b11737d980aef856699f885ca86",
+    "sent_frames": [
+      {
+        "frame_type": "SETTINGS",
+        "length": 24,
+        "settings": [
+          "HEADER_TABLE_SIZE = 65536",
+          "ENABLE_PUSH = 0",
+          "INITIAL_WINDOW_SIZE = 6291456",
+          "MAX_HEADER_LIST_SIZE = 262144"
+        ]
+      },
+      {
+        "frame_type": "WINDOW_UPDATE",
+        "length": 4,
+        "increment": 15663105
+      },
+      {
+        "frame_type": "HEADERS",
+        "stream_id": 1,
+        "length": 458,
+        "headers": [
+          ":method: GET",
+          ":authority: tls.peet.ws",
+          ":scheme: https",
+          ":path: /api/all",
+          "sec-ch-ua: \"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+          "sec-ch-ua-mobile: ?0",
+          "sec-ch-ua-platform: \"Linux\"",
+          "upgrade-insecure-requests: 1",
+          "user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+          "accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+          "sec-fetch-site: none",
+          "sec-fetch-mode: navigate",
+          "sec-fetch-user: ?1",
+          "sec-fetch-dest: document",
+          "accept-encoding: gzip, deflate, br, zstd",
+          "accept-language: en-US,en;q=0.9",
+          "priority: u=0, i"
+        ],
+        "flags": [
+          "EndStream (0x1)",
+          "EndHeaders (0x4)",
+          "Priority (0x20)"
+        ],
+        "priority": {
+          "weight": 256,
+          "depends_on": 0,
+          "exclusive": 1
+        }
+      }
+    ]
+  },
+  "tcpip": {
+    "cap_length": 693,
+    "dst_port": 443,
+    "src_port": 41984,
+    "ip": {
+      "id": 25167,
+      "tos": 40,
+      "ttl": 48,
+      "ip_version": 4,
+      "dst_ip": "205.185.123.167",
+      "src_ip": ""
+    },
+    "tcp": {
+      "ack": 2917016606,
+      "checksum": 46029,
+      "seq": 921731331,
+      "window": 63
+    },
+    "tcp_syn": {
+      "ip_version": 4,
+      "src_ip": "",
+      "dst_ip": "205.185.123.167",
+      "src_port": 41984,
+      "dst_port": 443,
+      "ttl": 48,
+      "ip_id": 25164,
+      "df": true,
+      "ecn": false,
+      "window": 64240,
+      "mss": 1400,
+      "window_scale": 10,
+      "sack_permitted": true,
+      "timestamps": true,
+      "options": [
+        "mss",
+        "sackOK",
+        "timestamp",
+        "nop",
+        "wscale"
+      ],
+      "options_raw": "020405780402080a150f6322000000000103030a",
+      "option_order": "mss,sackOK,timestamp,nop,wscale",
+      "payload_len": 0,
+      "packet_len": 60
+    },
+    "p0f": "4:48+?:0:1400:64240,10:mss,sok,ts,nop,ws:df,id+:0"
+  },
+  "timing": {
+    "tcp_handshake_rtt_ms": 48.853,
+    "tcp_min_rtt_ms": 42.428,
+    "tls_rtt_ms": 45.044,
+    "proxy_suspected": false
+  }
+}

@@ -147,6 +147,11 @@ def browser_id_row(text: str, variant: str) -> str:
     return text.rstrip("\n") + f"\n{variant} = {max(ids.values(), default=-1) + 1}\n"
 
 
+def follow_chromium_brands() -> list[str]:
+    brands = tomllib.loads(BRANDS.read_text())
+    return [name for name, cfg in brands.items() if isinstance(cfg, dict) and cfg.get("follow_chromium")]
+
+
 def add_browser_id(variant: str) -> list[str]:
     return [str(BROWSER_IDS.relative_to(ROOT))] if update(BROWSER_IDS, lambda t: browser_id_row(t, variant)) else []
 
@@ -170,7 +175,11 @@ def document(family: str, major: int, previous: int, captured: str, phrase: str,
             if qpack
             else f"add a QPACK golden row for {family}-{major} to {QPACK_GOLDEN.relative_to(ROOT)}"
         )
-    changed += add_browser_id(f"{FAMILIES[family]['label']}{major}")
+    variants = [f"{brand}{major}" for brand in follow_chromium_brands()] if family == "chrome" else [f"{FAMILIES[family]['label']}{major}"]
+    for variant in variants:
+        for path in add_browser_id(variant):
+            if path not in changed:
+                changed.append(path)
     if write_profiles():
         changed.append(str(TABLE.relative_to(ROOT)))
     if update(CHANGELOG, lambda t: changelog_entry(t, family, major, version, phrase)):
