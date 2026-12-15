@@ -78,6 +78,7 @@ pub struct SessionBuilder {
     default_headers: Vec<(String, String)>,
     pub(in crate::core::session) credential: Option<Credential>,
     refresh_token: Option<bearer::Callback>,
+    #[cfg(feature = "cache")]
     cache: usize,
     http_identity: Option<Browser>,
     pub(in crate::core::session) tls_trust: Tls,
@@ -124,6 +125,7 @@ impl SessionBuilder {
             default_headers: Vec::new(),
             credential: None,
             refresh_token: None,
+            #[cfg(feature = "cache")]
             cache: 0,
             http_identity: None,
             tls_trust: Tls::default(),
@@ -161,6 +163,7 @@ impl SessionBuilder {
     }
 
     /// Enables a private in-memory HTTP cache with a byte budget; `None` or zero disables caching, which is the default.
+    #[cfg(feature = "cache")]
     pub fn cache(mut self, bytes: impl Into<Option<usize>>) -> Self {
         self.cache = bytes.into().unwrap_or(0);
         self

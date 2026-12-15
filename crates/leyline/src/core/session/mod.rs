@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod builder;
+#[cfg(feature = "cache")]
 mod cache;
 mod execute;
 mod guard;
@@ -101,6 +102,20 @@ pub(super) type AutosaveWriter = (
     tokio::task::JoinHandle<()>,
 );
 
+impl Session {
+    #[inline]
+    pub(in crate::core::session) fn has_cache(&self) -> bool {
+        #[cfg(feature = "cache")]
+        {
+            self.inner.cache.is_some()
+        }
+        #[cfg(not(feature = "cache"))]
+        {
+            false
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionInner {
     browser: Option<Browser>,
@@ -113,6 +128,7 @@ pub(crate) struct SessionInner {
     accept_language: HeaderStr,
     header_order: Option<Vec<String>>,
     default_headers: Vec<(String, HeaderStr)>,
+    #[cfg(feature = "cache")]
     cache: Option<Arc<cache::Cache>>,
     proxy_shown: Option<url::Url>,
     connector: FingerprintConnector,

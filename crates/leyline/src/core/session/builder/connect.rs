@@ -63,9 +63,12 @@ impl PoolInputs<'_> {
             .tls(trust)
             .proxy(proxy)
             .cookies(None)
-            .cache(None)
             .max_body_size(MAX_DOH_RESPONSE_BYTES)
             .redirect(Redirect::none());
+        #[cfg(feature = "cache")]
+        {
+            builder = builder.cache(None);
+        }
         let mut socket = self.socket.clone();
         #[cfg(unix)]
         {

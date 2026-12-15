@@ -12,6 +12,7 @@ system trust-store loading, streaming bodies, SSE, and `Session::robots`
 
 | Feature | Default | What it changes |
 | --- | --- | --- |
+| `cache` | yes | Adds `SessionBuilder::cache` and `Session::clear_cache` (RFC 9111 in-memory HTTP cache). Pulls in `http-cache-semantics`. |
 | `charset` | yes | Adds `encoding_rs`. Without it, `Response::text` decodes lossy UTF-8 and ignores the `Content-Type` charset. |
 | `compression-gzip` | yes | gzip bodies and the zlib certificate decompressor. Pulls in `flate2`. |
 | `compression-brotli` | yes | Brotli bodies and the Brotli certificate decompressor. Pulls in `brotli`. |

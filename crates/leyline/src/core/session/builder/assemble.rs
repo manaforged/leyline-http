@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::profile::preset::{HeaderContext, HeaderPlan};
 use crate::tls::FingerprintConnector;
 
+#[cfg(feature = "cache")]
 use super::super::cache::Cache;
 use super::super::{Session, SessionInner};
 use super::SessionBuilder;
@@ -52,6 +53,7 @@ impl SessionBuilder {
                     )
                 })
                 .collect(),
+            #[cfg(feature = "cache")]
             cache: (self.cache > 0).then(|| Arc::new(Cache::new(self.cache))),
             proxy_shown: self.proxy_config.shown_url(),
             connector,

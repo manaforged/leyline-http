@@ -210,7 +210,7 @@ thread_local! {
 
 impl Session {
     pub(super) fn can_use_fast_path(&self, attempt: &Draft) -> bool {
-        self.inner.cache.is_none()
+        !self.has_cache()
             && self.proxy_pool().is_none()
             && attempt.carry.proxy().is_none()
             && self.inner.inputs.credential.is_none()
@@ -453,7 +453,7 @@ impl Session {
         pre: Option<Box<Journey>>,
     ) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> {
         let session = self.clone();
-        let direct = self.inner.cache.is_none() && self.proxy_pool().is_none();
+        let direct = !self.has_cache() && self.proxy_pool().is_none();
         if direct && protocol == Protocol::Http2 {
             Box::pin(async move { session.execute_inner::<H2DirectMode>(attempt, pre).await })
         } else if direct && protocol == Protocol::Http1 {

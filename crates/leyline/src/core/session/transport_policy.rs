@@ -109,15 +109,22 @@ impl Session {
         if let Err(err) = self.check_https_only(req.url) {
             return Either::Left(std::future::ready(Err(err)));
         }
-        Either::Right(match &self.inner.cache {
-            Some(cache) if protocol == self.inner.inputs.protocol_policy => Either::Left(
-                Either::Left(Box::pin(self.send_cached(req, cache, protocol))),
-            ),
-            Some(cache) if !crate::wire::is_safe(req.method) => Either::Left(Either::Right(
-                Box::pin(self.send_invalidating(req, cache, protocol)),
-            )),
-            _ => Either::Right(self.send_transport(req, protocol)),
-        })
+        #[cfg(feature = "cache")]
+        {
+            Either::Right(match &self.inner.cache {
+                Some(cache) if protocol == self.inner.inputs.protocol_policy => Either::Left(
+                    Either::Left(Box::pin(self.send_cached(req, cache, protocol))),
+                ),
+                Some(cache) if !crate::wire::is_safe(req.method) => Either::Left(Either::Right(
+                    Box::pin(self.send_invalidating(req, cache, protocol)),
+                )),
+                _ => Either::Right(self.send_transport(req, protocol)),
+            })
+        }
+        #[cfg(not(feature = "cache"))]
+        {
+            Either::Right(self.send_transport(req, protocol))
+        }
     }
 
     pub(super) async fn send_transport(

@@ -42,6 +42,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = [
+    "cache",
     "charset",
     "compression-gzip",
     "compression-brotli",
@@ -52,6 +53,8 @@ default = [
     "http3",
     "html",
 ]
+# Private in-memory RFC 9111 HTTP cache (SessionBuilder::cache, Session::clear_cache).
+cache = ["dep:http-cache-semantics"]
 # Charset-aware response-body text decoding (Content-Type charset + BOM, via
 # encoding_rs). Off → Response::text falls back to UTF-8 lossy.
 charset = ["dep:encoding_rs"]
@@ -76,7 +79,7 @@ html = ["multipart"]
 full = ["default", "tower", "socks"]
 
 [dependencies]
-http-cache-semantics = { version = "2.1.1", default-features = false }
+http-cache-semantics = { version = "2.1.1", default-features = false, optional = true }
 # External deps absorbed from sub-crates
 # -- from leyline-quiche (external BSD-2 fork, stays as path dep)
 leyline-quiche = { workspace = true, optional = true }

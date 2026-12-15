@@ -34,6 +34,7 @@ impl ResponseTiming {
         }
     }
 
+    #[cfg(feature = "cache")]
     pub(crate) fn cached(self) -> Self {
         Self {
             from_cache: true,
