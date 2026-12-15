@@ -68,51 +68,190 @@ impl SendMode for H2DirectMode {
     }
 }
 
+enum HopProxy {
+    Unresolved,
+    Direct,
+    Proxy(Box<crate::net::ProxyUrl>),
+}
+
+impl HopProxy {
+    fn from_first_hop(first_hop: Option<Option<crate::net::ProxyUrl>>) -> Self {
+        match first_hop {
+            None => Self::Unresolved,
+            Some(None) => Self::Direct,
+            Some(Some(p)) => Self::Proxy(Box::new(p)),
+        }
+    }
+
+    fn as_deref(&self) -> Option<&crate::net::ProxyUrl> {
+        match self {
+            Self::Proxy(p) => Some(p.as_ref()),
+            Self::Direct | Self::Unresolved => None,
+        }
+    }
+}
+
 impl Session {
+    fn init_journey(
+        &self,
+        attempt: &mut DraftBox,
+        pre: Option<Box<Journey>>,
+    ) -> (Journey, HopProxy, Option<Box<DigestLeg>>) {
+        if let Some(journey) = pre {
+            return (*journey, HopProxy::Unresolved, None);
+        }
+        let overrides = attempt.carry.overrides.as_deref_mut();
+        let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
+            Some(o) => (
+                o.first_hop.take(),
+                o.initiator.take(),
+                o.trusted_origin.take(),
+                o.digest_auth.take(),
+            ),
+            None => (None, None, None, None),
+        };
+        let url = attempt
+            .url
+            .take()
+            .expect("invariant: send stores the prepared URL before the attempt")
+            .into_url();
+        let extra_headers = std::mem::take(&mut attempt.headers);
+        let journey = Journey::begin(
+            self.hsts_upgrade(&url),
+            attempt.method.clone(),
+            std::mem::take(&mut attempt.body),
+            (!extra_headers.is_empty()).then_some(extra_headers),
+            initiator,
+            self.session_referer(),
+        )
+        .trusting(trusted_origin);
+        let digest = digest_auth.map(|auth| {
+            Box::new(DigestLeg::new(
+                auth,
+                std::sync::Arc::clone(&self.inner.digest_nonces),
+            ))
+        });
+        (journey, HopProxy::from_first_hop(first_hop), digest)
+    }
+
+    fn resolve_hop_proxy<'a>(
+        &self,
+        hop_proxy: &'a mut HopProxy,
+        hop_leased: &mut Option<Box<crate::core::proxy_pool::Leased>>,
+        url: &Url,
+        request_proxy: Option<&crate::core::config::Proxy>,
+        answered: bool,
+    ) -> Result<Option<&'a crate::net::ProxyUrl>> {
+        if matches!(hop_proxy, HopProxy::Unresolved) {
+            let chosen = if request_proxy.is_none()
+                && let Some(pool) = self.proxy_pool()
+                && let Some(leased) = pool
+                    .acquire_session(self, url, None)
+                    .map_err(leg_error(answered))?
+            {
+                let p = leased
+                    .session
+                    .proxy_for(url, Some(leased.lease.config()))
+                    .map_err(leg_error(answered))?
+                    .map(std::borrow::Cow::into_owned);
+                *hop_leased = Some(Box::new(leased));
+                p
+            } else {
+                self.proxy_for(url, request_proxy)
+                    .map_err(leg_error(answered))?
+                    .map(std::borrow::Cow::into_owned)
+            };
+            *hop_proxy = match chosen {
+                Some(p) => HopProxy::Proxy(Box::new(p)),
+                None => HopProxy::Direct,
+            };
+        }
+        Ok(hop_proxy.as_deref())
+    }
+
+    fn record_hop_result(
+        leg_session: &Session,
+        hop_leased: Option<&crate::core::proxy_pool::Leased>,
+        proxy: Option<&crate::net::ProxyUrl>,
+        leg: Result<crate::wire::TransportResponse>,
+    ) -> Result<crate::wire::TransportResponse> {
+        if let Some(leased) = hop_leased
+            && proxy.is_some()
+        {
+            #[cfg(feature = "scrape")]
+            let blocked = leg.as_ref().is_ok_and(|leg| {
+                leg_session
+                    .inner
+                    .inputs
+                    .block_rules
+                    .check_parts(leg.status, &leg.headers)
+                    .is_some()
+            });
+            #[cfg(not(feature = "scrape"))]
+            let blocked = {
+                let _ = leg_session;
+                false
+            };
+            let outcome = leg.as_ref().map(|leg| leg.status);
+            leased
+                .lease
+                .record_result(outcome, leased.origin.as_ref(), blocked);
+        }
+        leg.map_err(|mut err| {
+            if hop_leased.is_some() && err.proxy().is_none() {
+                err.set_proxy(proxy.map(|p| p.url().as_str()));
+            }
+            err
+        })
+    }
+
+    async fn finalize_leg_response(
+        leg_session: &Session,
+        leg: crate::wire::TransportResponse,
+        journey: Journey,
+        audit_headers: Vec<(String, String)>,
+        attempt: &DraftBox,
+        leased_proxy: Option<Option<&crate::net::ProxyUrl>>,
+        pass: &mut Option<crate::core::config::HostPass>,
+    ) -> Result<Response> {
+        let mut response = if matches!(leg.body, crate::wire::TransportBody::Streaming(_))
+            && !attempt.response.keeps_stream(leg.status.as_u16())
+        {
+            Box::pin(leg_session.assemble_streaming_buffered(
+                leg,
+                journey,
+                audit_headers,
+                attempt.carry.body_rules,
+                &attempt.deadline,
+            ))
+            .await?
+        } else {
+            leg_session.assemble_sync_response(
+                leg,
+                journey,
+                audit_headers,
+                attempt.response,
+                attempt.carry.body_rules,
+                &attempt.deadline,
+            )?
+        };
+        if let Some(proxy) = leased_proxy {
+            response.set_proxy(proxy.map(|p| p.url().as_str()));
+        }
+        if let ResponseBody::Streaming(body) = &mut response.parts.body {
+            body.hold(pass.take());
+        }
+        Ok(response)
+    }
+
     pub(super) async fn execute_inner<M: SendMode>(
         &self,
         mut attempt: DraftBox,
         pre: Option<Box<Journey>>,
     ) -> Result<Response> {
-        let answered_init = pre.is_some();
-        let (mut journey, first_hop, mut digest) = match pre {
-            Some(journey) => (*journey, None, None),
-            None => {
-                let overrides = attempt.carry.overrides.as_deref_mut();
-                let (first_hop, initiator, trusted_origin, digest_auth) = match overrides {
-                    Some(o) => (
-                        o.first_hop.take(),
-                        o.initiator.take(),
-                        o.trusted_origin.take(),
-                        o.digest_auth.take(),
-                    ),
-                    None => (None, None, None, None),
-                };
-                let url = attempt
-                    .url
-                    .take()
-                    .expect("invariant: send stores the prepared URL before the attempt")
-                    .into_url();
-                let extra_headers = std::mem::take(&mut attempt.headers);
-                let journey = Journey::begin(
-                    self.hsts_upgrade(&url),
-                    attempt.method.clone(),
-                    std::mem::take(&mut attempt.body),
-                    (!extra_headers.is_empty()).then_some(extra_headers),
-                    initiator,
-                    self.session_referer(),
-                )
-                .trusting(trusted_origin);
-                let digest = digest_auth.map(|auth| {
-                    Box::new(DigestLeg::new(
-                        auth,
-                        std::sync::Arc::clone(&self.inner.digest_nonces),
-                    ))
-                });
-                (journey, first_hop, digest)
-            }
-        };
-        let response = attempt.response;
+        let mut answered = pre.is_some();
+        let (mut journey, mut hop_proxy, mut digest) = self.init_journey(&mut attempt, pre);
+        let response_mode = attempt.response;
         let redirect_policy = attempt
             .carry
             .redirect()
@@ -125,55 +264,19 @@ impl Session {
         let header_order = attempt.carry.header_order();
 
         let mut pass = None;
-        let mut answered = answered_init;
         let mut refreshed = false;
-        enum HopProxy {
-            Unresolved,
-            Direct,
-            Proxy(Box<crate::net::ProxyUrl>),
-        }
-        let mut hop_proxy = match first_hop {
-            None => HopProxy::Unresolved,
-            Some(None) => HopProxy::Direct,
-            Some(Some(p)) => HopProxy::Proxy(Box::new(p)),
-        };
         let mut hop_leased: Option<Box<crate::core::proxy_pool::Leased>> = None;
         loop {
             drop(pass.take());
             pass = self.admit_host(&journey.url).await?;
 
-            let proxy = match &hop_proxy {
-                HopProxy::Direct => None,
-                HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
-                HopProxy::Unresolved => {
-                    let chosen = if request_proxy.is_none()
-                        && let Some(pool) = self.proxy_pool()
-                        && let Some(leased) = pool
-                            .acquire_session(self, &journey.url, None)
-                            .map_err(leg_error(answered))?
-                    {
-                        let p = leased
-                            .session
-                            .proxy_for(&journey.url, Some(leased.lease.config()))
-                            .map_err(leg_error(answered))?
-                            .map(std::borrow::Cow::into_owned);
-                        hop_leased = Some(Box::new(leased));
-                        p
-                    } else {
-                        self.proxy_for(&journey.url, request_proxy)
-                            .map_err(leg_error(answered))?
-                            .map(std::borrow::Cow::into_owned)
-                    };
-                    hop_proxy = match chosen {
-                        Some(p) => HopProxy::Proxy(Box::new(p)),
-                        None => HopProxy::Direct,
-                    };
-                    match &hop_proxy {
-                        HopProxy::Proxy(p) => Some(std::borrow::Cow::Borrowed(p.as_ref())),
-                        HopProxy::Direct | HopProxy::Unresolved => None,
-                    }
-                }
-            };
+            let proxy = self.resolve_hop_proxy(
+                &mut hop_proxy,
+                &mut hop_leased,
+                &journey.url,
+                request_proxy,
+                answered,
+            )?;
             let leg_session = hop_leased.as_ref().map_or(self, |l| &l.session);
 
             let refresh = leg_session
@@ -192,8 +295,8 @@ impl Session {
                     url: &journey.url,
                     headers,
                     body: step_body,
-                    proxy: proxy.as_deref(),
-                    response,
+                    proxy,
+                    response: response_mode,
                     body_limit: crate::error::BodyLimit::session(
                         attempt.carry.body_rules.max_body_size,
                     ),
@@ -204,37 +307,9 @@ impl Session {
                 attempt.deadline.response_header(send).await
             }
             .map_err(leg_error(answered));
-            if let Some(leased) = &hop_leased
-                && proxy.is_some()
-            {
-                #[cfg(feature = "scrape")]
-                let blocked = leg.as_ref().is_ok_and(|leg| {
-                    leg_session
-                        .inner
-                        .inputs
-                        .block_rules
-                        .check_parts(leg.status, &leg.headers)
-                        .is_some()
-                });
-                #[cfg(not(feature = "scrape"))]
-                let blocked = false;
-                let outcome = leg.as_ref().map(|leg| leg.status);
-                leased
-                    .lease
-                    .record_result(outcome, leased.origin.as_ref(), blocked);
-            }
-            let leg = match leg {
-                Ok(leg) => leg,
-                Err(mut err) => {
-                    if hop_leased.is_some() && err.proxy().is_none() {
-                        err.set_proxy(proxy.as_deref().map(|p| p.url().as_str()));
-                    }
-                    return Err(err);
-                }
-            };
+            let leg = Self::record_hop_result(leg_session, hop_leased.as_deref(), proxy, leg)?;
             answered |= leg.status != http::StatusCode::UNAUTHORIZED;
             journey.timing.add_leg(&leg.timing);
-
             leg_session.record_response_headers(&leg, &journey.url);
 
             if leg.status == http::StatusCode::UNAUTHORIZED
@@ -274,34 +349,16 @@ impl Session {
                 continue;
             }
 
-            let mut response = if matches!(leg.body, crate::wire::TransportBody::Streaming(_))
-                && !response.keeps_stream(leg.status.as_u16())
-            {
-                Box::pin(leg_session.assemble_streaming_buffered(
-                    leg,
-                    journey,
-                    audit_headers,
-                    attempt.carry.body_rules,
-                    &attempt.deadline,
-                ))
-                .await?
-            } else {
-                leg_session.assemble_sync_response(
-                    leg,
-                    journey,
-                    audit_headers,
-                    response,
-                    attempt.carry.body_rules,
-                    &attempt.deadline,
-                )?
-            };
-            if hop_leased.is_some() {
-                response.set_proxy(proxy.as_deref().map(|p| p.url().as_str()));
-            }
-            if let ResponseBody::Streaming(body) = &mut response.parts.body {
-                body.hold(pass.take());
-            }
-            return Ok(response);
+            return Self::finalize_leg_response(
+                leg_session,
+                leg,
+                journey,
+                audit_headers,
+                &attempt,
+                hop_leased.is_some().then_some(proxy),
+                &mut pass,
+            )
+            .await;
         }
     }
 
