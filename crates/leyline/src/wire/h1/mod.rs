@@ -320,7 +320,7 @@ static TOKEN: [bool; 256] = {
     table
 };
 
-const fn token_byte(b: u8) -> bool {
+pub(crate) const fn token_byte(b: u8) -> bool {
     matches!(
         b,
         b'!' | b'#'

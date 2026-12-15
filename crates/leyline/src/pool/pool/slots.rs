@@ -228,7 +228,15 @@ impl Pool {
             entry
         };
         let permit = H1Permit::try_acquire(entry)?;
-        let hit = permit.entry().idle.pop_with(|slot, returned_at| {
+        let Some((slot, tls, idle_age)) = self.pop_fresh_h1(permit.entry(), now) else {
+            drop(permit);
+            return None;
+        };
+        Some((permit, slot, tls, idle_age))
+    }
+
+    fn pop_fresh_h1(&self, entry: &H1Entry, now: Instant) -> Option<(H1Slot, TlsInfo, Duration)> {
+        let (slot, tls, returned_at) = entry.idle.pop_with(|slot, returned_at| {
             if let Some(counter) = h1_stale_for(
                 slot.opened_at(),
                 returned_at,
@@ -241,18 +249,9 @@ impl Pool {
             } else {
                 true
             }
-        });
-        let Some((slot, tls, returned_at)) = hit else {
-            drop(permit);
-            return None;
-        };
-        permit.entry().last_use.touch(now);
-        Some((
-            permit,
-            slot,
-            tls,
-            now.saturating_duration_since(returned_at),
-        ))
+        })?;
+        entry.last_use.touch(now);
+        Some((slot, tls, now.saturating_duration_since(returned_at)))
     }
 
     pub(crate) fn checkout_h1_aged(
@@ -262,27 +261,8 @@ impl Pool {
     ) -> Option<(H1Slot, TlsInfo, Duration, Arc<H1Entry>)> {
         let entries = read(&self.conns.shards.of(key).entries);
         let hit = entries.h1.get(key).and_then(|entry| {
-            let (slot, tls, returned_at) = entry.idle.pop_with(|slot, returned_at| {
-                if let Some(counter) = h1_stale_for(
-                    slot.opened_at(),
-                    returned_at,
-                    self.config.idle_timeout,
-                    self.config.max_lifetime,
-                    now,
-                ) {
-                    self.conns.counters.add(counter, 1);
-                    false
-                } else {
-                    true
-                }
-            })?;
-            entry.last_use.touch(now);
-            Some((
-                slot,
-                tls,
-                now.saturating_duration_since(returned_at),
-                Arc::clone(entry),
-            ))
+            let (slot, tls, idle_age) = self.pop_fresh_h1(entry, now)?;
+            Some((slot, tls, idle_age, Arc::clone(entry)))
         });
         self.conns.counters.checkout(Proto::H1, hit.is_some());
         hit

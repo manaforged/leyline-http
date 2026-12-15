@@ -372,74 +372,37 @@ fn target_with_base(raw: &str, base: Option<&Url>) -> Result<TargetUrl> {
     }
 }
 
-impl sealed::Sealed for &str {
-    fn shared_url(self, base: Option<&Url>) -> Result<Arc<Url>> {
-        shared_with_base(self, base)
-    }
+macro_rules! impl_str_into_url {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl sealed::Sealed for $ty {
+                fn shared_url(self, base: Option<&Url>) -> Result<Arc<Url>> {
+                    shared_with_base(&self, base)
+                }
 
-    #[expect(
-        private_interfaces,
-        reason = "sealed::Sealed is crate-private and not re-exported"
-    )]
-    fn target_url(self, base: Option<&Url>) -> Result<TargetUrl> {
-        target_with_base(self, base)
-    }
-}
-impl IntoUrl for &str {
-    fn into_url(self) -> Result<Url> {
-        parse_with_base(self, None)
-    }
+                #[expect(
+                    private_interfaces,
+                    reason = "sealed::Sealed is crate-private and not re-exported"
+                )]
+                fn target_url(self, base: Option<&Url>) -> Result<TargetUrl> {
+                    target_with_base(&self, base)
+                }
+            }
 
-    fn into_url_with_base(self, base: Option<&Url>) -> Result<Url> {
-        parse_with_base(self, base)
-    }
-}
+            impl IntoUrl for $ty {
+                fn into_url(self) -> Result<Url> {
+                    parse_with_base(&self, None)
+                }
 
-impl sealed::Sealed for String {
-    fn shared_url(self, base: Option<&Url>) -> Result<Arc<Url>> {
-        shared_with_base(&self, base)
-    }
-
-    #[expect(
-        private_interfaces,
-        reason = "sealed::Sealed is crate-private and not re-exported"
-    )]
-    fn target_url(self, base: Option<&Url>) -> Result<TargetUrl> {
-        target_with_base(&self, base)
-    }
-}
-impl IntoUrl for String {
-    fn into_url(self) -> Result<Url> {
-        self.as_str().into_url()
-    }
-
-    fn into_url_with_base(self, base: Option<&Url>) -> Result<Url> {
-        parse_with_base(&self, base)
-    }
+                fn into_url_with_base(self, base: Option<&Url>) -> Result<Url> {
+                    parse_with_base(&self, base)
+                }
+            }
+        )+
+    };
 }
 
-impl sealed::Sealed for &String {
-    fn shared_url(self, base: Option<&Url>) -> Result<Arc<Url>> {
-        shared_with_base(self, base)
-    }
-
-    #[expect(
-        private_interfaces,
-        reason = "sealed::Sealed is crate-private and not re-exported"
-    )]
-    fn target_url(self, base: Option<&Url>) -> Result<TargetUrl> {
-        target_with_base(self, base)
-    }
-}
-impl IntoUrl for &String {
-    fn into_url(self) -> Result<Url> {
-        self.as_str().into_url()
-    }
-
-    fn into_url_with_base(self, base: Option<&Url>) -> Result<Url> {
-        parse_with_base(self, base)
-    }
-}
+impl_str_into_url!(&str, String, &String);
 
 impl sealed::Sealed for Url {}
 impl IntoUrl for Url {

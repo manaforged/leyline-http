@@ -162,8 +162,16 @@ impl DynamicTable {
         self.insert_slices(&name, &value, name_valid, valid);
     }
 
-    pub fn insert_slices(&mut self, name: &[u8], value: &[u8], name_valid: bool, valid: bool) {
-        let entry_size = name.len() + value.len() + ENTRY_OVERHEAD;
+    #[inline]
+    fn insert_with_name(
+        &mut self,
+        name_len: usize,
+        value: &[u8],
+        name_valid: bool,
+        valid: bool,
+        write_name: impl FnOnce(&mut Vec<u8>),
+    ) {
+        let entry_size = name_len + value.len() + ENTRY_OVERHEAD;
         self.inserted += 1;
         self.mutations = self.mutations.wrapping_add(1);
 
@@ -173,18 +181,24 @@ impl DynamicTable {
         }
 
         let name_off = self.arena.len();
-        self.arena.extend_from_slice(name);
+        write_name(&mut self.arena);
         let val_off = self.arena.len();
         self.arena.extend_from_slice(value);
         let entry = Entry {
             name_off,
-            name_len: name.len(),
+            name_len,
             val_off,
             val_len: value.len(),
             name_valid,
             valid,
         };
         self.finish_insert(entry, entry_size);
+    }
+
+    pub fn insert_slices(&mut self, name: &[u8], value: &[u8], name_valid: bool, valid: bool) {
+        self.insert_with_name(name.len(), value, name_valid, valid, |arena| {
+            arena.extend_from_slice(name);
+        });
     }
 
     pub fn insert_indexed_name(
@@ -202,29 +216,9 @@ impl DynamicTable {
             self.insert_slices(b"", value, name_valid, valid);
             return;
         };
-        let entry_size = old.name_len + value.len() + ENTRY_OVERHEAD;
-        self.inserted += 1;
-        self.mutations = self.mutations.wrapping_add(1);
-
-        if entry_size > self.max_size {
-            self.clear_live();
-            return;
-        }
-
-        let name_off = self.arena.len();
-        self.arena
-            .extend_from_within(old.name_off..old.name_off + old.name_len);
-        let val_off = self.arena.len();
-        self.arena.extend_from_slice(value);
-        let entry = Entry {
-            name_off,
-            name_len: old.name_len,
-            val_off,
-            val_len: value.len(),
-            name_valid,
-            valid,
-        };
-        self.finish_insert(entry, entry_size);
+        self.insert_with_name(old.name_len, value, name_valid, valid, |arena| {
+            arena.extend_from_within(old.name_off..old.name_off + old.name_len);
+        });
     }
 
     pub fn get(&self, index: usize) -> Option<(&[u8], &[u8])> {
