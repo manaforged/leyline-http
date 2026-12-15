@@ -129,7 +129,6 @@ pub(in crate::core::session) fn derive_identity(
     } else {
         Some(crate::quic::H3Config::from_profile(&profile)?)
     };
-    #[cfg(feature = "http3")]
     #[cfg(feature = "scrape")]
     let audit_tls = {
         #[cfg(feature = "http3")]
