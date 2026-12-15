@@ -28,6 +28,10 @@ pub struct BrowserProfile {
 #[non_exhaustive]
 pub struct ProfileMeta {
     pub name: String,
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(dead_code, reason = "read by ProfileRegistry under tests and bench-internals")
+    )]
     pub browser: String,
     pub version: u32,
     #[cfg_attr(

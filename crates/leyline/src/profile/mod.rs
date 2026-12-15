@@ -58,6 +58,7 @@ pub(crate) use h3::{
 pub(crate) use platform::Platform;
 pub(crate) use preset::HeaderStyle;
 pub use preset::RequestKind;
+#[cfg(test)]
 pub(crate) use registry::ProfileRegistry;
 pub use tcp::TcpProfile;
 pub(crate) use types::CertCompression;

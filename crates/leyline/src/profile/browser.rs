@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::error::Error;
-use crate::profile::{BrowserHeaders, BrowserProfile, ChromiumBrand, Platform, ProfileRegistry};
+use crate::profile::{BrowserHeaders, BrowserProfile, ChromiumBrand, Platform, registry};
 
 mod digest;
 
@@ -11,6 +11,10 @@ include!(concat!(env!("OUT_DIR"), "/browser.rs"));
 
 struct Entry {
     family: Family,
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(dead_code, reason = "used by ProfileRegistry under tests and bench-internals")
+    )]
     key: &'static str,
     version: u32,
     id: &'static str,
@@ -98,6 +102,7 @@ impl Browser {
         &ENTRIES[self as usize]
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn profile_key(&self) -> (&'static str, u32) {
         let entry = self.base().entry();
         (entry.key, entry.version)
@@ -207,9 +212,7 @@ impl Browser {
     }
 
     pub(crate) fn profile(self) -> &'static BrowserProfile {
-        ProfileRegistry::global().get_browser(self).expect(
-            "built-in profile missing - registry integrity check in tests would have caught this",
-        )
+        registry::global_browser(self)
     }
 
     #[cfg_attr(
@@ -228,9 +231,7 @@ impl Browser {
     }
 
     pub(crate) fn shared_profile(self) -> Arc<BrowserProfile> {
-        ProfileRegistry::global().shared(self).expect(
-            "built-in profile missing - registry integrity check in tests would have caught this",
-        )
+        Arc::clone(registry::global_browser(self))
     }
 
     #[cfg(feature = "profile-toml")]

@@ -441,7 +441,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsReader<S> {
                 if !self.fill_at_least(10).await? {
                     return Err(WireError::Protocol("unexpected EOF in length".into()));
                 }
-                let raw = u64::from_be_bytes(self.buf[2..10].try_into().unwrap());
+                let raw = u64::from_be_bytes([
+                    self.buf[2],
+                    self.buf[3],
+                    self.buf[4],
+                    self.buf[5],
+                    self.buf[6],
+                    self.buf[7],
+                    self.buf[8],
+                    self.buf[9],
+                ]);
                 if (raw & (1u64 << 63)) != 0 {
                     return Err(WireError::Protocol("64-bit length has MSB set".into()));
                 }

@@ -215,23 +215,31 @@ impl FastH1 {
         if self.head_bytes > MAX_H1_HEADER_BYTES {
             return Step::Done(self.fail_h1(session, headers_too_large()));
         }
-        let method = self
+        let is_head = self
             .attempt
             .as_ref()
             .expect("invariant: FastH1 has attempt")
             .method
-            .clone();
-        let is_head = method == http::Method::HEAD;
+            == http::Method::HEAD;
         let first_head = self.head_bytes == body_start;
         if let Some(head) = self.try_cached_h1_head(first_head, header_end, body_start, is_head) {
             return Step::Done(self.finish_head(session, head));
         }
-        let slot = &mut *self
-            .slot
+        let Self {
+            attempt,
+            slot,
+            response_state,
+            ..
+        } = self;
+        let method = &attempt
+            .as_ref()
+            .expect("invariant: FastH1 has attempt")
+            .method;
+        let slot = &mut *slot
             .as_mut()
             .expect("invariant: FastH1 polled after completion")
             .inner;
-        let parsed = final_head(&slot.buf[..header_end], &method, &mut self.response_state);
+        let parsed = final_head(&slot.buf[..header_end], method, response_state);
         match parsed {
             Ok(Some(parsed)) => {
                 let head = build_h1_head(slot, first_head, header_end, body_start, is_head, parsed);
