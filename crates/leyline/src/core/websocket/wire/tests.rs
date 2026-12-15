@@ -131,3 +131,110 @@ async fn rejects_eof_mid_fragment() {
     let err = conn.recv().await.unwrap_err();
     assert_eq!(err.kind(), Kind::Body);
 }
+
+#[tokio::test]
+async fn rejects_data_sent_after_close_frame() {
+    let (client_io, _server_io) = duplex(1024);
+    let mut conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    conn.send(Message::Close(None)).await.unwrap();
+    let err = conn.send(Message::Text("after".into())).await.unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+}
+
+#[tokio::test]
+async fn abrupt_eof_without_closing_handshake_is_error() {
+    let (client_io, server_io) = duplex(256);
+    let mut conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    drop(server_io);
+    let err = conn.recv().await.unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+}
+
+#[tokio::test]
+async fn enforces_max_write_buffer_size_on_direct_and_split_sends() {
+    let opts = WebSocketOptions {
+        max_write_buffer_size: Some(8),
+        ..WebSocketOptions::default()
+    };
+    let (client_io, _server_io) = duplex(1024);
+    let mut conn = WsConn::new(client_io, Vec::new(), WireConfig::from_options(&opts));
+    let err = conn
+        .send(Message::Binary(vec![0u8; 16]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+
+    let (client_io, _server_io) = duplex(1024);
+    let conn = WsConn::new(client_io, Vec::new(), WireConfig::from_options(&opts));
+    let (mut writer, _reader) = conn.split();
+    let err = writer
+        .start_send_sink(Message::Binary(vec![0u8; 16]))
+        .unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+}
+
+#[tokio::test]
+async fn blocked_write_does_not_stall_available_inbound_message() {
+    let (client_io, mut server_io) = duplex(8);
+    let conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (mut writer, mut reader) = conn.split();
+
+    writer
+        .start_send_sink(Message::Binary(vec![b'x'; 16]))
+        .unwrap();
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    assert!(matches!(writer.poll_flush_sink(&mut cx), Poll::Pending));
+
+    server_io
+        .write_all(&server_frame(true, OP_TEXT, b"hi"))
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(1), reader.recv())
+        .await
+        .expect("recv must not stall on a blocked outbound write")
+        .unwrap();
+    assert_eq!(got, Some(Message::Text("hi".into())));
+}
+
+#[tokio::test]
+async fn rejected_close_does_not_suppress_subsequent_peer_close_reply() {
+    let (client_io, mut server_io) = duplex(1024);
+    let mut conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let oversized_reason = "x".repeat(200);
+    let err = conn
+        .send(Message::Close(Some((1000, oversized_reason))))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), Kind::Request);
+
+    server_io
+        .write_all(&server_frame(true, OP_CLOSE, &[]))
+        .await
+        .unwrap();
+    assert_eq!(conn.recv().await.unwrap(), Some(Message::Close(None)));
+
+    let (op, payload) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        read_client_frame(&mut server_io),
+    )
+    .await
+    .expect("peer Close must still receive a Close reply after a rejected local Close");
+    assert_eq!(op, OP_CLOSE);
+    assert!(payload.is_empty());
+}
