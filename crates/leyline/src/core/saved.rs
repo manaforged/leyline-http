@@ -9,7 +9,9 @@ use crate::core::session::Session;
 use crate::core::{Identity, SessionBuilder};
 use crate::error::{Error, ProfileChanged, Result};
 use crate::net::ProxyUrl;
-use crate::profile::{BrowserProfile, ChromiumBrand, Platform};
+#[cfg(feature = "profile-toml")]
+use crate::profile::BrowserProfile;
+use crate::profile::{ChromiumBrand, Platform};
 use crate::util::version::{self, Versioned};
 
 mod autosave;
@@ -159,7 +161,14 @@ impl SavedFile {
             .or(self.identity.as_ref().map(Identity::platform))
             .ok_or_else(|| Error::config("the saved file has no platform"));
         let mut identity = match (&self.profile_toml, self.identity.take()) {
+            #[cfg(feature = "profile-toml")]
             (Some(toml), _) => Identity::from_profile(BrowserProfile::from_toml(toml)?, platform?),
+            #[cfg(not(feature = "profile-toml"))]
+            (Some(_), _) => {
+                return Err(Error::config(
+                    "saved custom TOML profiles require the `profile-toml` feature",
+                ));
+            }
             (None, Some(identity)) => identity,
             (None, None) => Identity::plain(platform?),
         };

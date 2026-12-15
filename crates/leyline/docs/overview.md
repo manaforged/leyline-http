@@ -49,7 +49,7 @@ Every call returns `leyline::Result`. `Error::kind` says what failed; `Kind` lis
 
 ## Features
 
-Default: `cache`, `charset`, `compression-gzip`, `compression-brotli`,
+Default: `cache`, `profile-toml`, `charset`, `compression-gzip`, `compression-brotli`,
 `compression-deflate`, `compression-zstd`, `multipart`, `websocket`,
 `http3`, `html`. Opt-in: `socks`, `tower`, `test-util`.
 `full` enables every feature except `test-util`. See

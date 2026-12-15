@@ -1,3 +1,4 @@
+#[cfg(feature = "profile-toml")]
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,7 @@ impl TcpProfile {
     }
 }
 
+#[cfg(feature = "profile-toml")]
 impl FromStr for TcpProfile {
     type Err = Error;
 

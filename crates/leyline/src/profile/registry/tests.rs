@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "profile-toml")]
 const MINIMAL: &str = r#"
 [meta]
 name = "Test 1"
@@ -18,6 +19,7 @@ pseudo_order = ["method", "authority", "scheme", "path"]
 settings_order = ["header_table_size"]
 "#;
 
+#[cfg(feature = "profile-toml")]
 #[test]
 fn from_toml_rejects_an_invalid_permutation() {
     let bad = MINIMAL.replace(
@@ -30,9 +32,9 @@ fn from_toml_rejects_an_invalid_permutation() {
 
 #[test]
 #[should_panic(expected = "built-in profile is statically valid")]
-fn malformed_builtin_toml_panics_at_load() {
+fn malformed_builtin_json_panics_at_load() {
     let mut reg = ProfileRegistry::new();
-    reg.load_toml("this is not a browser profile");
+    reg.load_json("this is not a browser profile", None);
 }
 
 #[test]

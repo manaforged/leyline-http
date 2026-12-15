@@ -38,13 +38,17 @@ impl ProfileRegistry {
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for browser in Browser::all() {
-            reg.load_toml(browser.profile_source());
+            reg.load_builtin(*browser);
         }
         reg
     }
 
-    fn load_toml(&mut self, toml_str: &str) {
-        let profile = BrowserProfile::from_toml(toml_str)
+    fn load_builtin(&mut self, browser: Browser) {
+        self.load_json(browser.profile_json(), browser.profile_source_opt());
+    }
+
+    fn load_json(&mut self, json_str: &str, source: Option<&str>) {
+        let profile = BrowserProfile::from_json(json_str, source)
             .expect("built-in profile is statically valid (profile_validation)");
         self.insert(profile);
     }

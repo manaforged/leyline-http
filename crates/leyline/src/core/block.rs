@@ -8,10 +8,11 @@ use crate::error::{Error, Result};
 use crate::wire::text;
 
 const STATUS_VENDOR: &str = "status";
-const BUILTIN: &str = include_str!("../../profiles/blocks.toml");
+const BUILTIN_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/blocks.json"));
 
-static BUILTIN_RULES: LazyLock<Rules> =
-    LazyLock::new(|| Rules::from_toml(BUILTIN).expect("bundled block rules are statically valid"));
+static BUILTIN_RULES: LazyLock<Rules> = LazyLock::new(|| {
+    Rules::from_json(BUILTIN_JSON).expect("bundled block rules are statically valid")
+});
 
 /// A bot-protection page detected in a response, with the vendor name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -90,9 +91,7 @@ impl Rules {
         BUILTIN_RULES.clone()
     }
 
-    pub(crate) fn from_toml(source: &str) -> Result<Self> {
-        let file: RulesFile = toml::from_str(source)
-            .map_err(|e| Error::new(crate::error::Kind::Config).with_source(e))?;
+    fn from_file(file: RulesFile) -> Result<Self> {
         let rules = file
             .rule
             .into_iter()
@@ -101,6 +100,19 @@ impl Rules {
         Ok(Self {
             rules: Arc::new(rules),
         })
+    }
+
+    fn from_json(source: &str) -> Result<Self> {
+        let file: RulesFile = serde_json::from_str(source)
+            .map_err(|e| Error::new(crate::error::Kind::Config).with_source(e))?;
+        Self::from_file(file)
+    }
+
+    #[cfg(feature = "profile-toml")]
+    pub(crate) fn from_toml(source: &str) -> Result<Self> {
+        let file: RulesFile = toml::from_str(source)
+            .map_err(|e| Error::new(crate::error::Kind::Config).with_source(e))?;
+        Self::from_file(file)
     }
 
     pub(crate) fn statuses(statuses: impl IntoIterator<Item = u16>) -> Result<Self> {

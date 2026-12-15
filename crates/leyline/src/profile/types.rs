@@ -327,25 +327,42 @@ fn invalid_profile(why: impl std::fmt::Display) -> crate::error::Error {
 }
 
 impl BrowserProfile {
+    #[cfg(feature = "profile-toml")]
     pub fn from_toml(toml_str: &str) -> crate::error::Result<Self> {
-        let mut profile: Self = toml::from_str(toml_str).map_err(invalid_profile)?;
-        profile.derive_sec_ch_ua();
-        profile.source = Some(source::ProfileSource::new(toml_str));
-        profile
-            .tls
+        let profile: Self = toml::from_str(toml_str).map_err(invalid_profile)?;
+        profile.finalize(Some(toml_str))
+    }
+
+    pub(crate) fn from_json(
+        json_str: &str,
+        source: Option<&str>,
+    ) -> crate::error::Result<Self> {
+        let profile: Self = serde_json::from_str(json_str).map_err(invalid_profile)?;
+        profile.finalize(source)
+    }
+
+    fn finalize(mut self, source: Option<&str>) -> crate::error::Result<Self> {
+        self.derive_sec_ch_ua();
+        self.source = source.map(source::ProfileSource::new);
+        self.tls
             .validate(Carrier::Tcp)
-            .map_err(|why| invalid_profile(format!("{}: {why}", profile.meta.name)))?;
-        if let Some(h3) = &profile.h3 {
+            .map_err(|why| invalid_profile(format!("{}: {why}", self.meta.name)))?;
+        if let Some(h3) = &self.h3 {
             h3.validate()
-                .map_err(|why| invalid_profile(format!("{}: {why}", profile.meta.name)))?;
+                .map_err(|why| invalid_profile(format!("{}: {why}", self.meta.name)))?;
         }
-        for layer in std::mem::take(&mut profile.fingerprint) {
-            layer.apply(&mut profile)?;
+        for layer in std::mem::take(&mut self.fingerprint) {
+            layer.apply(&mut self)?;
         }
-        for warning in profile.load_warnings() {
+        for warning in self.load_warnings() {
             tracing::warn!(target: "leyline::profile", "{warning}");
         }
-        Ok(profile)
+        Ok(self)
+    }
+
+    #[cfg(feature = "profile-toml")]
+    pub(crate) fn set_source(&mut self, toml_str: &str) {
+        self.source = Some(source::ProfileSource::new(toml_str));
     }
 
     fn derive_sec_ch_ua(&mut self) {

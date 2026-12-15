@@ -435,7 +435,8 @@ pub(crate) fn render(
             format!(
                 "    Entry {{ family: Family::{}, key: {:?}, version: {}, id: \"{}-{}\", name: {:?}, \
                  hello: Browser::{}, platforms: &[{}], digest: {:#018x}, legacy_digest: {:#018x}, \
-                 source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
+                 json: include_str!(concat!(env!(\"OUT_DIR\"), \"/profiles_json/{}.json\")), \
+                 #[cfg(feature = \"profile-toml\")] source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
                  base: Browser::{}, brand: None }},",
                 families.family[row.family].variant,
                 row.meta.browser,
@@ -447,6 +448,7 @@ pub(crate) fn render(
                 platforms.join(", "),
                 row.digest,
                 row.legacy_digest,
+                row.path,
                 row.path,
                 row.meta.variant,
             ),
@@ -463,7 +465,8 @@ pub(crate) fn render(
             format!(
                 "    Entry {{ family: Family::{}, key: {:?}, version: {}, id: \"{}-{}\", name: \"{} {}\", \
                  hello: Browser::{}, platforms: &[], digest: {:#018x}, legacy_digest: {:#018x}, \
-                 source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
+                 json: include_str!(concat!(env!(\"OUT_DIR\"), \"/profiles_json/{}.json\")), \
+                 #[cfg(feature = \"profile-toml\")] source: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/profiles/{}\")), \
                  base: Browser::{}, brand: Some(ChromiumBrand::{}) }},",
                 families.family[base.family].variant,
                 base.meta.browser,
@@ -475,6 +478,7 @@ pub(crate) fn render(
                 rep.meta.variant,
                 base.digest,
                 base.legacy_digest,
+                base.path,
                 base.path,
                 base.meta.variant,
                 variant.brand,

@@ -301,6 +301,7 @@ impl SessionBuilder {
     }
 
     /// Sets the browser profile from a TOML document.
+    #[cfg(feature = "profile-toml")]
     pub fn profile(self, toml: &str) -> Self {
         match BrowserProfile::from_toml(toml) {
             Ok(profile) => self.set_profile(profile),
@@ -574,6 +575,7 @@ impl SessionBuilder {
     }
 
     /// Adds block detection rules from a TOML document to the built-in rules.
+    #[cfg(feature = "profile-toml")]
     pub fn block_rules(mut self, toml: &str) -> Self {
         match Rules::from_toml(toml) {
             Ok(rules) => self.block_rules.extend(rules),

@@ -19,6 +19,8 @@ struct Entry {
     platforms: &'static [(&'static str, Browser)],
     digest: u64,
     legacy_digest: u64,
+    json: &'static str,
+    #[cfg(feature = "profile-toml")]
     source: &'static str,
     base: Browser,
     brand: Option<ChromiumBrand>,
@@ -184,8 +186,24 @@ impl Browser {
             .ok()
     }
 
+    pub(crate) fn profile_json(self) -> &'static str {
+        self.entry().json
+    }
+
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn profile_source(self) -> &'static str {
         self.entry().source
+    }
+
+    pub(crate) fn profile_source_opt(self) -> Option<&'static str> {
+        #[cfg(feature = "profile-toml")]
+        {
+            Some(self.entry().source)
+        }
+        #[cfg(not(feature = "profile-toml"))]
+        {
+            None
+        }
     }
 
     pub(crate) fn profile(self) -> &'static BrowserProfile {
@@ -215,11 +233,17 @@ impl Browser {
         )
     }
 
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn matching_source(text: &str) -> Option<Self> {
         let wanted = digest(&[text.as_bytes()]);
         ALL.iter()
             .copied()
             .find(|browser| digest(&[browser.profile_source().as_bytes()]) == wanted)
+    }
+
+    #[cfg(not(feature = "profile-toml"))]
+    pub(crate) fn matching_source(_text: &str) -> Option<Self> {
+        None
     }
 
     /// Returns the Chromium major version this browser is built on, or `None` for a non-Chromium browser.

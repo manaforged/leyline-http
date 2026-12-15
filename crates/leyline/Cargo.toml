@@ -43,6 +43,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = [
     "cache",
+    "profile-toml",
     "charset",
     "compression-gzip",
     "compression-brotli",
@@ -55,6 +56,10 @@ default = [
 ]
 # Private in-memory RFC 9111 HTTP cache (SessionBuilder::cache, Session::clear_cache).
 cache = ["dep:http-cache-semantics"]
+# Runtime TOML parsing for custom browser/TCP profiles and block rules
+# (SessionBuilder::profile, SessionBuilder::block_rules, TcpProfile::from_str).
+# Bundled profiles, platforms, and block rules are pre-compiled to JSON at build time.
+profile-toml = ["dep:toml"]
 # Charset-aware response-body text decoding (Content-Type charset + BOM, via
 # encoding_rs). Off → Response::text falls back to UTF-8 lossy.
 charset = ["dep:encoding_rs"]
@@ -95,7 +100,7 @@ tokio = { workspace = true, features = ["net", "rt", "time", "io-util", "macros"
 # -- serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
+toml = { workspace = true, optional = true }
 
 # -- networking / TLS
 socket2 = { workspace = true }
@@ -184,6 +189,7 @@ required-features = ["bench-internals"]
 
 [build-dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
@@ -205,6 +211,7 @@ tracing-core = "0.1.36"
 # Independent RFC 6455 server for WebSocket interop tests only.
 tokio-tungstenite = "0.26"
 futures-util = { workspace = true, features = ["sink"] }
+toml = { workspace = true }
 
 [lints]
 workspace = true

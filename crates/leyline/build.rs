@@ -43,6 +43,7 @@ fn main() -> BuildResult<()> {
     let rows = write_browsers(&root, &out, &brands)?;
     let shapes = write_header_styles(&root, &out, &rows)?;
     write_brands(&brands, &out, &shapes)?;
+    write_bundled_json(&root, &out, &rows)?;
     codec_cfgs();
     write_entities(&entity_data, &out)
 }
@@ -123,6 +124,34 @@ fn write_brands(
         out.join("chromium_brand.rs"),
         brand::render_brands(brands, shapes)?,
     )?;
+    Ok(())
+}
+
+fn write_toml_as_json(src: &Path, dst: &Path) -> BuildResult<()> {
+    let raw = fs::read_to_string(src)?;
+    let value: toml::Value = toml::from_str(&raw)?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(dst, serde_json::to_string(&value)?)?;
+    Ok(())
+}
+
+fn write_bundled_json(root: &Path, out: &Path, rows: &[browser::Row]) -> BuildResult<()> {
+    for (src, dst) in [
+        ("bare.toml", "bare.json"),
+        ("platforms.toml", "platforms.json"),
+        ("blocks.toml", "blocks.json"),
+    ] {
+        write_toml_as_json(&root.join(src), &out.join(dst))?;
+    }
+    let profiles_out = out.join("profiles_json");
+    for row in rows {
+        write_toml_as_json(
+            &root.join(&row.path),
+            &profiles_out.join(format!("{}.json", row.path)),
+        )?;
+    }
     Ok(())
 }
 

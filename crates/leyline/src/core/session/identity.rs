@@ -81,8 +81,15 @@ impl TryFrom<SavedIdentity> for Identity {
                 let (http, tls) = Browser::pair(http, tls)?;
                 Source::Browser { http, tls }
             }
+            #[cfg(feature = "profile-toml")]
             (None, None, Some(toml)) => {
                 Source::Profile(Arc::new(BrowserProfile::from_toml(&toml)?))
+            }
+            #[cfg(not(feature = "profile-toml"))]
+            (None, None, Some(_)) => {
+                return Err(Error::config(
+                    "saved custom TOML profiles require the `profile-toml` feature",
+                ));
             }
             (None, None, None) => Source::Plain,
             _ => {
@@ -132,6 +139,7 @@ impl Identity {
     }
 
     #[must_use]
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn from_profile(profile: BrowserProfile, platform: Platform) -> Self {
         Self::with_source(Source::Profile(Arc::new(profile)), platform)
     }
