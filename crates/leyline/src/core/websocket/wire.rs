@@ -201,15 +201,17 @@ struct WriteState<S> {
 }
 
 impl<S: AsyncWrite + Unpin> WriteState<S> {
-    fn check_capacity(&self, payload_len: usize, op: &'static str) -> Result<()> {
+    fn check_capacity_wire(&self, payload_len: usize) -> std::result::Result<(), WireError> {
         let needed = self.buf.len().saturating_add(encoded_frame_len(payload_len));
         if needed > self.cfg.max_write_buffer_size {
-            return Err(wire_error(
-                op,
-                WireError::Capacity("write buffer full".into()),
-            ));
+            return Err(WireError::Capacity("write buffer full".into()));
         }
         Ok(())
+    }
+
+    fn check_capacity(&self, payload_len: usize, op: &'static str) -> Result<()> {
+        self.check_capacity_wire(payload_len)
+            .map_err(|e| wire_error(op, e))
     }
 
     fn enqueue(&mut self, msg: Message) -> Result<()> {
@@ -230,13 +232,7 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
     }
 
     fn enqueue_reply(&mut self, opcode: u8, payload: &[u8]) -> std::result::Result<(), WireError> {
-        let needed = self
-            .buf
-            .len()
-            .saturating_add(encoded_frame_len(payload.len()));
-        if needed > self.cfg.max_write_buffer_size {
-            return Err(WireError::Capacity("write buffer full".into()));
-        }
+        self.check_capacity_wire(payload.len())?;
         encode_frame(opcode, payload, &mut self.buf);
         self.reply_pending = self.buf.len();
         Ok(())
@@ -311,15 +307,29 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
         if st.reply_pending == 0 {
             return Ok(());
         }
-        match st.poll_flush_all(cx) {
-            Poll::Ready(res) => res,
-            Poll::Pending => {
-                if let Some(w) = st.sink_waker.take() {
-                    w.wake();
-                }
-                Ok(())
-            }
+        let res = st.poll_flush_all(cx);
+        if let Some(w) = st.sink_waker.take() {
+            w.wake();
         }
+        match res {
+            Poll::Ready(res) => res,
+            Poll::Pending => Ok(()),
+        }
+    }
+
+    async fn flush_pending_replies(&self) -> Result<()> {
+        std::future::poll_fn(|cx| {
+            let mut st = lock(&self.state);
+            if st.reply_pending == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let res = st.poll_flush_all(cx);
+            if let Some(w) = st.sink_waker.take() {
+                w.wake();
+            }
+            res.map_err(|e| wire_error("ws close", e))
+        })
+        .await
     }
 
     pub(super) fn try_flush_replies(&self) -> Result<()> {
@@ -419,6 +429,7 @@ pub(super) struct WsReader<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> WsReader<S> {
     pub(super) async fn recv(&mut self) -> Result<Option<Message>> {
         if self.closed {
+            self.writer.flush_pending_replies().await?;
             return Ok(None);
         }
         loop {
@@ -664,7 +675,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 sink_waker: None,
             })),
         };
-        let mut buf = BytesMut::with_capacity(cfg.read_buffer_size.max(leftover.len()));
+        let mut buf = BytesMut::with_capacity(
+            cfg.read_buffer_size.min(64 * 1024).max(leftover.len()),
+        );
         buf.extend_from_slice(&leftover);
         Self {
             reader: WsReader {

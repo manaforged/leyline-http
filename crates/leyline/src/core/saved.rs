@@ -165,9 +165,7 @@ impl SavedFile {
             (Some(toml), _) => Identity::from_profile(BrowserProfile::from_toml(toml)?, platform?),
             #[cfg(not(feature = "profile-toml"))]
             (Some(_), _) => {
-                return Err(Error::config(
-                    "saved custom TOML profiles require the `profile-toml` feature",
-                ));
+                return Err(Error::config(crate::core::session::PROFILE_TOML_REQUIRED));
             }
             (None, Some(identity)) => identity,
             (None, None) => Identity::plain(platform?),

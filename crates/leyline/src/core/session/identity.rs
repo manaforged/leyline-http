@@ -72,6 +72,10 @@ impl From<Identity> for SavedIdentity {
     }
 }
 
+#[cfg(not(feature = "profile-toml"))]
+pub(crate) const PROFILE_TOML_REQUIRED: &str =
+    "saved custom TOML profiles require the `profile-toml` feature";
+
 impl TryFrom<SavedIdentity> for Identity {
     type Error = Error;
 
@@ -87,9 +91,7 @@ impl TryFrom<SavedIdentity> for Identity {
             }
             #[cfg(not(feature = "profile-toml"))]
             (None, None, Some(_)) => {
-                return Err(Error::config(
-                    "saved custom TOML profiles require the `profile-toml` feature",
-                ));
+                return Err(Error::config(PROFILE_TOML_REQUIRED));
             }
             (None, None, None) => Source::Plain,
             _ => {
@@ -299,7 +301,7 @@ impl Session {
             || self.inner.legacy_profile_hash() == Some(wanted)
     }
 
-    /// Returns the TOML source of the session's base profile, before any brand overlay, when it has one.
+    /// Returns the TOML source of the session's base profile, before any brand overlay, when it has one (always `None` without the `profile-toml` feature).
     #[must_use]
     pub fn profile(&self) -> Option<&str> {
         self.inner.profile_source()

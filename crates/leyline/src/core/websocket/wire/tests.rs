@@ -359,3 +359,77 @@ async fn rejects_reserved_outgoing_close_status_codes() {
         assert_eq!(err.kind(), Kind::Request, "code {code} must be rejected");
     }
 }
+
+#[tokio::test]
+async fn partial_auto_close_reply_flushes_on_subsequent_recv() {
+    let (client_io, mut server_io) = duplex(4);
+    let conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (_sink, mut reader) = conn.split();
+
+    server_io
+        .write_all(&server_frame(true, OP_CLOSE, &[]))
+        .await
+        .unwrap();
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Close(None)));
+
+    let mut first = [0u8; 4];
+    server_io.read_exact(&mut first).await.unwrap();
+
+    let mut rest = [0u8; 2];
+    let (recv_res, read_res) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        async { tokio::join!(reader.recv(), server_io.read_exact(&mut rest)) },
+    )
+    .await
+    .expect("remaining 2 bytes of Close echo must flush on subsequent recv");
+    assert_eq!(recv_res.unwrap(), None);
+    read_res.unwrap();
+    assert_eq!(first[0] & 0x0f, OP_CLOSE);
+    assert_eq!(first[1] & 0x7f, 0);
+}
+
+#[tokio::test]
+async fn reader_reply_flush_wakes_parked_sink_on_completion() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Wake, Waker};
+
+    struct FlagWaker(AtomicBool);
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let (client_io, mut server_io) = duplex(4);
+    let conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (mut writer, mut reader) = conn.split();
+
+    server_io
+        .write_all(&server_frame(true, OP_PING, &[]))
+        .await
+        .unwrap();
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Ping(vec![])));
+
+    let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&flag));
+    let mut sink_cx = Context::from_waker(&waker);
+    assert!(matches!(writer.poll_flush_sink(&mut sink_cx), Poll::Pending));
+
+    let mut first = [0u8; 4];
+    server_io.read_exact(&mut first).await.unwrap();
+
+    let mut cx = Context::from_waker(Waker::noop());
+    reader.writer.poll_flush_reply(&mut cx).unwrap();
+    assert!(
+        flag.0.load(Ordering::SeqCst),
+        "parked sink_waker must be woken when reader finishes flushing"
+    );
+}

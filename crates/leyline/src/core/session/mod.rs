@@ -19,6 +19,8 @@ pub(crate) use builder::BeforeSend;
 pub use builder::SessionBuilder;
 pub(crate) use guard::Guarded;
 pub(crate) use identity::Identity;
+#[cfg(not(feature = "profile-toml"))]
+pub(crate) use identity::PROFILE_TOML_REQUIRED;
 
 use std::sync::Arc;
 

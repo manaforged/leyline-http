@@ -1,11 +1,11 @@
 use crate::profile::Carrier;
 use crate::profile::TlsProfile;
-#[cfg(feature = "scrape")]
+#[cfg(any(feature = "scrape", feature = "bench-internals"))]
 use crate::profile::extension::PADDING;
 use crate::profile::extension::PRE_SHARED_KEY;
 
 impl TlsProfile {
-    #[cfg(feature = "scrape")]
+    #[cfg(any(feature = "scrape", feature = "bench-internals"))]
     pub(crate) fn extension_ids(&self, carrier: Carrier) -> Vec<u16> {
         let mut ids = match self.extension_permutation.as_deref() {
             Some(order) => order.to_vec(),

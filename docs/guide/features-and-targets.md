@@ -7,8 +7,7 @@ other TLS crates, and how docs.rs builds the crate. For the build targets, see
 ## Cargo features
 
 The package is `leyline-http` and the library is `leyline`. The cookie jar,
-system trust-store loading, streaming bodies, SSE, and `Session::robots`
-(`leyline::crawl::{Robots, RobotsSource, Purpose}`) always compile.
+system trust-store loading, streaming bodies, and SSE always compile.
 
 | Feature | Default | What it changes |
 | --- | --- | --- |

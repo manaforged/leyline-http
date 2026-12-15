@@ -271,7 +271,7 @@ impl Response {
             .map_or(&[], |e| e.request_headers.as_slice())
     }
 
-    /// Returns the headers that were sent with the request.
+    /// Returns the headers that were sent with the request when auditing is enabled (empty without the `scrape` feature).
     pub fn request_headers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.request_headers_slice()
             .iter()

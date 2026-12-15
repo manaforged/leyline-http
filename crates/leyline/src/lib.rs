@@ -209,6 +209,7 @@ pub mod internals {
 
     /// Browser profiles and their registry.
     pub mod profile {
+        #[cfg(feature = "scrape")]
         pub use crate::profile::fingerprint::akamai_fingerprint;
         pub use crate::profile::h2::{PseudoOrder, SettingId};
         pub use crate::profile::registry::ProfileRegistry;

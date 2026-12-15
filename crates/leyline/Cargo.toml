@@ -172,6 +172,10 @@ name = "audit"
 required-features = ["scrape"]
 
 [[example]]
+name = "crawler"
+required-features = ["html"]
+
+[[example]]
 name = "browser_tab"
 required-features = ["html"]
 

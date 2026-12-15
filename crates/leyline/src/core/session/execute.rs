@@ -336,8 +336,8 @@ impl Session {
                 headers: &leg.headers,
                 redirect_policy,
             };
-            let prev_url = matches!(code, 301 | 302 | 303 | 307 | 308)
-                .then(|| std::sync::Arc::clone(&journey.url));
+            let prev_url =
+                is_redirect_status(code).then(|| std::sync::Arc::clone(&journey.url));
             if next.take(&mut journey, digest.as_deref_mut(), replay_body, |u| {
                 self.hsts_upgrade(u)
             })? {
