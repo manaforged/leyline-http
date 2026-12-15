@@ -2,13 +2,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::core::Protocol;
 #[cfg(feature = "doh")]
 use crate::core::doh::{DohResolver, MAX_DOH_RESPONSE_BYTES};
 #[cfg(feature = "doh")]
 use crate::core::proxy_pool::ProxyPool;
 #[cfg(feature = "doh")]
 use crate::core::{Proxy, Redirect, Session};
-use crate::core::Protocol;
 use crate::error::{Error, Result};
 #[cfg(feature = "doh")]
 use crate::net::Resolver;

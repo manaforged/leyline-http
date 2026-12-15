@@ -14,7 +14,10 @@ const CUSTOM_MAX_REDIRECTS: usize = 32;
 #[must_use]
 pub struct Redirect {
     kind: RedirectKind,
-    #[cfg_attr(not(feature = "scrape"), expect(dead_code, reason = "read by for_robots under scrape"))]
+    #[cfg_attr(
+        not(feature = "scrape"),
+        expect(dead_code, reason = "read by for_robots under scrape")
+    )]
     configured: bool,
 }
 

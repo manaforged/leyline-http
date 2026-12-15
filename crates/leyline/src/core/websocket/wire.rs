@@ -202,7 +202,10 @@ struct WriteState<S> {
 
 impl<S: AsyncWrite + Unpin> WriteState<S> {
     fn check_capacity_wire(&self, payload_len: usize) -> std::result::Result<(), WireError> {
-        let needed = self.buf.len().saturating_add(encoded_frame_len(payload_len));
+        let needed = self
+            .buf
+            .len()
+            .saturating_add(encoded_frame_len(payload_len));
         if needed > self.cfg.max_write_buffer_size {
             return Err(WireError::Capacity("write buffer full".into()));
         }
@@ -675,9 +678,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 sink_waker: None,
             })),
         };
-        let mut buf = BytesMut::with_capacity(
-            cfg.read_buffer_size.min(64 * 1024).max(leftover.len()),
-        );
+        let mut buf =
+            BytesMut::with_capacity(cfg.read_buffer_size.min(64 * 1024).max(leftover.len()));
         buf.extend_from_slice(&leftover);
         Self {
             reader: WsReader {

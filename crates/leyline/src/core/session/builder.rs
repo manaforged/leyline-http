@@ -403,12 +403,19 @@ impl SessionBuilder {
         }
     }
 
-    fn identity_inputs<'a>(&'a self, #[cfg_attr(not(feature = "scrape"), expect(unused_variables, reason = "used only for audit_tls under scrape"))] tcp: &'a TcpProfile) -> IdentityInputs<'a> {
+    fn identity_inputs<'a>(
+        &'a self,
+        #[cfg_attr(
+            not(feature = "scrape"),
+            expect(unused_variables, reason = "used only for audit_tls under scrape")
+        )]
+        tcp: &'a TcpProfile,
+    ) -> IdentityInputs<'a> {
         IdentityInputs {
             source: self.identity_source(),
             platform: self.platform,
             brand: self.brand,
-            #[cfg(feature = "scrape")]
+            #[cfg(any(feature = "scrape", feature = "http3"))]
             protocol: self.protocol_policy,
             #[cfg(feature = "scrape")]
             tcp,

@@ -1,8 +1,8 @@
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
-use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use url::Url;
 

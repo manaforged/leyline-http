@@ -78,7 +78,7 @@ impl Protocol {
         }
     }
 
-    #[cfg(feature = "scrape")]
+    #[cfg(any(feature = "scrape", feature = "websocket"))]
     fn tcp_offers_h2(self) -> bool {
         self.tcp_route().unwrap_or(Route::Auto) != Route::Http1
     }

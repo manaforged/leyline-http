@@ -13,10 +13,10 @@ use crate::pool::{H3Target, checkout_h3_handle};
 use crate::pool::{OriginFlag, checkout_handle};
 #[cfg(feature = "http3")]
 use crate::quic::{H3Config, h3_proxy_blocker};
+use crate::util::stream::Either;
 #[cfg(feature = "http3")]
 use crate::wire::ResponseMode;
 use crate::wire::TransportResponse;
-use crate::util::stream::Either;
 use std::future::Future;
 #[cfg(feature = "http3")]
 use std::ops::ControlFlow;

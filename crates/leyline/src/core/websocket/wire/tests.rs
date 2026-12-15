@@ -166,10 +166,7 @@ async fn enforces_max_write_buffer_size_on_direct_and_split_sends() {
     };
     let (client_io, _server_io) = duplex(1024);
     let mut conn = WsConn::new(client_io, Vec::new(), WireConfig::from_options(&opts));
-    let err = conn
-        .send(Message::Binary(vec![0u8; 16]))
-        .await
-        .unwrap_err();
+    let err = conn.send(Message::Binary(vec![0u8; 16])).await.unwrap_err();
     assert_eq!(err.kind(), Kind::Body);
 
     let (client_io, _server_io) = duplex(1024);
@@ -380,10 +377,9 @@ async fn partial_auto_close_reply_flushes_on_subsequent_recv() {
     server_io.read_exact(&mut first).await.unwrap();
 
     let mut rest = [0u8; 2];
-    let (recv_res, read_res) = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        async { tokio::join!(reader.recv(), server_io.read_exact(&mut rest)) },
-    )
+    let (recv_res, read_res) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::join!(reader.recv(), server_io.read_exact(&mut rest))
+    })
     .await
     .expect("remaining 2 bytes of Close echo must flush on subsequent recv");
     assert_eq!(recv_res.unwrap(), None);
@@ -421,7 +417,10 @@ async fn reader_reply_flush_wakes_parked_sink_on_completion() {
     let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
     let waker = Waker::from(Arc::clone(&flag));
     let mut sink_cx = Context::from_waker(&waker);
-    assert!(matches!(writer.poll_flush_sink(&mut sink_cx), Poll::Pending));
+    assert!(matches!(
+        writer.poll_flush_sink(&mut sink_cx),
+        Poll::Pending
+    ));
 
     let mut first = [0u8; 4];
     server_io.read_exact(&mut first).await.unwrap();

@@ -13,7 +13,10 @@ struct Entry {
     family: Family,
     #[cfg_attr(
         not(any(test, feature = "bench-internals")),
-        expect(dead_code, reason = "used by ProfileRegistry under tests and bench-internals")
+        expect(
+            dead_code,
+            reason = "used by ProfileRegistry under tests and bench-internals"
+        )
     )]
     key: &'static str,
     version: u32,

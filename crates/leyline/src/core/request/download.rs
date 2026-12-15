@@ -116,10 +116,7 @@ impl RequestBuilder {
         }
     }
 
-    async fn send_with_prefix_hash(
-        self,
-        partial: &Arc<Partial>,
-    ) -> Result<(Response, Sha256)> {
+    async fn send_with_prefix_hash(self, partial: &Arc<Partial>) -> Result<(Response, Sha256)> {
         let part = Arc::clone(partial);
         let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let flag = Arc::clone(&active);

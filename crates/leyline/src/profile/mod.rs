@@ -44,9 +44,7 @@ pub use coding::Encoding;
 pub(crate) use extension::Carrier;
 pub(crate) use fingerprint::FingerprintSpec;
 #[cfg(feature = "scrape")]
-pub(crate) use fingerprint::{
-    JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP, akamai_fingerprint,
-};
+pub(crate) use fingerprint::{JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP, akamai_fingerprint};
 pub(crate) use h2::{DEFAULT_WINDOW_SIZE, NO_PRIORITY_FRAMES, parse_pseudo_order};
 pub(crate) use h2::{H2Settings, PseudoOrder, SettingId};
 pub(crate) use h3::H3Profile;

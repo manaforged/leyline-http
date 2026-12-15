@@ -245,12 +245,12 @@ pub use bytes::Bytes;
 pub use http;
 pub use url::Url;
 
-pub use crate::core::{
-    Attempt, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response,
-    Retry, Session, SessionBuilder, Stats, Tab,
-};
 #[cfg(feature = "scrape")]
 pub use crate::core::Block;
+pub use crate::core::{
+    Attempt, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response, Retry,
+    Session, SessionBuilder, Stats, Tab,
+};
 pub use crate::deadline::Timeout;
 pub use crate::error::{Error, Kind, Result};
 pub use crate::wire::Body;

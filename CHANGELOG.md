@@ -21,11 +21,27 @@ and publish as separate crates.
   on macOS, Linux, and Windows (adds HTTP/3 `PRIORITY_UPDATE`).
 - A Brave (Chromium 159) profile, `Browser::Brave159`, from captures of Brave
   1.101.63 (Chromium 159) on macOS, Linux, and Windows.
+- Default-on Cargo feature flags `cache`, `profile-toml`, `scrape`, and `doh`
+  so `default-features = false` builds can opt out of the HTTP cache, runtime
+  TOML parsing, scraping/audit helpers, and DNS-over-HTTPS. See
+  [UPGRADE.md](UPGRADE.md#unreleased-default-features--false-notes).
 
 ### Changed
 
 - BoringSSL is pinned to `7968531`, the `boringssl_revision` in Chromium's DEPS
   at tag `159.0.8154.59`, and carries 7 patches.
+- Replaced `tokio-tungstenite`, `futures-util`, parallel RustCrypto crates,
+  and runtime TOML loading of bundled profiles with an internal RFC 6455
+  WebSocket client codec, `leyline-bssl` hashing/RNG, and build-time JSON
+  profile compilation, reducing normal dependencies across default and
+  `--no-default-features` builds.
+- Bundled browser profiles now load lazily per `Browser` variant on first
+  lookup instead of parsing every bundled profile upfront.
+
+### Deprecated
+
+- `SessionBuilder::websocket_accept_unmasked_frames` is deprecated; clients
+  always receive unmasked server frames per RFC 6455 §5.1.
 
 ## 0.3.1 - 2026-12-05
 

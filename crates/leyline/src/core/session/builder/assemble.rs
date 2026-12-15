@@ -14,7 +14,10 @@ impl SessionBuilder {
         mut self,
         derived: DerivedIdentity,
         connector: FingerprintConnector,
-        #[cfg_attr(not(feature = "doh"), expect(unused_variables, reason = "unit handle when doh is disabled"))]
+        #[cfg_attr(
+            not(feature = "doh"),
+            expect(unused_variables, reason = "unit handle when doh is disabled")
+        )]
         doh: super::connect::DohHandle,
     ) -> Session {
         let impersonates = self.impersonates();

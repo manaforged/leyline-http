@@ -181,11 +181,7 @@ impl Lease {
         origin: Option<&Origin>,
         answered: Option<&Origin>,
     ) {
-        self.record_check(
-            result.as_ref().map(Response::is_blocked),
-            origin,
-            answered,
-        );
+        self.record_check(result.as_ref().map(Response::is_blocked), origin, answered);
     }
 
     pub(crate) fn record_result<T>(

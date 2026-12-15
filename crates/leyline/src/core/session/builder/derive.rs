@@ -5,7 +5,7 @@ use http::header::USER_AGENT;
 #[cfg(feature = "scrape")]
 use crate::audit::{AuditTlsCache, ClientHello};
 use crate::core::Identity;
-#[cfg(feature = "scrape")]
+#[cfg(any(feature = "scrape", feature = "http3"))]
 use crate::core::Protocol;
 use crate::error::Result;
 use crate::h2::H2Config;
@@ -23,7 +23,7 @@ pub(in crate::core::session) struct IdentityInputs<'a> {
     pub source: IdentitySource,
     pub platform: Platform,
     pub brand: ChromiumBrand,
-    #[cfg(feature = "scrape")]
+    #[cfg(any(feature = "scrape", feature = "http3"))]
     pub protocol: Protocol,
     #[cfg(feature = "scrape")]
     pub tcp: &'a TcpProfile,

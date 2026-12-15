@@ -30,7 +30,10 @@ pub struct ProfileMeta {
     pub name: String,
     #[cfg_attr(
         not(any(test, feature = "bench-internals")),
-        expect(dead_code, reason = "read by ProfileRegistry under tests and bench-internals")
+        expect(
+            dead_code,
+            reason = "read by ProfileRegistry under tests and bench-internals"
+        )
     )]
     pub browser: String,
     pub version: u32,
@@ -337,10 +340,7 @@ impl BrowserProfile {
         profile.finalize(Some(toml_str))
     }
 
-    pub(crate) fn from_json(
-        json_str: &str,
-        source: Option<&str>,
-    ) -> crate::error::Result<Self> {
+    pub(crate) fn from_json(json_str: &str, source: Option<&str>) -> crate::error::Result<Self> {
         let profile: Self = serde_json::from_str(json_str).map_err(invalid_profile)?;
         profile.finalize(source)
     }

@@ -145,10 +145,9 @@ impl FastH1 {
         };
         match poll {
             Poll::Pending => Step::Done(FastPoll::Pending),
-            Poll::Ready(Ok(0)) => Step::Done(self.fail_io(
-                session,
-                std::io::Error::from(std::io::ErrorKind::WriteZero),
-            )),
+            Poll::Ready(Ok(0)) => Step::Done(
+                self.fail_io(session, std::io::Error::from(std::io::ErrorKind::WriteZero)),
+            ),
             Poll::Ready(Ok(n)) => {
                 self.written += n;
                 if self.written >= self.active_slot_mut().buf.len() {
