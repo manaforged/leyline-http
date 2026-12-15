@@ -67,7 +67,7 @@ compression-brotli = ["dep:brotli"]
 compression-deflate = ["dep:flate2"]
 compression-zstd = ["dep:zstd"]
 multipart = []
-websocket = ["dep:tokio-tungstenite", "futures-util/sink"]
+websocket = ["futures-util/sink"]
 http3 = ["dep:leyline-quiche"]
 socks = []
 # Unsupported `leyline::internals` facade for the benches, fuzz targets, and integration tests.
@@ -105,8 +105,7 @@ percent-encoding = "2.3"
 # -- tracing
 tracing = { workspace = true }
 
-# -- HTTP / WebSocket
-tokio-tungstenite = { workspace = true, optional = true }
+# -- HTTP
 http = "1.4"
 
 # -- misc
@@ -202,6 +201,8 @@ flate2 = { workspace = true }
 brotli = { workspace = true }
 zstd = { workspace = true }
 tracing-core = "0.1.36"
+# Independent RFC 6455 server for WebSocket interop tests only.
+tokio-tungstenite = "0.26"
 
 [lints]
 workspace = true

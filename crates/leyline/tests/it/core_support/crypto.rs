@@ -41,15 +41,15 @@ pub(crate) fn base64_encode(input: impl AsRef<[u8]>) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let input = input.as_ref();
     let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rem) = input.as_chunks::<3>();
+    for c in chunks {
         let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
         out.push(B64[((n >> 18) & 0x3f) as usize]);
         out.push(B64[((n >> 12) & 0x3f) as usize]);
         out.push(B64[((n >> 6) & 0x3f) as usize]);
         out.push(B64[(n & 0x3f) as usize]);
     }
-    match chunks.remainder() {
+    match rem {
         [a] => {
             let n = (*a as u32) << 16;
             out.push(B64[((n >> 18) & 0x3f) as usize]);

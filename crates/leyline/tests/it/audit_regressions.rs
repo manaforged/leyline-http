@@ -84,6 +84,7 @@ async fn autosave_does_not_panic_on_zero_or_max_duration() {
     drop(std::fs::remove_dir_all(&dir));
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn protocol_override_mutation_still_invalidates_http_cache() {
     let gets = Arc::new(AtomicUsize::new(0));

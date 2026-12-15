@@ -42,7 +42,6 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
 }
 
 #[cfg(feature = "websocket")]
-#[allow(dead_code, reason = "used by WebSocket handshake in Milestone 3")]
 pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     let digest = bssl_hash(MessageDigest::sha1(), data).expect("BoringSSL SHA-1");
     let mut out = [0u8; 20];
@@ -92,7 +91,7 @@ pub(crate) fn hex_decode(input: &str) -> Result<Vec<u8>, &'static str> {
         return Err("odd hex length");
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
+    for chunk in bytes.as_chunks::<2>().0 {
         let Some(b) = hex_decode_byte(chunk) else {
             return Err("invalid hex character");
         };
@@ -103,15 +102,15 @@ pub(crate) fn hex_decode(input: &str) -> Result<Vec<u8>, &'static str> {
 
 pub(crate) fn base64_encode_bytes(input: &[u8]) -> String {
     let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rem) = input.as_chunks::<3>();
+    for c in chunks {
         let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
         out.push(B64_ENC[((n >> 18) & 0x3f) as usize]);
         out.push(B64_ENC[((n >> 12) & 0x3f) as usize]);
         out.push(B64_ENC[((n >> 6) & 0x3f) as usize]);
         out.push(B64_ENC[(n & 0x3f) as usize]);
     }
-    match chunks.remainder() {
+    match rem {
         [a] => {
             let n = (*a as u32) << 16;
             out.push(B64_ENC[((n >> 18) & 0x3f) as usize]);
@@ -152,7 +151,7 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let last = bytes.len() / 4 - 1;
-    for (idx, c) in bytes.chunks_exact(4).enumerate() {
+    for (idx, c) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let a = b64_val(c[0]).ok_or("invalid base64 byte")?;
         let b = b64_val(c[1]).ok_or("invalid base64 byte")?;
         if c[2] == b'=' {
@@ -268,8 +267,8 @@ mod tests {
         assert_eq!(enc, "000f10abff");
         assert_eq!(hex_decode(&enc).unwrap(), raw);
         assert_eq!(hex_decode("000F10ABFF").unwrap(), raw);
-        assert!(hex_decode("abc").is_err());
-        assert!(hex_decode("zz").is_err());
+        let _ = hex_decode("abc").unwrap_err();
+        let _ = hex_decode("zz").unwrap_err();
     }
 
     #[test]
@@ -286,8 +285,8 @@ mod tests {
             assert_eq!(base64_encode_bytes(plain), expected);
             assert_eq!(base64_decode(expected).unwrap(), plain);
         }
-        assert!(base64_decode("Zg=").is_err());
-        assert!(base64_decode("Zh==").is_err());
-        assert!(base64_decode("Zm9=").is_err());
+        let _ = base64_decode("Zg=").unwrap_err();
+        let _ = base64_decode("Zh==").unwrap_err();
+        let _ = base64_decode("Zm9=").unwrap_err();
     }
 }

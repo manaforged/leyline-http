@@ -388,6 +388,7 @@ async fn a_response_names_the_address_it_came_from() -> Check {
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn a_cached_response_says_it_came_from_the_cache() -> Check {
     let server =
@@ -517,6 +518,7 @@ async fn a_hook_that_removes_one_header_keeps_the_order_of_the_rest() -> Check {
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn a_forced_protocol_skips_the_cache() -> Check {
     let server =
@@ -724,6 +726,7 @@ fn a_jar_takes_url_strings_and_a_built_cookie_covers_subdomains() -> Check {
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn none_removes_a_size_cap_for_one_request_and_turns_the_cache_off() -> Check {
     let server = testing::Server::http(|_| {

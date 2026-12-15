@@ -19,7 +19,7 @@ system trust-store loading, streaming bodies, SSE, and `Session::robots`
 | `compression-deflate` | yes | deflate bodies and the zlib certificate decompressor. Pulls in `flate2`. |
 | `compression-zstd` | yes | zstd bodies and the zstd certificate decompressor. Pulls in `zstd`. |
 | `multipart` | yes | Adds `leyline::multipart` and `RequestBuilder::multipart`. |
-| `websocket` | yes | Adds `RequestBuilder::websocket`, `WebSocket`, and `Message`. Pulls in `tokio-tungstenite`. |
+| `websocket` | yes | Adds `RequestBuilder::websocket`, `WebSocket`, and `Message`. |
 | `http3` | yes | Adds the `Http3` and `Race` policies and `leyline-quiche`. |
 | `html` | yes | Implies `multipart`. Adds `leyline::html`, `Session::crawl` (`crawl::{Crawl, Page, Respect, Scope, SkipReason}`), and `Tab::submit_form`. (`crawl::Robots` always compiles.) See [Accounts](accounts.md#log-in-with-the-pages-form). |
 | `socks` | no | SOCKS5 proxies, and HTTP/3 through a SOCKS5 proxy. Without it, a `socks5://` or `socks5h://` session proxy, proxy list entry, or environment proxy fails `build()` with `Kind::Config`, and one set on a request fails that request with `Kind::Proxy`. |

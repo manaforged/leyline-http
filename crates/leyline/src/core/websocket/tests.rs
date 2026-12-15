@@ -1,4 +1,5 @@
-use super::handshake::{forwards, overlay_headers, tungstenite_config, ws_header_pair};
+use super::handshake::{forwards, overlay_headers, ws_header_pair};
+use super::wire::WireConfig;
 use crate::core::config::WebSocketOptions;
 use crate::wire::HeaderPair;
 use http::Version;
@@ -61,7 +62,7 @@ fn websocket_config_limits_are_applied() {
         read_buffer_size: Some(1024),
         ..WebSocketOptions::default()
     };
-    let mapped = tungstenite_config(&cfg);
+    let mapped = WireConfig::from_options(&cfg);
     assert_eq!(mapped.max_frame_size, Some(4096));
     assert_eq!(mapped.max_message_size, Some(8192));
     assert_eq!(mapped.read_buffer_size, 1024);
