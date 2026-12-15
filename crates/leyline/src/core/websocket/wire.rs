@@ -196,7 +196,7 @@ struct WriteState<S> {
     buf: BytesMut,
     cfg: WireConfig,
     close_sent: bool,
-    shutdown: bool,
+    shutdown_started: bool,
     reply_pending: bool,
     sink_waker: Option<Waker>,
 }
@@ -291,18 +291,21 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
     }
 
     fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        if self.shutdown_started {
+            return Pin::new(&mut self.io)
+                .poll_shutdown(cx)
+                .map_err(|e| wire_error("ws close", WireError::Io(e)));
+        }
         if let Err(e) = self.enqueue_close_if_unsent(&[], false) {
             return Poll::Ready(Err(wire_error("ws close", e)));
         }
         match self.poll_flush_all(cx) {
-            Poll::Ready(Ok(())) => match Pin::new(&mut self.io).poll_shutdown(cx) {
-                Poll::Ready(Ok(())) => {
-                    self.shutdown = true;
-                    Poll::Ready(Ok(()))
-                }
-                Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", WireError::Io(e)))),
-                Poll::Pending => Poll::Pending,
-            },
+            Poll::Ready(Ok(())) => {
+                self.shutdown_started = true;
+                Pin::new(&mut self.io)
+                    .poll_shutdown(cx)
+                    .map_err(|e| wire_error("ws close", WireError::Io(e)))
+            }
             Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", e))),
             Poll::Pending => Poll::Pending,
         }
@@ -378,7 +381,7 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
 
     fn queue_pong(&self, payload: &[u8]) -> std::result::Result<(), WireError> {
         let mut st = lock(&self.state);
-        if st.shutdown {
+        if st.shutdown_started {
             return Ok(());
         }
         st.enqueue_reply(OP_PONG, payload)
@@ -686,7 +689,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 buf: BytesMut::with_capacity(cfg.write_buffer_size.min(64 * 1024)),
                 cfg,
                 close_sent: false,
-                shutdown: false,
+                shutdown_started: false,
                 reply_pending: false,
                 sink_waker: None,
             })),

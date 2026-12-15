@@ -522,24 +522,94 @@ async fn ping_after_local_close_still_sends_pong() {
         Some(Message::Ping(ping_payload.to_vec()))
     );
 
-    let mut pong_hdr = [0u8; 6];
-    tokio::time::timeout(
+    let (op, payload) = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        server_io.read_exact(&mut pong_hdr),
+        read_client_frame(&mut server_io),
     )
     .await
-    .expect("Pong must be sent in response to Ping after local Close")
-    .unwrap();
-    assert_eq!(pong_hdr[0] & 0x0f, OP_PONG);
-    let len = (pong_hdr[1] & 0x7f) as usize;
-    assert_eq!(len, ping_payload.len());
-    let mask = &pong_hdr[2..6];
-    let mut masked = vec![0u8; len];
-    server_io.read_exact(&mut masked).await.unwrap();
-    for (i, b) in masked.iter_mut().enumerate() {
-        *b ^= mask[i & 3];
+    .expect("Pong must be sent in response to Ping after local Close");
+    assert_eq!(op, OP_PONG);
+    assert_eq!(payload, ping_payload);
+}
+
+#[tokio::test]
+async fn ping_during_pending_transport_shutdown_does_not_write_or_fail() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Waker;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    struct PendingShutdownIo {
+        inner: tokio::io::DuplexStream,
+        write_closed: bool,
+        finish_shutdown: Arc<AtomicBool>,
     }
-    assert_eq!(masked, ping_payload);
+    impl AsyncRead for PendingShutdownIo {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for PendingShutdownIo {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.write_closed {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "write half closed",
+                )));
+            }
+            Pin::new(&mut self.inner).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.write_closed = true;
+            if !self.finish_shutdown.load(Ordering::SeqCst) {
+                return Poll::Pending;
+            }
+            Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    let (client_io, mut server_io) = duplex(128);
+    let finish_shutdown = Arc::new(AtomicBool::new(false));
+    let conn = WsConn::new(
+        PendingShutdownIo {
+            inner: client_io,
+            write_closed: false,
+            finish_shutdown: Arc::clone(&finish_shutdown),
+        },
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (mut writer, mut reader) = conn.split();
+
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(writer.poll_close_sink(&mut cx), Poll::Pending));
+    let (close_op, _) = read_client_frame(&mut server_io).await;
+    assert_eq!(close_op, OP_CLOSE);
+
+    server_io
+        .write_all(&server_frame(true, OP_PING, b"hb"))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.recv().await.unwrap(),
+        Some(Message::Ping(b"hb".to_vec()))
+    );
+
+    finish_shutdown.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        writer.poll_close_sink(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
 }
 
 #[tokio::test]
