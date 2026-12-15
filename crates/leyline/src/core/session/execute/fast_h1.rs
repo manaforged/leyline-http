@@ -41,6 +41,11 @@ enum Phase {
     Reading,
 }
 
+enum Step {
+    Continue,
+    Done(FastPoll),
+}
+
 pub(in crate::core::session) struct FastH1 {
     attempt: Option<DraftBox>,
     permit: Option<H1Permit>,
@@ -56,6 +61,53 @@ pub(in crate::core::session) struct FastH1 {
     scheme: Scheme,
 }
 
+#[inline]
+fn build_h1_head(
+    slot: &mut crate::pool::types::H1SlotInner,
+    first_head: bool,
+    header_end: usize,
+    body_start: usize,
+    is_head: bool,
+    parsed: (u16, u8, BodyFraming, crate::wire::Seen),
+) -> H1Head {
+    let (status, minor, framing, seen) = parsed;
+    let cached_shared = if first_head && header_end <= MAX_CACHED_H1_HEAD_BYTES {
+        let fp = head_fingerprint(&slot.buf[..header_end], is_head);
+        if slot.last_resp_hash == fp {
+            let shared = crate::wire::SharedFields::from_raw(&slot.buf[..header_end], seen);
+            slot.buf.advance(body_start);
+            slot.last_resp = Some(crate::pool::types::CachedH1Resp {
+                fields: Arc::clone(&shared),
+                is_head,
+                status,
+                minor,
+                framing,
+            });
+            Some(shared)
+        } else {
+            slot.last_resp_hash = fp;
+            None
+        }
+    } else {
+        None
+    };
+    let headers = match cached_shared {
+        Some(shared) => Fields::shared(shared),
+        None => {
+            let raw = slot.buf.split_to(header_end).freeze();
+            slot.buf.advance(4);
+            Fields::raw(raw, seen)
+        }
+    };
+    H1Head {
+        status,
+        headers,
+        minor,
+        framing,
+        initial_body: std::mem::take(&mut slot.buf),
+    }
+}
+
 impl FastH1 {
     pub(in crate::core::session) fn poll_step(
         self: Pin<&mut Self>,
@@ -64,179 +116,161 @@ impl FastH1 {
     ) -> FastPoll {
         let this = self.get_mut();
         loop {
-            match this.phase {
-                Phase::Writing => {
-                    let slot = &mut *this
-                        .slot
-                        .as_mut()
-                        .expect("invariant: FastH1 polled after completion")
-                        .inner;
-                    let written = this.written;
-                    match Pin::new(slot.io.as_mut()).poll_write(cx, &slot.buf[written..]) {
-                        Poll::Pending => return FastPoll::Pending,
-                        Poll::Ready(Ok(0)) => {
-                            return this.fail_io(
-                                session,
-                                std::io::Error::from(std::io::ErrorKind::WriteZero),
-                            );
-                        }
-                        Poll::Ready(Ok(n)) => {
-                            this.written += n;
-                            if this.written >= slot.buf.len() {
-                                this.phase = Phase::Flushing;
-                            }
-                        }
-                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
-                    }
-                }
-                Phase::Flushing => {
-                    let slot = &mut *this
-                        .slot
-                        .as_mut()
-                        .expect("invariant: FastH1 polled after completion")
-                        .inner;
-                    match Pin::new(slot.io.as_mut()).poll_flush(cx) {
-                        Poll::Pending => return FastPoll::Pending,
-                        Poll::Ready(Ok(())) => {
-                            slot.buf.clear();
-                            this.phase = Phase::Reading;
-                        }
-                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
-                    }
-                }
-                Phase::Reading => {
-                    let slot = &mut *this
-                        .slot
-                        .as_mut()
-                        .expect("invariant: FastH1 polled after completion")
-                        .inner;
-                    if !slot.buf.is_empty() {
-                        match scan_header_end(&slot.buf) {
-                            HeaderEnd::Found(header_end) => {
-                                let body_start = header_end + 4;
-                                this.head_bytes += body_start;
-                                if this.head_bytes > MAX_H1_HEADER_BYTES {
-                                    return this.fail_h1(session, headers_too_large());
-                                }
-                                let method = &this
-                                    .attempt
-                                    .as_ref()
-                                    .expect("invariant: FastH1 has attempt")
-                                    .method;
-                                let is_head = *method == http::Method::HEAD;
-                                if this.head_bytes == body_start
-                                    && let Some(cached) = &slot.last_resp
-                                    && cached.is_head == is_head
-                                    && cached.fields.raw_bytes() == Some(&slot.buf[..header_end])
-                                {
-                                    let headers = Fields::shared(Arc::clone(&cached.fields));
-                                    let status = cached.status;
-                                    let minor = cached.minor;
-                                    let framing = cached.framing;
-                                    slot.buf.advance(body_start);
-                                    let initial_body = std::mem::take(&mut slot.buf);
-                                    let head = H1Head {
-                                        status,
-                                        headers,
-                                        minor,
-                                        framing,
-                                        initial_body,
-                                    };
-                                    return this.finish_head(session, head);
-                                }
-                                match final_head(
-                                    &slot.buf[..header_end],
-                                    method,
-                                    &mut this.response_state,
-                                ) {
-                                    Ok(Some((status, minor, framing, seen))) => {
-                                        let cached_shared = if this.head_bytes == body_start
-                                            && header_end <= MAX_CACHED_H1_HEAD_BYTES
-                                        {
-                                            let fp =
-                                                head_fingerprint(&slot.buf[..header_end], is_head);
-                                            if slot.last_resp_hash == fp {
-                                                let shared = crate::wire::SharedFields::from_raw(
-                                                    &slot.buf[..header_end],
-                                                    seen,
-                                                );
-                                                slot.buf.advance(body_start);
-                                                slot.last_resp =
-                                                    Some(crate::pool::types::CachedH1Resp {
-                                                        fields: Arc::clone(&shared),
-                                                        is_head,
-                                                        status,
-                                                        minor,
-                                                        framing,
-                                                    });
-                                                Some(shared)
-                                            } else {
-                                                slot.last_resp_hash = fp;
-                                                None
-                                            }
-                                        } else {
-                                            None
-                                        };
-                                        let headers = match cached_shared {
-                                            Some(shared) => Fields::shared(shared),
-                                            None => {
-                                                let raw = slot.buf.split_to(header_end).freeze();
-                                                slot.buf.advance(4);
-                                                Fields::raw(raw, seen)
-                                            }
-                                        };
-                                        let initial_body = std::mem::take(&mut slot.buf);
-                                        let head = H1Head {
-                                            status,
-                                            headers,
-                                            minor,
-                                            framing,
-                                            initial_body,
-                                        };
-                                        return this.finish_head(session, head);
-                                    }
-                                    Ok(None) => {
-                                        slot.buf.advance(body_start);
-                                        continue;
-                                    }
-                                    Err(err) => {
-                                        return this.fail_h1(session, H1Error::Request(err));
-                                    }
-                                }
-                            }
-                            HeaderEnd::BareLf => {
-                                return this.fail_h1(
-                                    session,
-                                    H1Error::Request(malformed(
-                                        "HTTP/1.1 head has a bare LF line ending",
-                                    )),
-                                );
-                            }
-                            HeaderEnd::Incomplete => {}
-                        }
-                        if slot.buf.len() > MAX_H1_HEADER_BYTES {
-                            return this.fail_h1(session, headers_too_large());
-                        }
-                    }
-                    if slot.buf.capacity() - slot.buf.len() < READ_SLAB_MIN_SPARE {
-                        slot.buf.reserve(READ_SLAB_SIZE);
-                    }
-                    let mut limited = (&mut slot.buf).limit(READ_SLAB_MIN_SPARE);
-                    match tokio_util::io::poll_read_buf(
-                        Pin::new(slot.io.as_mut()),
-                        cx,
-                        &mut limited,
-                    ) {
-                        Poll::Pending => return FastPoll::Pending,
-                        Poll::Ready(Ok(0)) => {
-                            return this.fail_h1(session, closed("before HTTP/1.1 headers"));
-                        }
-                        Poll::Ready(Ok(_)) => {}
-                        Poll::Ready(Err(err)) => return this.fail_io(session, err),
-                    }
-                }
+            let step = match this.phase {
+                Phase::Writing => this.poll_writing(session, cx),
+                Phase::Flushing => this.poll_flushing(session, cx),
+                Phase::Reading => this.poll_reading(session, cx),
+            };
+            if let Step::Done(done) = step {
+                return done;
             }
         }
+    }
+
+    #[inline]
+    fn active_slot_mut(&mut self) -> &mut crate::pool::types::H1SlotInner {
+        &mut self
+            .slot
+            .as_mut()
+            .expect("invariant: FastH1 polled after completion")
+            .inner
+    }
+
+    #[inline]
+    fn poll_writing(&mut self, session: &Session, cx: &mut Context<'_>) -> Step {
+        let written = self.written;
+        let poll = {
+            let slot = self.active_slot_mut();
+            Pin::new(slot.io.as_mut()).poll_write(cx, &slot.buf[written..])
+        };
+        match poll {
+            Poll::Pending => Step::Done(FastPoll::Pending),
+            Poll::Ready(Ok(0)) => Step::Done(self.fail_io(
+                session,
+                std::io::Error::from(std::io::ErrorKind::WriteZero),
+            )),
+            Poll::Ready(Ok(n)) => {
+                self.written += n;
+                if self.written >= self.active_slot_mut().buf.len() {
+                    self.phase = Phase::Flushing;
+                }
+                Step::Continue
+            }
+            Poll::Ready(Err(err)) => Step::Done(self.fail_io(session, err)),
+        }
+    }
+
+    #[inline]
+    fn poll_flushing(&mut self, session: &Session, cx: &mut Context<'_>) -> Step {
+        let poll = Pin::new(self.active_slot_mut().io.as_mut()).poll_flush(cx);
+        match poll {
+            Poll::Pending => Step::Done(FastPoll::Pending),
+            Poll::Ready(Ok(())) => {
+                self.active_slot_mut().buf.clear();
+                self.phase = Phase::Reading;
+                Step::Continue
+            }
+            Poll::Ready(Err(err)) => Step::Done(self.fail_io(session, err)),
+        }
+    }
+
+    #[inline]
+    fn poll_reading(&mut self, session: &Session, cx: &mut Context<'_>) -> Step {
+        if !self.active_slot_mut().buf.is_empty() {
+            match scan_header_end(&self.active_slot_mut().buf) {
+                HeaderEnd::Found(header_end) => {
+                    return self.decode_h1_head(session, header_end);
+                }
+                HeaderEnd::BareLf => {
+                    return Step::Done(self.fail_h1(
+                        session,
+                        H1Error::Request(malformed("HTTP/1.1 head has a bare LF line ending")),
+                    ));
+                }
+                HeaderEnd::Incomplete => {}
+            }
+            if self.active_slot_mut().buf.len() > MAX_H1_HEADER_BYTES {
+                return Step::Done(self.fail_h1(session, headers_too_large()));
+            }
+        }
+        let slot = self.active_slot_mut();
+        if slot.buf.capacity() - slot.buf.len() < READ_SLAB_MIN_SPARE {
+            slot.buf.reserve(READ_SLAB_SIZE);
+        }
+        let mut limited = (&mut slot.buf).limit(READ_SLAB_MIN_SPARE);
+        match tokio_util::io::poll_read_buf(Pin::new(slot.io.as_mut()), cx, &mut limited) {
+            Poll::Pending => Step::Done(FastPoll::Pending),
+            Poll::Ready(Ok(0)) => {
+                Step::Done(self.fail_h1(session, closed("before HTTP/1.1 headers")))
+            }
+            Poll::Ready(Ok(_)) => Step::Continue,
+            Poll::Ready(Err(err)) => Step::Done(self.fail_io(session, err)),
+        }
+    }
+
+    #[inline]
+    fn decode_h1_head(&mut self, session: &Session, header_end: usize) -> Step {
+        let body_start = header_end + 4;
+        self.head_bytes += body_start;
+        if self.head_bytes > MAX_H1_HEADER_BYTES {
+            return Step::Done(self.fail_h1(session, headers_too_large()));
+        }
+        let method = self
+            .attempt
+            .as_ref()
+            .expect("invariant: FastH1 has attempt")
+            .method
+            .clone();
+        let is_head = method == http::Method::HEAD;
+        let first_head = self.head_bytes == body_start;
+        if let Some(head) = self.try_cached_h1_head(first_head, header_end, body_start, is_head) {
+            return Step::Done(self.finish_head(session, head));
+        }
+        let slot = &mut *self
+            .slot
+            .as_mut()
+            .expect("invariant: FastH1 polled after completion")
+            .inner;
+        let parsed = final_head(&slot.buf[..header_end], &method, &mut self.response_state);
+        match parsed {
+            Ok(Some(parsed)) => {
+                let head = build_h1_head(slot, first_head, header_end, body_start, is_head, parsed);
+                Step::Done(self.finish_head(session, head))
+            }
+            Ok(None) => {
+                slot.buf.advance(body_start);
+                Step::Continue
+            }
+            Err(err) => Step::Done(self.fail_h1(session, H1Error::Request(err))),
+        }
+    }
+
+    #[inline]
+    fn try_cached_h1_head(
+        &mut self,
+        first_head: bool,
+        header_end: usize,
+        body_start: usize,
+        is_head: bool,
+    ) -> Option<H1Head> {
+        let slot = self.active_slot_mut();
+        if !first_head {
+            return None;
+        }
+        let cached = slot.last_resp.as_ref()?;
+        if cached.is_head != is_head || cached.fields.raw_bytes() != Some(&slot.buf[..header_end]) {
+            return None;
+        }
+        let headers = Fields::shared(Arc::clone(&cached.fields));
+        let (status, minor, framing) = (cached.status, cached.minor, cached.framing);
+        slot.buf.advance(body_start);
+        Some(H1Head {
+            status,
+            headers,
+            minor,
+            framing,
+            initial_body: std::mem::take(&mut slot.buf),
+        })
     }
 
     fn finish_head(&mut self, session: &Session, mut head: H1Head) -> FastPoll {
