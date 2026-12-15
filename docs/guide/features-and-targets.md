@@ -15,6 +15,7 @@ system trust-store loading, streaming bodies, SSE, and `Session::robots`
 | `cache` | yes | Adds `SessionBuilder::cache` and `Session::clear_cache` (RFC 9111 in-memory HTTP cache). Pulls in `http-cache-semantics`. |
 | `profile-toml` | yes | Adds runtime TOML parsing for `SessionBuilder::profile`, `SessionBuilder::block_rules`, and `TcpProfile::from_str`. Pulls in `toml`. Built-in profiles, platforms, and block rules are pre-compiled to JSON at build time and work without this feature. |
 | `scrape` | yes | Adds bot/WAF block detection (`Block`, `SessionBuilder::block_rules`/`block_statuses`, `Response::block`), `robots.txt` (`crawl::Robots`, `Session::robots`), and JA3/JA4/JA4H/JA4T/Akamai audit (`SessionBuilder::audit`, `Response::fingerprint`, `TcpProfile::ja4t`). Off removes the per-response block check. |
+| `doh` | yes | Adds DNS-over-HTTPS (`SessionBuilder::doh`) and the RFC 8484 / SVCB/ECH DNS wire codec. |
 | `charset` | yes | Adds `encoding_rs`. Without it, `Response::text` decodes lossy UTF-8 and ignores the `Content-Type` charset. |
 | `compression-gzip` | yes | gzip bodies and the zlib certificate decompressor. Pulls in `flate2`. |
 | `compression-brotli` | yes | Brotli bodies and the Brotli certificate decompressor. Pulls in `brotli`. |

@@ -87,15 +87,20 @@ impl Session {
         inner.pool = std::sync::Arc::new(self.inner.pool.sibling());
         inner.shutdown = std::sync::Arc::default();
         inner.writers = std::sync::Arc::default();
-        inner.doh = self
-            .inner
-            .doh
-            .as_ref()
-            .map(|doh| std::sync::Arc::new(doh.per_core()));
-        let base = inner
-            .doh
-            .as_ref()
-            .map(|doh| std::sync::Arc::clone(doh) as std::sync::Arc<dyn crate::net::Resolver>);
+        #[cfg(feature = "doh")]
+        let base = {
+            inner.doh = self
+                .inner
+                .doh
+                .as_ref()
+                .map(|doh| std::sync::Arc::new(doh.per_core()));
+            inner
+                .doh
+                .as_ref()
+                .map(|doh| std::sync::Arc::clone(doh) as std::sync::Arc<dyn crate::net::Resolver>)
+        };
+        #[cfg(not(feature = "doh"))]
+        let base = None;
         let resolver = inner.inputs.dns_config.clone().into_resolver_with(base);
         inner.connector = inner.connector.clone().with_resolver(resolver);
         session

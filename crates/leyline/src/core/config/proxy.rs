@@ -174,6 +174,7 @@ impl Proxy {
         Ok(())
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn same_for_doh(&self, other: &Self) -> bool {
         self.use_env == other.use_env
             && self.from_env == other.from_env

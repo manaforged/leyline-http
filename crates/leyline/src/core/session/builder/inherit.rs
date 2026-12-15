@@ -30,13 +30,14 @@ impl Parent {
     pub(super) fn shared_connector(
         &self,
         child: &SessionBuilder,
-    ) -> Option<(
-        FingerprintConnector,
-        Option<Arc<crate::core::doh::DohResolver>>,
-    )> {
+    ) -> Option<(FingerprintConnector, super::connect::DohHandle)> {
         let parent = &self.session.inner;
         let same_inputs = child.pool_inputs() == parent.inputs.pool_inputs();
-        (!self.separate_pool && same_inputs).then(|| (parent.connector.clone(), parent.doh.clone()))
+        #[cfg(feature = "doh")]
+        let doh = parent.doh.clone();
+        #[cfg(not(feature = "doh"))]
+        let doh = ();
+        (!self.separate_pool && same_inputs).then(|| (parent.connector.clone(), doh))
     }
 
     pub(super) fn share_with(self, child: &mut Session, shared: Option<TcpProfile>) -> Result<()> {

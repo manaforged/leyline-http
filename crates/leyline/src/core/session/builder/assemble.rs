@@ -14,7 +14,8 @@ impl SessionBuilder {
         mut self,
         derived: DerivedIdentity,
         connector: FingerprintConnector,
-        doh: Option<Arc<crate::core::doh::DohResolver>>,
+        #[cfg_attr(not(feature = "doh"), expect(unused_variables, reason = "unit handle when doh is disabled"))]
+        doh: super::connect::DohHandle,
     ) -> Session {
         let impersonates = self.impersonates();
         let pool = Arc::new(self.pool_inputs().pool(impersonates));
@@ -57,6 +58,7 @@ impl SessionBuilder {
             cache: (self.cache > 0).then(|| Arc::new(Cache::new(self.cache))),
             proxy_shown: self.proxy_config.shown_url(),
             connector,
+            #[cfg(feature = "doh")]
             doh,
             h2_config: derived.h2_config,
             pool,

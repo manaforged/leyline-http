@@ -312,6 +312,7 @@ fn a_padded_proxy_url_is_shown_as_parsed() {
     );
 }
 
+#[cfg(feature = "doh")]
 #[test]
 fn proxy_same_for_doh_checks_all_fields() {
     let base = Proxy::new()
@@ -380,6 +381,7 @@ fn proxy_pool_bypasses_all_requires_non_empty_and_every_entry_bypassed() {
     assert!(!mixed.bypasses_all_url(&url_for("skip.local")));
 }
 
+#[cfg(feature = "doh")]
 #[test]
 fn proxy_pool_same_for_doh_checks_len_and_each_entry() {
     use crate::core::proxy_pool::ProxyPool;

@@ -45,6 +45,7 @@ default = [
     "cache",
     "profile-toml",
     "scrape",
+    "doh",
     "charset",
     "compression-gzip",
     "compression-brotli",
@@ -66,6 +67,8 @@ profile-toml = ["dep:toml"]
 # (crawl::Robots, Session::robots), and JA3/JA4/JA4H/JA4T/Akamai audit
 # (SessionBuilder::audit, Response::fingerprint, TcpProfile::ja4t).
 scrape = []
+# DNS-over-HTTPS (SessionBuilder::doh) and RFC 8484 / SVCB/ECH DNS wire codec.
+doh = []
 # Charset-aware response-body text decoding (Content-Type charset + BOM, via
 # encoding_rs). Off → Response::text falls back to UTF-8 lossy.
 charset = ["dep:encoding_rs"]

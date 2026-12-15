@@ -9,6 +9,7 @@ mod config;
 mod crawl;
 pub(crate) mod decompress;
 mod digest;
+#[cfg(feature = "doh")]
 pub(crate) mod doh;
 
 mod fetch_site;

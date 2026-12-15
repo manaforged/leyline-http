@@ -133,6 +133,7 @@ pub(crate) struct SessionInner {
     cache: Option<Arc<cache::Cache>>,
     proxy_shown: Option<url::Url>,
     connector: FingerprintConnector,
+    #[cfg(feature = "doh")]
     doh: Option<Arc<crate::core::doh::DohResolver>>,
     h2_config: H2Config,
     pool: Arc<Pool>,

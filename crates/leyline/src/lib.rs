@@ -166,6 +166,7 @@ pub mod internals {
         }
 
         /// Parses a DNS wire response packet and extracts addresses and SVCB/HTTPS ECH configs.
+        #[cfg(feature = "doh")]
         pub fn parse_dns_response(packet: &[u8]) {
             drop(crate::net::dns_wire::parse_response(packet));
             let _ = crate::net::dns_wire::extract_ech_from_svcb(packet);

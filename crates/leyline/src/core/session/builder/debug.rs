@@ -6,6 +6,13 @@ use crate::util::masked;
 impl fmt::Debug for SessionBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let profile = self.profile.as_ref().map(|p| p.meta.name.as_str());
+        #[cfg(feature = "doh")]
+        let doh_endpoint = self
+            .doh_endpoint
+            .as_ref()
+            .map(|url| crate::util::redact(url.as_str()));
+        #[cfg(not(feature = "doh"))]
+        let doh_endpoint: Option<String> = None;
         f.debug_struct("SessionBuilder")
             .field("browser", &self.browser)
             .field("profile", &profile)
@@ -15,13 +22,7 @@ impl fmt::Debug for SessionBuilder {
             .field("protocol_policy", &self.protocol_policy)
             .field("proxy", &self.proxy_config)
             .field("dns", &self.dns_config)
-            .field(
-                "doh_endpoint",
-                &self
-                    .doh_endpoint
-                    .as_ref()
-                    .map(|url| crate::util::redact(url.as_str())),
-            )
+            .field("doh_endpoint", &doh_endpoint)
             .field("timeouts", &self.timeouts)
             .field("pool", &self.pool_config)
             .field("socket", &self.socket_config)

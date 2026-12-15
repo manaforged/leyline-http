@@ -209,6 +209,7 @@ impl Tls {
         self.auto_ech
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn clear_origin_identity(&mut self) {
         self.client_identity = None;
         self.pinned_leaf_sha256.clear();
