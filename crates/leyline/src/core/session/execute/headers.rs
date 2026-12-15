@@ -339,13 +339,21 @@ impl Session {
     }
 
     pub(super) fn audit_copy(&self, headers: &[HeaderPair]) -> Vec<(String, String)> {
-        if self.inner.audit_tls.is_none() {
-            return Vec::new();
+        #[cfg(feature = "scrape")]
+        {
+            if self.inner.audit_tls.is_none() {
+                return Vec::new();
+            }
+            headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         }
-        headers
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+        #[cfg(not(feature = "scrape"))]
+        {
+            let _ = headers;
+            Vec::new()
+        }
     }
 
     pub(in crate::core::session) fn merge_session_headers(

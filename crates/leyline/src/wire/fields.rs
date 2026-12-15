@@ -4,7 +4,9 @@ use std::sync::{Arc, OnceLock};
 use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
-use super::h1::{find_values, first_value, parse_head};
+#[cfg(feature = "scrape")]
+use super::h1::find_values;
+use super::h1::{first_value, parse_head};
 use crate::util::has_token;
 
 /// Header facts the request path reads without a header map.
@@ -171,6 +173,7 @@ fn build_packed(data: &[u8]) -> HeaderMap {
     out
 }
 
+#[cfg(feature = "scrape")]
 fn any_packed_value(data: &[u8], name: &HeaderName, mut hit: impl FnMut(&[u8]) -> bool) -> bool {
     let target = name.as_str().as_bytes();
     iter_packed(data)
@@ -328,6 +331,7 @@ impl Fields {
         }
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn any_value(&self, name: &HeaderName, mut hit: impl FnMut(&[u8]) -> bool) -> bool {
         match &self.0 {
             Repr::Empty => false,

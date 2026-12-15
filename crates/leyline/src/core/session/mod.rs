@@ -76,6 +76,7 @@ impl Protocol {
         }
     }
 
+    #[cfg(feature = "scrape")]
     fn tcp_offers_h2(self) -> bool {
         self.tcp_route().unwrap_or(Route::Auto) != Route::Http1
     }
@@ -139,6 +140,7 @@ pub(crate) struct SessionInner {
     digest_nonces: Arc<crate::core::digest::DigestNonces>,
     shutdown: Arc<crate::core::shutdown::Shutdown>,
     writers: Arc<std::sync::Mutex<Vec<AutosaveWriter>>>,
+    #[cfg(feature = "scrape")]
     audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
     #[cfg(feature = "http3")]
     h3_config: Option<crate::quic::H3Config>,

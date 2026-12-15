@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+#[cfg(feature = "scrape")]
 use http::HeaderName;
 
 use super::*;
@@ -140,12 +141,14 @@ pub(crate) fn scan_head(head: &[u8]) -> Result<(u16, u8, Scanned<'_>), Error> {
     Fold::run(head, Scanned::default())
 }
 
+#[cfg(feature = "scrape")]
 struct Target<'n, F> {
     name: &'n HeaderName,
     hit: F,
     found: bool,
 }
 
+#[cfg(feature = "scrape")]
 impl<'a, F: FnMut(&[u8]) -> bool> Pick<'a> for Target<'_, F> {
     type Key = ();
 
@@ -165,6 +168,7 @@ impl<'a, F: FnMut(&[u8]) -> bool> Pick<'a> for Target<'_, F> {
     }
 }
 
+#[cfg(feature = "scrape")]
 pub(crate) fn find_values(head: &[u8], name: &HeaderName, hit: impl FnMut(&[u8]) -> bool) -> bool {
     let wanted = name.as_str().as_bytes();
     let named = std::iter::once(0)

@@ -141,9 +141,11 @@ fn write_bundled_json(root: &Path, out: &Path, rows: &[browser::Row]) -> BuildRe
     for (src, dst) in [
         ("bare.toml", "bare.json"),
         ("platforms.toml", "platforms.json"),
-        ("blocks.toml", "blocks.json"),
     ] {
         write_toml_as_json(&root.join(src), &out.join(dst))?;
+    }
+    if std::env::var_os("CARGO_FEATURE_SCRAPE").is_some() {
+        write_toml_as_json(&root.join("blocks.toml"), &out.join("blocks.json"))?;
     }
     let profiles_out = out.join("profiles_json");
     for row in rows {

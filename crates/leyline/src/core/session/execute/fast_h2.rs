@@ -215,7 +215,7 @@ impl Session {
             && attempt.carry.proxy().is_none()
             && self.inner.inputs.credential.is_none()
             && self.has_no_host_limits()
-            && self.inner.audit_tls.is_none()
+            && self.is_not_audited()
             && attempt.carry.overrides.is_none()
             && matches!(attempt.body.0, BodyKind::Empty)
             && matches!(attempt.response, ResponseMode::Buffered)

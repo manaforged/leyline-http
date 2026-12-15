@@ -71,6 +71,7 @@ pub mod guide {
     pub struct ApiClients;
 }
 
+#[cfg(feature = "scrape")]
 pub(crate) mod audit;
 /// Blocking use: a `Session` whose calls run on the calling thread.
 pub mod blocking;
@@ -131,6 +132,7 @@ pub mod internals {
     }
 
     /// TLS and HTTP fingerprint computation.
+    #[cfg(feature = "scrape")]
     pub mod audit {
         pub use crate::audit::{
             ClientHello, Ja3Input, Ja4Input, Ja4hInput, compute_ja3, compute_ja4, compute_ja4h,
@@ -242,9 +244,11 @@ pub use http;
 pub use url::Url;
 
 pub use crate::core::{
-    Attempt, Block, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response,
+    Attempt, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response,
     Retry, Session, SessionBuilder, Stats, Tab,
 };
+#[cfg(feature = "scrape")]
+pub use crate::core::Block;
 pub use crate::deadline::Timeout;
 pub use crate::error::{Error, Kind, Result};
 pub use crate::wire::Body;
@@ -252,6 +256,7 @@ pub use crate::wire::Body;
 pub use crate::util::redact as redact_url;
 
 /// Crawling, robots.txt parsing, and content-use rules.
+#[cfg(feature = "scrape")]
 pub mod crawl {
     #[cfg(feature = "html")]
     pub use crate::core::{Crawl, Page, Respect, Scope, SkipReason};

@@ -1,10 +1,12 @@
 mod akamai;
+#[cfg(feature = "scrape")]
 pub use akamai::akamai_fingerprint;
 mod raw;
 
 use crate::error::Error;
 use crate::iana::{cipher_name, curve_name, is_grease, sigalg_name};
 use crate::profile::{BrowserProfile, Carrier, TlsProfile};
+#[cfg(feature = "scrape")]
 pub(crate) use raw::{JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP};
 use raw::{Ja3, Ja4};
 

@@ -1,5 +1,6 @@
 mod atomic;
 mod attempt;
+#[cfg(feature = "scrape")]
 mod block;
 
 mod body_stream;
@@ -22,6 +23,7 @@ pub(crate) mod request_headers;
 mod response;
 
 pub(crate) mod retry;
+#[cfg(feature = "scrape")]
 mod robots;
 pub(crate) mod saved;
 #[cfg(feature = "tower")]
@@ -34,6 +36,7 @@ mod tab;
 mod websocket;
 
 pub use attempt::Attempt;
+#[cfg(feature = "scrape")]
 pub use block::Block;
 pub(crate) use config::BodyRules;
 pub use config::{HostLimits, Proxy, Redirect};
@@ -48,6 +51,7 @@ pub use request::{Event, Events, RequestBuilder};
 pub(crate) use response::parse_links;
 pub use response::{Link, Response};
 pub use retry::Retry;
+#[cfg(feature = "scrape")]
 pub use robots::{Purpose, Robots, RobotsSource};
 pub(crate) use session::Identity;
 pub use session::{Protocol, Session, SessionBuilder};

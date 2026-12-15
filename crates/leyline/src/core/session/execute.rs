@@ -207,6 +207,7 @@ impl Session {
             if let Some(leased) = &hop_leased
                 && proxy.is_some()
             {
+                #[cfg(feature = "scrape")]
                 let blocked = leg.as_ref().is_ok_and(|leg| {
                     leg_session
                         .inner
@@ -215,6 +216,8 @@ impl Session {
                         .check_parts(leg.status, &leg.headers)
                         .is_some()
                 });
+                #[cfg(not(feature = "scrape"))]
+                let blocked = false;
                 let outcome = leg.as_ref().map(|leg| leg.status);
                 leased
                     .lease

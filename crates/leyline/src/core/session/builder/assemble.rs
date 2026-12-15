@@ -64,6 +64,7 @@ impl SessionBuilder {
             digest_nonces: Arc::default(),
             shutdown: Arc::default(),
             writers: Arc::default(),
+            #[cfg(feature = "scrape")]
             audit_tls: derived.audit_tls,
             #[cfg(feature = "http3")]
             h3_config: derived.h3_config,

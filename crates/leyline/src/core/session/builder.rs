@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cookie::Jar;
+#[cfg(feature = "scrape")]
 use crate::core::block::Rules;
 use crate::core::config::HostLimits;
 use crate::core::config::Proxy;
@@ -88,6 +89,7 @@ pub struct SessionBuilder {
     pub(in crate::core::session) languages: Option<Vec<String>>,
     host_limits: HostLimits,
     pub(in crate::core::session) proxy_pool: Option<ProxyPool>,
+    #[cfg(feature = "scrape")]
     pub(in crate::core::session) block_rules: Rules,
     parent: Option<Parent>,
     saved: Option<crate::core::saved::Saved>,
@@ -135,6 +137,7 @@ impl SessionBuilder {
             languages: None,
             host_limits: HostLimits::default(),
             proxy_pool: None,
+            #[cfg(feature = "scrape")]
             block_rules: Rules::builtin(),
             parent: None,
             saved: None,
@@ -398,13 +401,16 @@ impl SessionBuilder {
         }
     }
 
-    fn identity_inputs<'a>(&'a self, tcp: &'a TcpProfile) -> IdentityInputs<'a> {
+    fn identity_inputs<'a>(&'a self, #[cfg_attr(not(feature = "scrape"), expect(unused_variables, reason = "used only for audit_tls under scrape"))] tcp: &'a TcpProfile) -> IdentityInputs<'a> {
         IdentityInputs {
             source: self.identity_source(),
             platform: self.platform,
             brand: self.brand,
+            #[cfg(feature = "scrape")]
             protocol: self.protocol_policy,
+            #[cfg(feature = "scrape")]
             tcp,
+            #[cfg(feature = "scrape")]
             audit: self.audit,
             default_headers: &self.default_headers,
             languages: self.languages.as_deref(),
@@ -503,6 +509,7 @@ impl SessionBuilder {
     }
 
     /// Sets whether the session audits requests against its fingerprint, which is off by default.
+    #[cfg(feature = "scrape")]
     pub fn audit(mut self, enabled: bool) -> Self {
         self.audit = enabled;
         self
@@ -575,7 +582,7 @@ impl SessionBuilder {
     }
 
     /// Adds block detection rules from a TOML document to the built-in rules.
-    #[cfg(feature = "profile-toml")]
+    #[cfg(all(feature = "scrape", feature = "profile-toml"))]
     pub fn block_rules(mut self, toml: &str) -> Self {
         match Rules::from_toml(toml) {
             Ok(rules) => self.block_rules.extend(rules),
@@ -585,6 +592,7 @@ impl SessionBuilder {
     }
 
     /// Adds response status codes that count as a block, and fails the build on a code outside 100 to 999.
+    #[cfg(feature = "scrape")]
     pub fn block_statuses(mut self, statuses: impl IntoIterator<Item = u16>) -> Self {
         match Rules::statuses(statuses) {
             Ok(rules) => self.block_rules.extend(rules),

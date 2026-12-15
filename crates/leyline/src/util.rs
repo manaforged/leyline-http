@@ -498,6 +498,7 @@ mod content_length_proofs;
 #[path = "util/ascii_proofs.rs"]
 mod ascii_proofs;
 
+#[cfg(feature = "scrape")]
 pub(crate) fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     table
         .iter()
@@ -505,6 +506,7 @@ pub(crate) fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
         .map(|(_, value)| *value)
 }
 
+#[cfg(feature = "scrape")]
 pub(crate) fn product_token(agent: &str) -> &str {
     let agent = agent.trim();
     let end = agent

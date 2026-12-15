@@ -68,6 +68,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     String::from_utf8(out).expect("hex digits are ASCII")
 }
 
+#[cfg(any(test, feature = "scrape", feature = "http3"))]
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -77,6 +78,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+#[cfg(any(test, feature = "scrape", feature = "http3"))]
 pub(crate) fn hex_decode_byte(pair: &[u8]) -> Option<u8> {
     if pair.len() != 2 {
         return None;

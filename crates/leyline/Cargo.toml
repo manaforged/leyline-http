@@ -44,6 +44,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = [
     "cache",
     "profile-toml",
+    "scrape",
     "charset",
     "compression-gzip",
     "compression-brotli",
@@ -60,6 +61,11 @@ cache = ["dep:http-cache-semantics"]
 # (SessionBuilder::profile, SessionBuilder::block_rules, TcpProfile::from_str).
 # Bundled profiles, platforms, and block rules are pre-compiled to JSON at build time.
 profile-toml = ["dep:toml"]
+# Scraping and fingerprinting extras: bot/WAF block detection (Block,
+# SessionBuilder::block_rules/block_statuses, Response::block), robots.txt
+# (crawl::Robots, Session::robots), and JA3/JA4/JA4H/JA4T/Akamai audit
+# (SessionBuilder::audit, Response::fingerprint, TcpProfile::ja4t).
+scrape = []
 # Charset-aware response-body text decoding (Content-Type charset + BOM, via
 # encoding_rs). Off → Response::text falls back to UTF-8 lossy.
 charset = ["dep:encoding_rs"]
@@ -80,7 +86,7 @@ bench-internals = []
 tower = ["dep:tower-service"]
 test-util = []
 # HTML form extraction (leyline::html) and Tab::submit_form.
-html = ["multipart"]
+html = ["multipart", "scrape"]
 full = ["default", "tower", "socks"]
 
 [dependencies]
@@ -157,6 +163,10 @@ required-features = ["multipart"]
 [[example]]
 name = "accounts"
 required-features = ["html"]
+
+[[example]]
+name = "audit"
+required-features = ["scrape"]
 
 [[example]]
 name = "browser_tab"

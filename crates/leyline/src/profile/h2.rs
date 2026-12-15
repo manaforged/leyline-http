@@ -188,6 +188,7 @@ impl PseudoOrder {
     }
 
     /// Returns the one-letter Akamai fingerprint label.
+    #[cfg(feature = "scrape")]
     pub fn label(&self) -> &'static str {
         PSEUDO_KEYS
             .iter()

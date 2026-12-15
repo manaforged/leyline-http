@@ -1,8 +1,11 @@
 use crate::profile::Carrier;
 use crate::profile::TlsProfile;
-use crate::profile::extension::{PADDING, PRE_SHARED_KEY};
+#[cfg(feature = "scrape")]
+use crate::profile::extension::PADDING;
+use crate::profile::extension::PRE_SHARED_KEY;
 
 impl TlsProfile {
+    #[cfg(feature = "scrape")]
     pub(crate) fn extension_ids(&self, carrier: Carrier) -> Vec<u16> {
         let mut ids = match self.extension_permutation.as_deref() {
             Some(order) => order.to_vec(),

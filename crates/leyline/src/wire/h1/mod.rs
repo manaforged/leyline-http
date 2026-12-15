@@ -8,7 +8,9 @@ use crate::error::{Error, Kind};
 use crate::util::has_token;
 
 mod scan;
-pub(crate) use scan::{Scanned, find_values, first_value, scan_head};
+#[cfg(feature = "scrape")]
+pub(crate) use scan::find_values;
+pub(crate) use scan::{Scanned, first_value, scan_head};
 
 /// The largest HTTP/1.1 response head leyline reads.
 pub const MAX_H1_HEADER_BYTES: usize = 64 * 1024;

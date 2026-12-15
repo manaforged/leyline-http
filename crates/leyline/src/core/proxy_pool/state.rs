@@ -182,7 +182,7 @@ impl Lease {
         answered: Option<&Origin>,
     ) {
         self.record_check(
-            result.as_ref().map(|resp| resp.block().is_some()),
+            result.as_ref().map(Response::is_blocked),
             origin,
             answered,
         );
