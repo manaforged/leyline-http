@@ -13,8 +13,8 @@ system trust-store loading, streaming bodies, SSE, and `Session::robots`
 | Feature | Default | What it changes |
 | --- | --- | --- |
 | `cache` | yes | Adds `SessionBuilder::cache` and `Session::clear_cache` (RFC 9111 in-memory HTTP cache). Pulls in `http-cache-semantics`. |
-| `profile-toml` | yes | Adds runtime TOML parsing for `SessionBuilder::profile`, `SessionBuilder::block_rules`, and `TcpProfile::from_str`. Pulls in `toml`. Built-in profiles, platforms, and block rules are pre-compiled to JSON at build time and work without this feature. |
-| `scrape` | yes | Adds bot/WAF block detection (`Block`, `SessionBuilder::block_rules`/`block_statuses`, `Response::block`), `robots.txt` (`crawl::Robots`, `Session::robots`), and JA3/JA4/JA4H/JA4T/Akamai audit (`SessionBuilder::audit`, `Response::fingerprint`, `TcpProfile::ja4t`). Off removes the per-response block check. |
+| `profile-toml` | yes | Adds runtime TOML parsing for `SessionBuilder::profile`, `TcpProfile::from_str`, and (together with `scrape`) `SessionBuilder::block_rules`. Pulls in `toml`. Built-in profiles, platforms, and block rules are pre-compiled to JSON at build time and work without this feature. |
+| `scrape` | yes | Adds bot/WAF block detection (`Block`, `SessionBuilder::block_statuses`, `Response::block`, plus `SessionBuilder::block_rules` when `profile-toml` is also enabled), `robots.txt` (`crawl::Robots`, `crawl::Purpose`, `crawl::RobotsSource`, `Session::robots`), and JA3/JA4/JA4H/JA4T/Akamai audit (`SessionBuilder::audit`, `Response::fingerprint`, `TcpProfile::ja4t`). Off removes the per-response block check. |
 | `doh` | yes | Adds DNS-over-HTTPS (`SessionBuilder::doh`) and the RFC 8484 / SVCB/ECH DNS wire codec. |
 | `charset` | yes | Adds `encoding_rs`. Without it, `Response::text` decodes lossy UTF-8 and ignores the `Content-Type` charset. |
 | `compression-gzip` | yes | gzip bodies and the zlib certificate decompressor. Pulls in `flate2`. |
@@ -24,7 +24,7 @@ system trust-store loading, streaming bodies, SSE, and `Session::robots`
 | `multipart` | yes | Adds `leyline::multipart` and `RequestBuilder::multipart`. |
 | `websocket` | yes | Adds `RequestBuilder::websocket`, `WebSocket`, and `Message`. |
 | `http3` | yes | Adds the `Http3` and `Race` policies and `leyline-quiche`. |
-| `html` | yes | Implies `multipart`. Adds `leyline::html`, `Session::crawl` (`crawl::{Crawl, Page, Respect, Scope, SkipReason}`), and `Tab::submit_form`. (`crawl::Robots` always compiles.) See [Accounts](accounts.md#log-in-with-the-pages-form). |
+| `html` | yes | Implies `multipart` and `scrape`. Adds `leyline::html`, `Session::crawl` (`crawl::{Crawl, Page, Respect, Scope, SkipReason}`), and `Tab::submit_form`. See [Accounts](accounts.md#log-in-with-the-pages-form). |
 | `socks` | no | SOCKS5 proxies, and HTTP/3 through a SOCKS5 proxy. Without it, a `socks5://` or `socks5h://` session proxy, proxy list entry, or environment proxy fails `build()` with `Kind::Config`, and one set on a request fails that request with `Kind::Proxy`. |
 | `tower` | no | Implements `tower_service::Service` for `Session`. See [Service integration](service-integration.md#use-the-tower-adapter) for the setup. |
 | `test-util` | no | Adds `leyline::testing`. Enable it in `[dev-dependencies]` only. See [Testing](testing.md). |

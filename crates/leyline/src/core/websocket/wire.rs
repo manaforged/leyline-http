@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use bytes::{Buf, BytesMut};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 
 use super::Message;
 use crate::core::config::WebSocketOptions;
 use crate::error::{Error, Kind, Result};
 use crate::util::crypto::fill_random;
+use crate::util::lock;
 
 const OP_CONT: u8 = 0x0;
 const OP_TEXT: u8 = 0x1;
@@ -97,8 +98,22 @@ fn validate_close_code(code: u16) -> bool {
     matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999)
 }
 
+fn encoded_frame_len(payload_len: usize) -> usize {
+    let ext = if payload_len <= 125 {
+        0
+    } else if payload_len <= u16::MAX as usize {
+        2
+    } else {
+        8
+    };
+    2usize
+        .saturating_add(ext)
+        .saturating_add(4)
+        .saturating_add(payload_len)
+}
+
 fn encode_frame(opcode: u8, payload: &[u8], out: &mut BytesMut) {
-    out.reserve(14 + payload.len());
+    out.reserve(encoded_frame_len(payload.len()));
     out.extend_from_slice(&[0x80 | (opcode & 0x0f)]);
     let len = payload.len();
     if len <= 125 {
@@ -120,35 +135,49 @@ fn encode_frame(opcode: u8, payload: &[u8], out: &mut BytesMut) {
     }
 }
 
-fn encode_message(msg: Message, out: &mut BytesMut) -> Result<()> {
+fn validate_outgoing(msg: &Message) -> Result<usize> {
+    match msg {
+        Message::Text(text) => Ok(text.len()),
+        Message::Binary(data) => Ok(data.len()),
+        Message::Ping(data) => {
+            check_control("ping", data)?;
+            Ok(data.len())
+        }
+        Message::Pong(data) => {
+            check_control("pong", data)?;
+            Ok(data.len())
+        }
+        Message::Close(Some((code, reason))) => {
+            if !validate_close_code(*code) {
+                return Err(Error::new(Kind::Request).with_message(format!(
+                    "ws send: reserved or invalid close status code {code}"
+                )));
+            }
+            if 2 + reason.len() > MAX_CONTROL_LEN {
+                return Err(Error::new(Kind::Request).with_message(
+                    "ws send: close payload passes the 125-byte limit of a control frame",
+                ));
+            }
+            Ok(2 + reason.len())
+        }
+        Message::Close(None) => Ok(0),
+    }
+}
+
+fn encode_validated_message(msg: Message, out: &mut BytesMut) {
     match msg {
         Message::Text(text) => encode_frame(OP_TEXT, text.as_bytes(), out),
         Message::Binary(data) => encode_frame(OP_BINARY, &data, out),
-        Message::Ping(data) => {
-            check_control("ping", &data)?;
-            encode_frame(OP_PING, &data, out);
+        Message::Ping(data) => encode_frame(OP_PING, &data, out),
+        Message::Pong(data) => encode_frame(OP_PONG, &data, out),
+        Message::Close(Some((code, reason))) => {
+            let mut buf = Vec::with_capacity(2 + reason.len());
+            buf.extend_from_slice(&code.to_be_bytes());
+            buf.extend_from_slice(reason.as_bytes());
+            encode_frame(OP_CLOSE, &buf, out);
         }
-        Message::Pong(data) => {
-            check_control("pong", &data)?;
-            encode_frame(OP_PONG, &data, out);
-        }
-        Message::Close(frame) => {
-            if let Some((code, reason)) = frame {
-                if 2 + reason.len() > MAX_CONTROL_LEN {
-                    return Err(Error::new(Kind::Request).with_message(
-                        "ws send: close payload passes the 125-byte limit of a control frame",
-                    ));
-                }
-                let mut buf = Vec::with_capacity(2 + reason.len());
-                buf.extend_from_slice(&code.to_be_bytes());
-                buf.extend_from_slice(reason.as_bytes());
-                encode_frame(OP_CLOSE, &buf, out);
-            } else {
-                encode_frame(OP_CLOSE, &[], out);
-            }
-        }
+        Message::Close(None) => encode_frame(OP_CLOSE, &[], out),
     }
-    Ok(())
 }
 
 fn check_control(frame: &str, payload: &[u8]) -> Result<()> {
@@ -167,10 +196,22 @@ struct WriteState<S> {
     buf: BytesMut,
     cfg: WireConfig,
     close_sent: bool,
+    reply_pending: usize,
     sink_waker: Option<Waker>,
 }
 
 impl<S: AsyncWrite + Unpin> WriteState<S> {
+    fn check_capacity(&self, payload_len: usize, op: &'static str) -> Result<()> {
+        let needed = self.buf.len().saturating_add(encoded_frame_len(payload_len));
+        if needed > self.cfg.max_write_buffer_size {
+            return Err(wire_error(
+                op,
+                WireError::Capacity("write buffer full".into()),
+            ));
+        }
+        Ok(())
+    }
+
     fn enqueue(&mut self, msg: Message) -> Result<()> {
         if self.close_sent {
             return Err(wire_error(
@@ -178,19 +219,36 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
                 WireError::Protocol("cannot send after Close frame".into()),
             ));
         }
-        let before = self.buf.len();
+        let payload_len = validate_outgoing(&msg)?;
+        self.check_capacity(payload_len, "ws send")?;
         let is_close = matches!(msg, Message::Close(_));
-        encode_message(msg, &mut self.buf)?;
-        if self.buf.len() > self.cfg.max_write_buffer_size {
-            self.buf.truncate(before);
-            return Err(wire_error(
-                "ws send",
-                WireError::Capacity("write buffer full".into()),
-            ));
-        }
+        encode_validated_message(msg, &mut self.buf);
         if is_close {
             self.close_sent = true;
         }
+        Ok(())
+    }
+
+    fn enqueue_reply(&mut self, opcode: u8, payload: &[u8]) -> std::result::Result<(), WireError> {
+        let needed = self
+            .buf
+            .len()
+            .saturating_add(encoded_frame_len(payload.len()));
+        if needed > self.cfg.max_write_buffer_size {
+            return Err(WireError::Capacity("write buffer full".into()));
+        }
+        encode_frame(opcode, payload, &mut self.buf);
+        self.reply_pending = self.buf.len();
+        Ok(())
+    }
+
+    fn enqueue_close_if_unsent(&mut self, payload: &[u8], op: &'static str) -> Result<()> {
+        if self.close_sent {
+            return Ok(());
+        }
+        self.check_capacity(payload.len(), op)?;
+        encode_frame(OP_CLOSE, payload, &mut self.buf);
+        self.close_sent = true;
         Ok(())
     }
 
@@ -202,7 +260,10 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
                         io::ErrorKind::WriteZero,
                     ))));
                 }
-                Poll::Ready(Ok(n)) => self.buf.advance(n),
+                Poll::Ready(Ok(n)) => {
+                    self.buf.advance(n);
+                    self.reply_pending = self.reply_pending.saturating_sub(n);
+                }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(WireError::Io(e))),
                 Poll::Pending => return Poll::Pending,
             }
@@ -232,43 +293,26 @@ impl<S> Clone for WsWriter<S> {
 
 impl<S: AsyncWrite + Unpin> WsWriter<S> {
     pub(super) async fn send(&mut self, msg: Message) -> Result<()> {
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.enqueue(msg)?;
-        }
+        lock(&self.state).enqueue(msg)?;
         self.flush_async("ws send").await
     }
 
     pub(super) async fn close(&mut self) -> Result<()> {
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !st.close_sent {
-                st.enqueue(Message::Close(None))?;
-            }
-        }
+        lock(&self.state).enqueue_close_if_unsent(&[], "ws close")?;
         self.flush_async("ws close").await?;
         drop(
-            std::future::poll_fn(|cx| {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                Pin::new(&mut st.io).poll_shutdown(cx)
-            })
-            .await,
+            std::future::poll_fn(|cx| Pin::new(&mut lock(&self.state).io).poll_shutdown(cx)).await,
         );
         Ok(())
     }
 
-    fn close_sent(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).close_sent
-    }
-
-    pub(super) fn try_flush_replies(&self) -> Result<()> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.buf.is_empty() {
+    fn poll_flush_reply(&self, cx: &mut Context<'_>) -> std::result::Result<(), WireError> {
+        let mut st = lock(&self.state);
+        if st.reply_pending == 0 {
             return Ok(());
         }
-        let mut cx = Context::from_waker(std::task::Waker::noop());
-        match st.poll_flush_all(&mut cx) {
-            Poll::Ready(res) => res.map_err(|e| wire_error("ws send", e)),
+        match st.poll_flush_all(cx) {
+            Poll::Ready(res) => res,
             Poll::Pending => {
                 if let Some(w) = st.sink_waker.take() {
                     w.wake();
@@ -278,31 +322,41 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
         }
     }
 
+    pub(super) fn try_flush_replies(&self) -> Result<()> {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        self.poll_flush_reply(&mut cx)
+            .map_err(|e| wire_error("ws send", e))
+    }
+
     async fn flush_async(&self, op: &'static str) -> Result<()> {
         std::future::poll_fn(|cx| {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.poll_flush_all(cx).map_err(|e| wire_error(op, e))
+            lock(&self.state)
+                .poll_flush_all(cx)
+                .map_err(|e| wire_error(op, e))
         })
         .await
     }
 
-    fn queue_pong(&self, payload: &[u8]) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.close_sent {
-            encode_frame(OP_PONG, payload, &mut st.buf);
+    fn queue_pong(&self, payload: &[u8]) -> std::result::Result<(), WireError> {
+        let mut st = lock(&self.state);
+        if st.close_sent {
+            return Ok(());
         }
+        st.enqueue_reply(OP_PONG, payload)
     }
 
-    fn queue_close_if_unsent(&self, payload: &[u8]) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.close_sent {
-            st.close_sent = true;
-            encode_frame(OP_CLOSE, payload, &mut st.buf);
+    fn queue_close_if_unsent(&self, payload: &[u8]) -> std::result::Result<(), WireError> {
+        let mut st = lock(&self.state);
+        if st.close_sent {
+            return Ok(());
         }
+        st.enqueue_reply(OP_CLOSE, payload)?;
+        st.close_sent = true;
+        Ok(())
     }
 
     pub(super) fn poll_ready_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&self.state);
         if st.buf.len() >= st.cfg.write_buffer_size || st.buf.len() >= st.cfg.max_write_buffer_size
         {
             match st.poll_write_buf(cx) {
@@ -320,12 +374,11 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
     }
 
     pub(super) fn start_send_sink(&mut self, item: Message) -> Result<()> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.enqueue(item)
+        lock(&self.state).enqueue(item)
     }
 
     pub(super) fn poll_flush_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&self.state);
         match st.poll_flush_all(cx) {
             Poll::Ready(res) => Poll::Ready(res.map_err(|e| wire_error("ws send", e))),
             Poll::Pending => {
@@ -336,10 +389,9 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
     }
 
     pub(super) fn poll_close_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.close_sent {
-            st.close_sent = true;
-            encode_frame(OP_CLOSE, &[], &mut st.buf);
+        let mut st = lock(&self.state);
+        if let Err(err) = st.enqueue_close_if_unsent(&[], "ws close") {
+            return Poll::Ready(Err(err));
         }
         match st.poll_flush_all(cx) {
             Poll::Ready(Ok(())) => Pin::new(&mut st.io)
@@ -381,9 +433,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsReader<S> {
                         "ws recv",
                         WireError::Protocol("unexpected EOF mid-fragment".into()),
                     ));
-                }
-                if self.writer.close_sent() {
-                    return Ok(None);
                 }
                 return Err(wire_error(
                     "ws recv",
@@ -493,14 +542,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsReader<S> {
     ) -> std::result::Result<Option<Message>, WireError> {
         match opcode {
             OP_PING => {
-                self.writer.queue_pong(&payload);
+                self.writer.queue_pong(&payload)?;
                 Ok(Some(Message::Ping(payload)))
             }
             OP_PONG => Ok(Some(Message::Pong(payload))),
             OP_CLOSE => {
                 self.closed = true;
                 let parsed = parse_close(&payload)?;
-                self.writer.queue_close_if_unsent(&payload);
+                self.writer.queue_close_if_unsent(&payload)?;
                 Ok(Some(Message::Close(parsed)))
             }
             OP_TEXT | OP_BINARY => {
@@ -551,7 +600,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsReader<S> {
         while self.buf.len() < want {
             let chunk = self.cfg.read_buffer_size.max(4096);
             self.buf.reserve(chunk);
-            let n = self.io.read_buf(&mut self.buf).await?;
+            let n = std::future::poll_fn(|cx| {
+                if let Err(err) = self.writer.poll_flush_reply(cx) {
+                    return Poll::Ready(Err(err));
+                }
+                match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut self.buf) {
+                    Poll::Ready(Ok(n)) => Poll::Ready(Ok(n)),
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(WireError::Io(e))),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await?;
             if n == 0 {
                 return Ok(false);
             }
@@ -601,6 +660,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 buf: BytesMut::with_capacity(cfg.write_buffer_size.min(64 * 1024)),
                 cfg,
                 close_sent: false,
+                reply_pending: 0,
                 sink_waker: None,
             })),
         };

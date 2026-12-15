@@ -238,3 +238,124 @@ async fn rejected_close_does_not_suppress_subsequent_peer_close_reply() {
     assert_eq!(op, OP_CLOSE);
     assert!(payload.is_empty());
 }
+
+#[tokio::test]
+async fn partial_auto_pong_finishes_when_peer_drains_small_duplex() {
+    let (client_io, mut server_io) = duplex(4);
+    let conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (_sink, mut reader) = conn.split();
+
+    server_io
+        .write_all(&server_frame(true, OP_PING, &[]))
+        .await
+        .unwrap();
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Ping(vec![])));
+
+    let mut first = [0u8; 4];
+    server_io.read_exact(&mut first).await.unwrap();
+
+    let mut rest = [0u8; 2];
+    let recv_fut = reader.recv();
+    let read_rest = server_io.read_exact(&mut rest);
+    tokio::pin!(recv_fut);
+    tokio::pin!(read_rest);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::select! {
+            res = &mut read_rest => { res.unwrap(); }
+            _ = &mut recv_fut => panic!("recv should remain pending while draining pong"),
+        }
+    })
+    .await
+    .expect("remaining 2 bytes of auto-Pong must flush once peer drains duplex");
+    assert_eq!(first[0] & 0x0f, OP_PONG);
+    assert_eq!(first[1] & 0x7f, 0);
+}
+
+#[tokio::test]
+async fn control_frames_and_rejected_sends_obey_write_buffer_cap() {
+    let opts = WebSocketOptions {
+        write_buffer_size: Some(8),
+        max_write_buffer_size: Some(8),
+        ..WebSocketOptions::default()
+    };
+    let (client_io, _server_io) = duplex(1024);
+    let mut conn = WsConn::new(client_io, Vec::new(), WireConfig::from_options(&opts));
+    let cap_before = lock(&conn.writer.state).buf.capacity();
+    let err = conn
+        .send(Message::Binary(vec![0u8; 1024 * 1024]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+    assert_eq!(
+        lock(&conn.writer.state).buf.capacity(),
+        cap_before,
+        "rejected oversized send must not allocate into write buffer"
+    );
+
+    let tiny = WebSocketOptions {
+        write_buffer_size: Some(5),
+        max_write_buffer_size: Some(5),
+        ..WebSocketOptions::default()
+    };
+    let (c1, _s1) = duplex(1024);
+    let mut direct = WsConn::new(c1, Vec::new(), WireConfig::from_options(&tiny));
+    assert_eq!(direct.close().await.unwrap_err().kind(), Kind::Body);
+
+    let (c2, _s2) = duplex(1024);
+    let (mut split_w, _split_r) =
+        WsConn::new(c2, Vec::new(), WireConfig::from_options(&tiny)).split();
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let Poll::Ready(Err(err)) = split_w.poll_close_sink(&mut cx) else {
+        panic!("split close must enforce max_write_buffer_size identically to direct close");
+    };
+    assert_eq!(err.kind(), Kind::Body);
+
+    let (c3, mut s3) = duplex(4);
+    let mut cap8 = WsConn::new(c3, Vec::new(), WireConfig::from_options(&opts));
+    s3.write_all(&server_frame(true, OP_PING, b"ab"))
+        .await
+        .unwrap();
+    assert_eq!(
+        cap8.recv().await.unwrap(),
+        Some(Message::Ping(b"ab".to_vec()))
+    );
+    s3.write_all(&server_frame(true, OP_PING, b"cd"))
+        .await
+        .unwrap();
+    assert_eq!(cap8.recv().await.unwrap_err().kind(), Kind::Body);
+}
+
+#[tokio::test]
+async fn local_close_followed_by_unanswered_eof_is_error() {
+    let (client_io, server_io) = duplex(1024);
+    let mut conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    conn.send(Message::Close(None)).await.unwrap();
+    drop(server_io);
+    let err = conn.recv().await.unwrap_err();
+    assert_eq!(err.kind(), Kind::Body);
+}
+
+#[tokio::test]
+async fn rejects_reserved_outgoing_close_status_codes() {
+    let (client_io, _server_io) = duplex(1024);
+    let mut conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    for code in [1005u16, 1006, 1015] {
+        let err = conn
+            .send(Message::Close(Some((code, String::new()))))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), Kind::Request, "code {code} must be rejected");
+    }
+}

@@ -37,7 +37,10 @@ impl SessionBuilder {
         self
     }
 
-    /// Sets whether WebSockets accept unmasked frames from the server.
+    /// Deprecated no-op: clients always receive unmasked server frames per RFC 6455 §5.1.
+    #[deprecated(
+        note = "clients always receive unmasked server frames per RFC 6455 §5.1; this setter has no effect"
+    )]
     pub fn websocket_accept_unmasked_frames(mut self, on: bool) -> Self {
         self.websocket_config.accept_unmasked_frames = on;
         self

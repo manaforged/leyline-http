@@ -163,6 +163,10 @@ async fn socket_tuning_keepalive_retries_send_buffer_and_strict_options() {
 }
 
 #[cfg(feature = "websocket")]
+#[expect(
+    deprecated,
+    reason = "verifies deprecated websocket_accept_unmasked_frames remains source-compatible"
+)]
 #[tokio::test]
 async fn all_websocket_tuning_options_enforced_on_wire() {
     use futures_util::SinkExt;

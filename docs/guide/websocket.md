@@ -98,7 +98,7 @@ unlimited):
 | `websocket_http2(bool)` | `true` | Try RFC 8441 HTTP/2 extended `CONNECT` before HTTP/1.1 upgrade |
 | `websocket_max_message_size`, `websocket_max_frame_size` | 64 MiB / 16 MiB | Largest accepted message and frame |
 | `websocket_read_buffer_size`, `websocket_write_buffer_size`, `websocket_max_write_buffer_size` | 128 KiB / 128 KiB / unlimited | Socket read/write buffer limits |
-| `websocket_accept_unmasked_frames(bool)` | `false` | Accept unmasked frames from the peer |
+| `websocket_accept_unmasked_frames(bool)` | `false` | Deprecated no-op (clients always receive unmasked server frames per RFC 6455 §5.1) |
 
 The handshake sends matching cookies from the session jar (unless overridden by
 a `Cookie` header) and stores any `Set-Cookie` headers from the handshake
