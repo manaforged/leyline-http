@@ -3,22 +3,38 @@ use leyline_bssl::hash::{Hasher, MessageDigest, hash as bssl_hash};
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 const B64_ENC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub(crate) struct Sha256 {
+/// Incremental SHA-256 hasher backed by BoringSSL.
+pub struct Sha256 {
     inner: Hasher,
 }
 
+impl std::fmt::Debug for Sha256 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sha256").finish_non_exhaustive()
+    }
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sha256 {
-    pub(crate) fn new() -> Self {
+    /// Creates a new SHA-256 hasher.
+    pub fn new() -> Self {
         Self {
             inner: Hasher::new(MessageDigest::sha256()).expect("BoringSSL SHA-256 init"),
         }
     }
 
-    pub(crate) fn update(&mut self, data: &[u8]) {
+    /// Feeds `data` into the digest.
+    pub fn update(&mut self, data: &[u8]) {
         self.inner.update(data).expect("BoringSSL SHA-256 update");
     }
 
-    pub(crate) fn finalize(mut self) -> [u8; 32] {
+    /// Returns the 32-byte SHA-256 digest.
+    pub fn finalize(mut self) -> [u8; 32] {
         let digest = self.inner.finish().expect("BoringSSL SHA-256 finish");
         let mut out = [0u8; 32];
         out.copy_from_slice(&digest);
@@ -30,7 +46,8 @@ impl Sha256 {
     }
 }
 
-pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+/// Computes the 32-byte SHA-256 digest of `data`.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     let digest = bssl_hash(MessageDigest::sha256(), data).expect("BoringSSL SHA-256");
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
@@ -59,7 +76,8 @@ pub(crate) fn sha512_256_hex(data: &[u8]) -> String {
     hex_encode(&digest)
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+/// Encodes `bytes` as lowercase hexadecimal.
+pub fn hex_encode(bytes: &[u8]) -> String {
     let mut out = Vec::with_capacity(bytes.len() * 2);
     for &b in bytes {
         out.push(HEX_LOWER[(b >> 4) as usize]);
@@ -102,7 +120,8 @@ pub(crate) fn hex_decode(input: &str) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-pub(crate) fn base64_encode_bytes(input: &[u8]) -> String {
+/// Encodes `input` as standard padded Base64.
+pub fn base64_encode_bytes(input: &[u8]) -> String {
     let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
     let (chunks, rem) = input.as_chunks::<3>();
     for c in chunks {

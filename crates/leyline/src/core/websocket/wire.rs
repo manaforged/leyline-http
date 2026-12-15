@@ -196,7 +196,8 @@ struct WriteState<S> {
     buf: BytesMut,
     cfg: WireConfig,
     close_sent: bool,
-    reply_pending: usize,
+    shutdown: bool,
+    reply_pending: bool,
     sink_waker: Option<Waker>,
 }
 
@@ -237,16 +238,24 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
     fn enqueue_reply(&mut self, opcode: u8, payload: &[u8]) -> std::result::Result<(), WireError> {
         self.check_capacity_wire(payload.len())?;
         encode_frame(opcode, payload, &mut self.buf);
-        self.reply_pending = self.buf.len();
+        self.reply_pending = true;
         Ok(())
     }
 
-    fn enqueue_close_if_unsent(&mut self, payload: &[u8], op: &'static str) -> Result<()> {
+    fn enqueue_close_if_unsent(
+        &mut self,
+        payload: &[u8],
+        as_reply: bool,
+    ) -> std::result::Result<(), WireError> {
         if self.close_sent {
             return Ok(());
         }
-        self.check_capacity(payload.len(), op)?;
-        encode_frame(OP_CLOSE, payload, &mut self.buf);
+        if as_reply {
+            self.enqueue_reply(OP_CLOSE, payload)?;
+        } else {
+            self.check_capacity_wire(payload.len())?;
+            encode_frame(OP_CLOSE, payload, &mut self.buf);
+        }
         self.close_sent = true;
         Ok(())
     }
@@ -259,10 +268,7 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
                         io::ErrorKind::WriteZero,
                     ))));
                 }
-                Poll::Ready(Ok(n)) => {
-                    self.buf.advance(n);
-                    self.reply_pending = self.reply_pending.saturating_sub(n);
-                }
+                Poll::Ready(Ok(n)) => self.buf.advance(n),
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(WireError::Io(e))),
                 Poll::Pending => return Poll::Pending,
             }
@@ -272,8 +278,33 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
 
     fn poll_flush_all(&mut self, cx: &mut Context<'_>) -> Poll<std::result::Result<(), WireError>> {
         match self.poll_write_buf(cx) {
-            Poll::Ready(Ok(())) => Pin::new(&mut self.io).poll_flush(cx).map_err(WireError::Io),
+            Poll::Ready(Ok(())) => match Pin::new(&mut self.io).poll_flush(cx) {
+                Poll::Ready(Ok(())) => {
+                    self.reply_pending = false;
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(Err(e)) => Poll::Ready(Err(WireError::Io(e))),
+                Poll::Pending => Poll::Pending,
+            },
             other => other,
+        }
+    }
+
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        if let Err(e) = self.enqueue_close_if_unsent(&[], false) {
+            return Poll::Ready(Err(wire_error("ws close", e)));
+        }
+        match self.poll_flush_all(cx) {
+            Poll::Ready(Ok(())) => match Pin::new(&mut self.io).poll_shutdown(cx) {
+                Poll::Ready(Ok(())) => {
+                    self.shutdown = true;
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", WireError::Io(e)))),
+                Poll::Pending => Poll::Pending,
+            },
+            Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", e))),
+            Poll::Pending => Poll::Pending,
         }
     }
 }
@@ -297,24 +328,26 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
     }
 
     pub(super) async fn close(&mut self) -> Result<()> {
-        lock(&self.state).enqueue_close_if_unsent(&[], "ws close")?;
-        self.flush_async("ws close").await?;
-        drop(
-            std::future::poll_fn(|cx| Pin::new(&mut lock(&self.state).io).poll_shutdown(cx)).await,
-        );
-        Ok(())
+        std::future::poll_fn(|cx| lock(&self.state).poll_close(cx)).await
     }
 
-    fn poll_flush_reply(&self, cx: &mut Context<'_>) -> std::result::Result<(), WireError> {
+    fn poll_flush_pending_replies(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), WireError>> {
         let mut st = lock(&self.state);
-        if st.reply_pending == 0 {
-            return Ok(());
+        if !st.reply_pending {
+            return Poll::Ready(Ok(()));
         }
         let res = st.poll_flush_all(cx);
         if let Some(w) = st.sink_waker.take() {
             w.wake();
         }
-        match res {
+        res
+    }
+
+    fn poll_flush_reply(&self, cx: &mut Context<'_>) -> std::result::Result<(), WireError> {
+        match self.poll_flush_pending_replies(cx) {
             Poll::Ready(res) => res,
             Poll::Pending => Ok(()),
         }
@@ -322,15 +355,8 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
 
     async fn flush_pending_replies(&self) -> Result<()> {
         std::future::poll_fn(|cx| {
-            let mut st = lock(&self.state);
-            if st.reply_pending == 0 {
-                return Poll::Ready(Ok(()));
-            }
-            let res = st.poll_flush_all(cx);
-            if let Some(w) = st.sink_waker.take() {
-                w.wake();
-            }
-            res.map_err(|e| wire_error("ws close", e))
+            self.poll_flush_pending_replies(cx)
+                .map_err(|e| wire_error("ws close", e))
         })
         .await
     }
@@ -352,20 +378,14 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
 
     fn queue_pong(&self, payload: &[u8]) -> std::result::Result<(), WireError> {
         let mut st = lock(&self.state);
-        if st.close_sent {
+        if st.shutdown {
             return Ok(());
         }
         st.enqueue_reply(OP_PONG, payload)
     }
 
     fn queue_close_if_unsent(&self, payload: &[u8]) -> std::result::Result<(), WireError> {
-        let mut st = lock(&self.state);
-        if st.close_sent {
-            return Ok(());
-        }
-        st.enqueue_reply(OP_CLOSE, payload)?;
-        st.close_sent = true;
-        Ok(())
+        lock(&self.state).enqueue_close_if_unsent(payload, true)
     }
 
     pub(super) fn poll_ready_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
@@ -403,19 +423,11 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
 
     pub(super) fn poll_close_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         let mut st = lock(&self.state);
-        if let Err(err) = st.enqueue_close_if_unsent(&[], "ws close") {
-            return Poll::Ready(Err(err));
+        let res = st.poll_close(cx);
+        if res.is_pending() {
+            st.sink_waker = Some(cx.waker().clone());
         }
-        match st.poll_flush_all(cx) {
-            Poll::Ready(Ok(())) => Pin::new(&mut st.io)
-                .poll_shutdown(cx)
-                .map_err(|e| wire_error("ws close", WireError::Io(e))),
-            Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", e))),
-            Poll::Pending => {
-                st.sink_waker = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
+        res
     }
 }
 
@@ -674,7 +686,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 buf: BytesMut::with_capacity(cfg.write_buffer_size.min(64 * 1024)),
                 cfg,
                 close_sent: false,
-                reply_pending: 0,
+                shutdown: false,
+                reply_pending: false,
                 sink_waker: None,
             })),
         };

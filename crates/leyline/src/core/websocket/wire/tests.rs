@@ -425,10 +425,153 @@ async fn reader_reply_flush_wakes_parked_sink_on_completion() {
     let mut first = [0u8; 4];
     server_io.read_exact(&mut first).await.unwrap();
 
+    flag.0.store(false, Ordering::SeqCst);
+    assert!(
+        !flag.0.load(Ordering::SeqCst),
+        "flag must be cleared after duplex drain so only poll_flush_reply can set it"
+    );
+
     let mut cx = Context::from_waker(Waker::noop());
     reader.writer.poll_flush_reply(&mut cx).unwrap();
     assert!(
         flag.0.load(Ordering::SeqCst),
         "parked sink_waker must be woken when reader finishes flushing"
     );
+}
+
+#[tokio::test]
+async fn close_propagates_transport_shutdown_error() {
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    struct FailShutdownIo(tokio::io::DuplexStream);
+    impl AsyncRead for FailShutdownIo {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for FailShutdownIo {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "injected shutdown error",
+            )))
+        }
+    }
+
+    let (client_direct, _server_direct) = duplex(64);
+    let mut conn = WsConn::new(
+        FailShutdownIo(client_direct),
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let direct_err = conn
+        .close()
+        .await
+        .expect_err("direct close() must propagate transport shutdown error");
+    assert_eq!(direct_err.kind(), Kind::Io);
+
+    let (client_split, _server_split) = duplex(64);
+    let (mut writer, _reader) = WsConn::new(
+        FailShutdownIo(client_split),
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    )
+    .split();
+    let split_err = std::future::poll_fn(|cx| writer.poll_close_sink(cx))
+        .await
+        .expect_err("split poll_close_sink() must propagate transport shutdown error");
+    assert_eq!(split_err.kind(), Kind::Io);
+}
+
+#[tokio::test]
+async fn ping_after_local_close_still_sends_pong() {
+    let (client_io, mut server_io) = duplex(128);
+    let conn = WsConn::new(
+        client_io,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (mut writer, mut reader) = conn.split();
+
+    writer.send(Message::Close(None)).await.unwrap();
+    let mut close_frame = [0u8; 6];
+    server_io.read_exact(&mut close_frame).await.unwrap();
+    assert_eq!(close_frame[0] & 0x0f, OP_CLOSE);
+
+    let ping_payload = b"still-here";
+    server_io
+        .write_all(&server_frame(true, OP_PING, ping_payload))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.recv().await.unwrap(),
+        Some(Message::Ping(ping_payload.to_vec()))
+    );
+
+    let mut pong_hdr = [0u8; 6];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        server_io.read_exact(&mut pong_hdr),
+    )
+    .await
+    .expect("Pong must be sent in response to Ping after local Close")
+    .unwrap();
+    assert_eq!(pong_hdr[0] & 0x0f, OP_PONG);
+    let len = (pong_hdr[1] & 0x7f) as usize;
+    assert_eq!(len, ping_payload.len());
+    let mask = &pong_hdr[2..6];
+    let mut masked = vec![0u8; len];
+    server_io.read_exact(&mut masked).await.unwrap();
+    for (i, b) in masked.iter_mut().enumerate() {
+        *b ^= mask[i & 3];
+    }
+    assert_eq!(masked, ping_payload);
+}
+
+#[tokio::test]
+async fn buffered_transport_flushes_pending_pong_after_backpressure() {
+    let (client_io, mut server_io) = duplex(4);
+    let conn = WsConn::new(
+        tokio::io::BufWriter::with_capacity(64, client_io),
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    );
+    let (_writer, mut reader) = conn.split();
+
+    server_io
+        .write_all(&server_frame(true, OP_PING, &[]))
+        .await
+        .unwrap();
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Ping(vec![])));
+
+    let mut first = [0u8; 4];
+    server_io.read_exact(&mut first).await.unwrap();
+
+    server_io
+        .write_all(&server_frame(true, OP_TEXT, b"ok"))
+        .await
+        .unwrap();
+    let mut rest = [0u8; 2];
+    let (recv_res, read_res) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::join!(reader.recv(), server_io.read_exact(&mut rest))
+    })
+    .await
+    .expect("buffered transport must flush remaining Pong bytes after drain");
+    assert_eq!(recv_res.unwrap(), Some(Message::Text("ok".into())));
+    read_res.unwrap();
+    assert_eq!(first[0] & 0x0f, OP_PONG);
 }
