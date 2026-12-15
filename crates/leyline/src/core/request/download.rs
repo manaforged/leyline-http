@@ -116,6 +116,39 @@ impl RequestBuilder {
         }
     }
 
+    async fn send_with_prefix_hash(
+        self,
+        partial: &Arc<Partial>,
+    ) -> Result<(Response, Sha256)> {
+        let part = Arc::clone(partial);
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = Arc::clone(&active);
+        let mut hash_task =
+            tokio::task::spawn_blocking(move || part.prefix(&atomic::Waiting::from_flag(flag)));
+        let send = self.send();
+        tokio::pin!(send);
+        tokio::select! {
+            resp = &mut send => match resp {
+                Ok(response) => {
+                    let digest = hash_task
+                        .await
+                        .map_err(|e| crate::error::Error::from(std::io::Error::other(e)))??;
+                    Ok((response, digest))
+                }
+                Err(err) => {
+                    active.store(false, std::sync::atomic::Ordering::Release);
+                    drop(hash_task.await);
+                    Err(err)
+                }
+            },
+            hash_res = &mut hash_task => {
+                let digest = hash_res
+                    .map_err(|e| crate::error::Error::from(std::io::Error::other(e)))??;
+                Ok((send.await?, digest))
+            }
+        }
+    }
+
     async fn transfer_to(
         mut self,
         target: std::path::PathBuf,
@@ -136,46 +169,10 @@ impl RequestBuilder {
         }
         self.resume_headers(old.as_ref())
             .map_err(TransferFailure::Error)?;
-        let checksum = options.checksum.is_some() && offset > 0;
-        let (response, digest) = if checksum {
-            let part = Arc::clone(&partial);
-            let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let flag = Arc::clone(&active);
-            let mut hash_task =
-                tokio::task::spawn_blocking(move || part.prefix(&atomic::Waiting::from_flag(flag)));
-            let send = self.send();
-            tokio::pin!(send);
-            let (resp, hash_res) = tokio::select! {
-                resp = &mut send => {
-                    match resp {
-                        Ok(response) => {
-                            let hash_res = hash_task
-                                .await
-                                .map_err(|e| crate::error::Error::from(std::io::Error::other(e)))
-                                .and_then(|r| r);
-                            (Ok(response), hash_res)
-                        }
-                        Err(err) => {
-                            active.store(false, std::sync::atomic::Ordering::Release);
-                            drop(hash_task.await);
-                            return Err(TransferFailure::Error(err));
-                        }
-                    }
-                }
-                hash_res = &mut hash_task => {
-                    let hash_res = hash_res
-                        .map_err(|e| crate::error::Error::from(std::io::Error::other(e)))
-                        .and_then(|r| r);
-                    match hash_res {
-                        Ok(digest) => (send.await, Ok(digest)),
-                        Err(err) => return Err(TransferFailure::Error(err)),
-                    }
-                }
-            };
-            (
-                resp.map_err(TransferFailure::Error)?,
-                hash_res.map_err(TransferFailure::Error)?,
-            )
+        let (response, digest) = if options.checksum.is_some() && offset > 0 {
+            self.send_with_prefix_hash(&partial)
+                .await
+                .map_err(TransferFailure::Error)?
         } else {
             (
                 self.send().await.map_err(TransferFailure::Error)?,
