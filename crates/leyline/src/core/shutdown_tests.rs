@@ -13,7 +13,14 @@ async fn stop_wakes_waiters_on_every_thread() {
             let ready_tx = ready_tx.clone();
             tokio::spawn(async move {
                 let mut wait = std::pin::pin!(shutdown.wait());
-                assert!(futures_util::poll!(wait.as_mut()).is_pending());
+                assert!(
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(
+                        wait.as_mut(),
+                        cx
+                    )))
+                    .await
+                    .is_pending()
+                );
                 ready_tx.send(()).await.unwrap();
                 wait.await;
             })

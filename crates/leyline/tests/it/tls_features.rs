@@ -2,9 +2,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::core_support::crypto::sha256;
 use leyline::{Kind, Session, Tls};
 use leyline_bssl::ssl::{NameType, Ssl, SslContextBuilder, SslMethod, SslVerifyMode, SslVersion};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
 use super::tls_support::{
@@ -17,7 +17,7 @@ async fn danger_accept_invalid_hostnames_preserves_ca_and_pin_checks() {
     let (cert, key) = self_signed_dns("wrong.example");
     let cert_der = cert.to_der().unwrap();
     let cert_pem = cert.to_pem().unwrap();
-    let good_pin: [u8; 32] = Sha256::digest(&cert_der).into();
+    let good_pin = sha256(&cert_der);
     let bad_pin = [0xAAu8; 32];
 
     let conns = Arc::new(AtomicUsize::new(0));
@@ -315,7 +315,7 @@ async fn ech_retry_works_under_custom_verifier_with_distinct_outer_cert() {
     let (_stale_hpke, stale_list, _stale_keys) = build_ech_config_list(88, "public.outer.test");
     let (inner_cert, inner_key) = self_signed_dns("secret.inner.test");
     let (outer_cert, outer_key) = self_signed_dns("public.outer.test");
-    let inner_pin: [u8; 32] = Sha256::digest(inner_cert.to_der().unwrap()).into();
+    let inner_pin = sha256(inner_cert.to_der().unwrap());
     let mut ca_bundle = inner_cert.to_pem().unwrap();
     ca_bundle.extend_from_slice(&outer_cert.to_pem().unwrap());
 
@@ -498,12 +498,12 @@ async fn https_proxy_does_not_receive_origin_ech_config() {
 #[tokio::test]
 async fn h3_danger_accept_invalid_hostnames_preserves_ca_and_pin_checks() {
     use super::h3_support::{Limits, Reply, h3_server_with_tls};
+    use crate::core_support::crypto::sha256;
     use leyline::{Browser, Protocol};
-    use sha2::{Digest, Sha256};
 
     let (cert, key) = self_signed_dns("actual.h3.test");
     let pem = cert.to_pem().unwrap();
-    let pin: [u8; 32] = Sha256::digest(cert.to_der().unwrap()).into();
+    let pin = sha256(cert.to_der().unwrap());
     let server =
         h3_server_with_tls(cert, key, |_| {}, vec![Reply::Body(5)], Limits::default()).await;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], server.port));

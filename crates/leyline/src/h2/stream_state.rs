@@ -27,14 +27,28 @@ pub enum StreamEvent {
     SendRstStream(ErrorCode),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamStateError {
-    #[error("invalid transition: cannot apply {event} in state {from}")]
     InvalidTransition {
         from: &'static str,
         event: &'static str,
     },
 }
+
+impl std::fmt::Display for StreamStateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTransition { from, event } => {
+                write!(
+                    f,
+                    "invalid transition: cannot apply {event} in state {from}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for StreamStateError {}
 
 impl StreamState {
     pub fn transition(&mut self, event: StreamEvent) -> Result<(), StreamStateError> {

@@ -12,9 +12,8 @@ pub use ja4::{ClientHello, Ja4Input, compute_ja4};
 pub use ja4h::{Ja4hInput, compute_ja4h};
 pub use ja4t::compute_ja4t;
 
-use sha2::{Digest, Sha256};
-
 use crate::iana::{cipher_id, curve_id, is_grease};
+use crate::util::crypto::sha256_hex;
 
 fn non_grease_cipher_ids(ciphers: &[String]) -> Vec<u16> {
     ciphers
@@ -44,8 +43,7 @@ fn hash12(s: &str) -> String {
     if s.is_empty() {
         "000000000000".to_owned()
     } else {
-        let digest = Sha256::digest(s.as_bytes());
-        hex::encode(digest)[..12].to_owned()
+        sha256_hex(s.as_bytes())[..12].to_owned()
     }
 }
 

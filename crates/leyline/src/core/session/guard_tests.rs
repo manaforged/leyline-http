@@ -21,7 +21,11 @@ async fn expired_coarse_timer_fails_on_first_poll() {
         timer: Some(Timer::Coarse(at)),
         span: tracing::Span::none(),
     });
-    match futures_util::poll!(guarded.as_mut()) {
+    match std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(guarded.as_mut(), cx))
+    })
+    .await
+    {
         Poll::Ready(Err(err)) => assert_eq!(err.kind(), Kind::Timeout),
         Poll::Ready(Ok(_)) => panic!("expected timeout, got Ok"),
         Poll::Pending => panic!("expected first poll to fail with timeout, got Pending"),

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::util::crypto::Sha256;
 use http::HeaderMap;
-use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::fetch::{CONTENT_USAGE, Loaded};
@@ -234,7 +234,7 @@ fn uses_ai(purpose: Purpose) -> bool {
 fn fingerprint(text: &str) -> u64 {
     let mut hasher = Sha256::new();
     for word in text.split_whitespace() {
-        hasher.update((word.len() as u64).to_be_bytes());
+        hasher.update(&(word.len() as u64).to_be_bytes());
         hasher.update(word.as_bytes());
     }
     let hash = hasher.finalize();

@@ -1,4 +1,5 @@
 mod core_support {
+    pub mod crypto;
     pub mod forward;
     pub mod wait;
 }

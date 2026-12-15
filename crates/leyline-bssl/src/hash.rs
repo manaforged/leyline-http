@@ -42,6 +42,12 @@ impl MessageDigest {
         unsafe { MessageDigest(ffi::EVP_sha256()) }
     }
 
+    #[must_use]
+    pub fn sha512_256() -> MessageDigest {
+        // SAFETY: `EVP_sha512_256` takes no arguments and returns a static, immutable EVP_MD.
+        unsafe { MessageDigest(ffi::EVP_sha512_256()) }
+    }
+
     #[allow(clippy::trivially_copy_pass_by_ref)]
     #[must_use]
     pub fn as_ptr(&self) -> *const ffi::EVP_MD {

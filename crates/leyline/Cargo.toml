@@ -64,7 +64,7 @@ compression-brotli = ["dep:brotli"]
 compression-deflate = ["dep:flate2"]
 compression-zstd = ["dep:zstd"]
 multipart = []
-websocket = ["dep:tokio-tungstenite"]
+websocket = ["dep:tokio-tungstenite", "futures-util/sink"]
 http3 = ["dep:leyline-quiche"]
 socks = []
 # Unsupported `leyline::internals` facade for the benches, fuzz targets, and integration tests.
@@ -102,15 +102,6 @@ percent-encoding = "2.3"
 # -- tracing
 tracing = { workspace = true }
 
-# -- errors
-thiserror = { workspace = true }
-
-# -- crypto / hashing
-sha2 = { workspace = true }
-md-5 = { workspace = true }
-hex = "0.4"
-base64 = { workspace = true }
-
 # -- HTTP / WebSocket
 tokio-tungstenite = { workspace = true, optional = true }
 http = "1.4"
@@ -130,7 +121,6 @@ pin-project-lite = { workspace = true }
 # cancel-safe AsyncWrite backpressure (waker survives across polls).
 tokio-util = { workspace = true }
 lru = "0.18"
-rand = "0.9"
 libc = "0.2.185"
 tower-service = { version = "0.3", optional = true }
 
@@ -209,10 +199,6 @@ flate2 = { workspace = true }
 brotli = { workspace = true }
 zstd = { workspace = true }
 tracing-core = "0.1.36"
-
-[package.metadata.cargo-machete]
-# imported as `md5` (crate `md-5`); used by the digest-auth MD5 algorithm
-ignore = ["md-5"]
 
 [lints]
 workspace = true

@@ -197,7 +197,7 @@ async fn redirect_taint_strips_credentials_and_pages_strips_cross_origin_referer
 #[cfg(feature = "websocket")]
 #[tokio::test]
 async fn proxy_identified_shares_shutdown_and_isolates_ws_cookies() {
-    use base64::Engine;
+    use crate::core_support::crypto::base64_encode;
     use leyline_bssl::hash::{MessageDigest, hash};
 
     let (cert, key) = tls_support::self_signed();
@@ -234,7 +234,7 @@ async fn proxy_identified_shares_shutdown_and_isolates_ws_cookies() {
                     format!("{key_hdr}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
                 )
                 .unwrap();
-                let accept = base64::engine::general_purpose::STANDARD.encode(digest);
+                let accept = base64_encode(&*digest);
                 let resp = format!(
                     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSet-Cookie: ws_id=derived; Path=/\r\n\r\n"
                 );

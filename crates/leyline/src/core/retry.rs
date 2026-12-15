@@ -388,8 +388,7 @@ impl Backoff {
 }
 
 fn cheap_jitter() -> f64 {
-    use rand::Rng;
-    rand::rng().random_range(0.0..=1.0)
+    (crate::util::crypto::random_u64() >> 11) as f64 / ((1u64 << 53) - 1) as f64
 }
 
 #[cfg(test)]

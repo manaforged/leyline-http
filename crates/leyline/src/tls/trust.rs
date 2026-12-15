@@ -4,7 +4,6 @@ use leyline_bssl::ssl::{
     NameType, Ssl, SslAlert, SslContextBuilder, SslRef, SslVerifyError, SslVerifyMode,
 };
 use leyline_bssl::x509::{X509, X509Purpose, X509StoreContext};
-use sha2::{Digest, Sha256};
 
 use crate::tls::builder::Transport;
 use crate::tls::error::TlsError;
@@ -171,7 +170,7 @@ fn verify(
         let der = cert
             .to_der()
             .map_err(|error| rejected(&error, TrustFailure::Certificate))?;
-        let digest: [u8; 32] = Sha256::digest(&der).into();
+        let digest = crate::util::crypto::sha256(&der);
         if !pins.contains(&digest) {
             return Err(TrustFailure::Pinning);
         }

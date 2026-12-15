@@ -5,42 +5,58 @@ use leyline_bssl::ssl::ErrorCode;
 use crate::error::{Cause, Error, Kind};
 use crate::net::NetError;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum TlsError {
-    #[error("ssl config: {0}")]
     SslConfig(String),
-
-    #[error("tls profile: {0}")]
     Profile(String),
-
-    #[error("trust store: {0}")]
     TrustStore(String),
-
-    #[error("tls handshake: {0}")]
     Handshake(String),
-
-    #[error("tls handshake closed or reset by peer")]
-    Rejected(#[source] io::Error),
-
-    #[error("tls handshake io")]
-    HandshakeIo(#[source] io::Error),
-
-    #[error("certificate verification failed: {detail}")]
+    Rejected(io::Error),
+    HandshakeIo(io::Error),
     Certificate {
         verify_code: Option<i32>,
         reason: Option<&'static str>,
         detail: String,
     },
-
-    #[error("hostname: {0}")]
     Hostname(String),
-
-    #[error("certificate pin: {0}")]
     Pinning(String),
+    Net(NetError),
+}
 
-    #[error(transparent)]
-    Net(#[from] NetError),
+impl std::fmt::Display for TlsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SslConfig(msg) => write!(f, "ssl config: {msg}"),
+            Self::Profile(msg) => write!(f, "tls profile: {msg}"),
+            Self::TrustStore(msg) => write!(f, "trust store: {msg}"),
+            Self::Handshake(msg) => write!(f, "tls handshake: {msg}"),
+            Self::Rejected(_) => f.write_str("tls handshake closed or reset by peer"),
+            Self::HandshakeIo(_) => f.write_str("tls handshake io"),
+            Self::Certificate { detail, .. } => {
+                write!(f, "certificate verification failed: {detail}")
+            }
+            Self::Hostname(msg) => write!(f, "hostname: {msg}"),
+            Self::Pinning(msg) => write!(f, "certificate pin: {msg}"),
+            Self::Net(net) => write!(f, "{net}"),
+        }
+    }
+}
+
+impl std::error::Error for TlsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Rejected(err) | Self::HandshakeIo(err) => Some(err),
+            Self::Net(net) => net.source(),
+            _ => None,
+        }
+    }
+}
+
+impl From<NetError> for TlsError {
+    fn from(err: NetError) -> Self {
+        Self::Net(err)
+    }
 }
 
 impl TlsError {

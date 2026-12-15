@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use crate::core_support::crypto::base64_encode;
 use bytes::Bytes;
 use leyline::cookie::{Cookie, Jar, SameSite};
 use leyline::http::StatusCode;
@@ -36,7 +35,7 @@ fn scratch_dir(name: &str) -> io::Result<PathBuf> {
 
 fn der_to_pem(der: &[u8]) -> Vec<u8> {
     let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-    for chunk in STANDARD.encode(der).as_bytes().chunks(64) {
+    for chunk in base64_encode(der).as_bytes().chunks(64) {
         for &b in chunk {
             pem.push(b as char);
         }
@@ -398,7 +397,7 @@ async fn upgrade_h1_with_headers(mut stream: leyline_bssl_tokio::SslStream<tokio
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Accept: {}\r\nX-Edge: iad\r\nX-Edge: ord\r\n\
          Set-Cookie: ws_a=1; Path=/\r\nSet-Cookie: ws_b=2; Path=/\r\n\r\n",
-        STANDARD.encode(&*digest)
+        base64_encode(&*digest)
     );
     drop(stream.write_all(reply.as_bytes()).await);
     drop(stream.read(&mut buf).await);

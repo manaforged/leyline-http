@@ -13,41 +13,55 @@ pub enum ProxyReply {
 }
 
 /// A DNS, TCP, or proxy failure while opening a connection.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum NetError {
     /// The TCP connect failed.
-    #[error("tcp connect")]
-    TcpConnect(#[source] io::Error),
-
+    TcpConnect(io::Error),
     /// A local network configuration option (such as an interface name) failed.
-    #[error("network configuration")]
-    Config(#[source] io::Error),
-
+    Config(io::Error),
     /// Name resolution failed.
-    #[error("dns resolution")]
-    Dns(#[source] io::Error),
-
+    Dns(io::Error),
     /// The proxy dial, handshake, authentication, or `CONNECT` failed.
-    #[error("proxy: {detail}")]
     Proxy {
         /// The proxy's HTTP status, when it answered with one.
         status: Option<u16>,
         /// What failed.
         detail: String,
         /// The I/O failure, when there was one.
-        #[source]
         source: Option<io::Error>,
     },
-
     /// The proxy could not reach the target.
-    #[error("proxy could not reach the target: {detail}")]
     ProxyTargetUnreachable {
         /// The proxy's reply code.
         reply: ProxyReply,
         /// What failed.
         detail: String,
     },
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TcpConnect(_) => f.write_str("tcp connect"),
+            Self::Config(_) => f.write_str("network configuration"),
+            Self::Dns(_) => f.write_str("dns resolution"),
+            Self::Proxy { detail, .. } => write!(f, "proxy: {detail}"),
+            Self::ProxyTargetUnreachable { detail, .. } => {
+                write!(f, "proxy could not reach the target: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TcpConnect(err) | Self::Config(err) | Self::Dns(err) => Some(err),
+            Self::Proxy { source, .. } => source.as_ref().map(|err| err as _),
+            Self::ProxyTargetUnreachable { .. } => None,
+        }
+    }
 }
 
 impl NetError {

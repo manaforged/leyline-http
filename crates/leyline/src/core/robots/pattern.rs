@@ -114,9 +114,7 @@ fn encode(text: &str, out: &mut Vec<u8>, escape_specials: bool) {
 }
 
 fn hex_pair(pair: &[u8]) -> Option<u8> {
-    let mut byte = [0u8];
-    hex::decode_to_slice(pair, &mut byte).ok()?;
-    Some(byte[0])
+    crate::util::crypto::hex_decode_byte(pair)
 }
 
 fn unreserved(byte: u8) -> bool {

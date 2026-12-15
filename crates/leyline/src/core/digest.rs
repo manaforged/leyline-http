@@ -1,8 +1,6 @@
-use md5::{Digest as Md5Digest, Md5};
-use sha2::{Sha256, Sha512_256};
-
 use crate::core::config::Origin;
 use crate::error::{Error, Kind, Result};
+use crate::util::crypto::{md5_hex, sha256_hex, sha512_256_hex};
 use crate::util::quote;
 
 mod scan;
@@ -84,21 +82,9 @@ impl Algorithm {
 
     fn hash_hex(self, input: &[u8]) -> String {
         match self {
-            Algorithm::Md5 | Algorithm::Md5Sess => {
-                let mut h = Md5::new();
-                h.update(input);
-                hex::encode(h.finalize())
-            }
-            Algorithm::Sha256 | Algorithm::Sha256Sess => {
-                let mut h = Sha256::new();
-                h.update(input);
-                hex::encode(h.finalize())
-            }
-            Algorithm::Sha512_256 | Algorithm::Sha512_256Sess => {
-                let mut h = Sha512_256::new();
-                h.update(input);
-                hex::encode(h.finalize())
-            }
+            Algorithm::Md5 | Algorithm::Md5Sess => md5_hex(input),
+            Algorithm::Sha256 | Algorithm::Sha256Sess => sha256_hex(input),
+            Algorithm::Sha512_256 | Algorithm::Sha512_256Sess => sha512_256_hex(input),
         }
     }
 }

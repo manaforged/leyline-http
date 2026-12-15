@@ -334,9 +334,8 @@ fn hash_download_key(
     headers: &[(&str, &[u8])],
     profile_id: Option<String>,
 ) -> Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&(url, headers, profile_id)).map_err(Error::from_json)?;
-    Ok(Sha256::digest(bytes).into())
+    Ok(crate::util::crypto::sha256(&bytes))
 }
 
 pub(super) struct RequestContext<'a> {

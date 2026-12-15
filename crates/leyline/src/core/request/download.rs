@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::util::crypto::Sha256;
 use futures_util::FutureExt;
 use http::{Method, StatusCode, header};
-use sha2::{Digest, Sha256};
 
 use super::RequestBuilder;
 use crate::core::atomic;
@@ -333,7 +333,7 @@ async fn verify_checksum(
     expected: Option<[u8; 32]>,
 ) -> Result<()> {
     if let Some(expected) = expected
-        && <[u8; 32]>::from(digest.finalize()) != expected
+        && digest.finalize() != expected
     {
         atomic::blocking(move |_| partial.discard()).await?;
         return Err(Error::new(Kind::Body).with_message("download SHA-256 mismatch"));

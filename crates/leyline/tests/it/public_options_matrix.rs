@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::core_support::crypto::{Sha256, sha256};
 use futures_util::StreamExt;
 use leyline::testing::{Response, Server};
 use leyline::{Body, HostLimits, Kind, Session};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -411,13 +411,13 @@ async fn large_2mib_streaming_upload_download_and_body_cap() {
     let payload: Vec<u8> = (0..(2 * 1024 * 1024usize))
         .map(|i| ((i.wrapping_mul(131)) ^ (i >> 9)) as u8)
         .collect();
-    let expected_sha: [u8; 32] = Sha256::digest(&payload).into();
+    let expected_sha = sha256(&payload);
     let download_arc = Arc::new(payload.clone());
 
     let server = Server::http(move |req| match req.target() {
         "/big-down" => Response::new(200).body(download_arc.as_ref().clone()),
         "/big-up" => {
-            let sum: [u8; 32] = Sha256::digest(req.body()).into();
+            let sum = sha256(req.body());
             Response::new(200).body(format!("{}:{:x}", req.body().len(), hex_digest(&sum)))
         }
         _ => Response::new(404),
@@ -456,7 +456,7 @@ async fn large_2mib_streaming_upload_download_and_body_cap() {
         hasher.update(&bytes);
     }
     assert_eq!(total, 2 * 1024 * 1024);
-    let actual_sha: [u8; 32] = hasher.finalize().into();
+    let actual_sha = hasher.finalize();
     assert_eq!(actual_sha, expected_sha);
 
     let dir = TempDir::new("large-2mib-upload");

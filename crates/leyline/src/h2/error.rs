@@ -43,38 +43,53 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum H2Error {
-    #[error("connection error: {code:?} - {reason}")]
     Connection { code: ErrorCode, reason: String },
-
-    #[error("stream {stream_id} error: {code:?}")]
     Stream { stream_id: u32, code: ErrorCode },
-
-    #[error("request not sent: the connection is closing")]
     NotSent,
-
-    #[error("io: {0}")]
-    Io(#[from] std::io::Error),
-
-    #[error("hpack: {0}")]
+    Io(std::io::Error),
     Hpack(String),
-
-    #[error("frame size {size} exceeds max {max}")]
     FrameTooLarge { size: u32, max: u32 },
-
-    #[error("request body stream failed")]
-    RequestBody(#[source] std::io::Error),
-
-    #[error("{0}")]
+    RequestBody(std::io::Error),
     BodyLimit(BodyLimit),
-
-    #[error("peer did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL=1")]
     NoExtendedConnect,
-
-    #[error("invalid request: {0}")]
     InvalidRequest(String),
+}
+
+impl std::fmt::Display for H2Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connection { code, reason } => write!(f, "connection error: {code:?} - {reason}"),
+            Self::Stream { stream_id, code } => write!(f, "stream {stream_id} error: {code:?}"),
+            Self::NotSent => f.write_str("request not sent: the connection is closing"),
+            Self::Io(err) => write!(f, "io: {err}"),
+            Self::Hpack(msg) => write!(f, "hpack: {msg}"),
+            Self::FrameTooLarge { size, max } => write!(f, "frame size {size} exceeds max {max}"),
+            Self::RequestBody(_) => f.write_str("request body stream failed"),
+            Self::BodyLimit(limit) => write!(f, "{limit}"),
+            Self::NoExtendedConnect => {
+                f.write_str("peer did not advertise SETTINGS_ENABLE_CONNECT_PROTOCOL=1")
+            }
+            Self::InvalidRequest(msg) => write!(f, "invalid request: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for H2Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) | Self::RequestBody(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for H2Error {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 fn copy_io(io: &std::io::Error) -> std::io::Error {

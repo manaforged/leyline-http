@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use crate::util::crypto::base64_encode_bytes;
 use http::Version;
 use http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_tungstenite::tungstenite::Error as WireError;
@@ -221,5 +220,5 @@ pub(super) fn check_subprotocol(
 }
 
 pub(super) fn random_sec_ws_key() -> String {
-    BASE64_STANDARD.encode(crate::util::random_bytes(16))
+    base64_encode_bytes(&crate::util::random_bytes(16))
 }

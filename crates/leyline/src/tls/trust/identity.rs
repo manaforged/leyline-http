@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sha2::{Digest, Sha256};
+use crate::util::crypto::{Sha256, sha256};
 
 use super::Tls;
 
@@ -40,10 +40,7 @@ impl TrustKey {
             pins,
             roots: Vec::new(),
             identity: Vec::new(),
-            ech: config
-                .ech_config_list
-                .as_deref()
-                .map(|bytes| Sha256::digest(bytes).into()),
+            ech: config.ech_config_list.as_deref().map(sha256),
         };
         for root in &config.ca_roots {
             if let super::config::Pem::Bytes(pem) = root {
@@ -57,31 +54,31 @@ impl TrustKey {
     }
 
     pub(crate) fn root_bytes(&mut self, bytes: &[u8]) {
-        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let digest = sha256(bytes);
         if let Err(at) = self.roots.binary_search(&digest) {
             self.roots.insert(at, digest);
         }
     }
 
     pub(crate) fn identity_bytes(&mut self, bytes: &[u8]) {
-        self.identity.push(Sha256::digest(bytes).into());
+        self.identity.push(sha256(bytes));
     }
 
     pub(crate) fn identity(&self) -> TrustIdentity {
         let mut hasher = Sha256::new();
-        hasher.update(self.flags);
+        hasher.update(&self.flags);
         for section in [&self.pins, &self.roots, &self.identity] {
-            hasher.update((section.len() as u64).to_be_bytes());
+            hasher.update(&(section.len() as u64).to_be_bytes());
             for item in section {
                 hasher.update(item);
             }
         }
         if let Some(ech) = self.ech {
-            hasher.update([1u8]);
-            hasher.update(ech);
+            hasher.update(&[1u8]);
+            hasher.update(&ech);
         } else {
-            hasher.update([0u8]);
+            hasher.update(&[0u8]);
         }
-        TrustIdentity(hex::encode(hasher.finalize()).into())
+        TrustIdentity(hasher.finalize_hex().into())
     }
 }

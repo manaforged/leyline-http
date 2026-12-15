@@ -39,13 +39,20 @@ struct H3Send<'a> {
     started: Instant,
 }
 
-#[tracing::instrument(
-    name = "transport.h3",
-    level = "debug",
-    skip_all,
-    fields(http.method = req.method.as_str(), http.host = req.url.host_str().unwrap_or(""))
-)]
 pub(crate) async fn send_h3(
+    pool: &Arc<Pool>,
+    target: &H3Target<'_>,
+    req: Prepared<'_>,
+) -> Result<TransportResponse, Error> {
+    let span = tracing::debug_span!(
+        "transport.h3",
+        http.method = req.method.as_str(),
+        http.host = req.url.host_str().unwrap_or("")
+    );
+    tracing::Instrument::instrument(send_h3_inner(pool, target, req), span).await
+}
+
+async fn send_h3_inner(
     pool: &Arc<Pool>,
     target: &H3Target<'_>,
     req: Prepared<'_>,

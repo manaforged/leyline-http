@@ -430,19 +430,16 @@ pub(crate) fn unspecified_for(peer: std::net::SocketAddr) -> std::net::SocketAdd
 }
 
 pub(crate) fn base64_encode(input: &str) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(input.as_bytes())
+    crypto::base64_encode_bytes(input.as_bytes())
 }
 
+#[cfg(any(test, feature = "http3", feature = "websocket"))]
 pub(crate) fn random_bytes(len: usize) -> Vec<u8> {
-    use rand::RngCore;
-    let mut out = vec![0u8; len];
-    rand::rng().fill_bytes(&mut out);
-    out
+    crypto::random_bytes(len)
 }
 
 pub(crate) fn random_hex_token(bytes: usize) -> String {
-    hex::encode(random_bytes(bytes))
+    crypto::hex_encode(&crypto::random_bytes(bytes))
 }
 
 pub(crate) fn percent_decode(s: &str) -> String {
@@ -480,6 +477,7 @@ pub(crate) fn registrable_domain(host: &str) -> Option<String> {
 }
 
 pub(crate) mod coalesce;
+pub(crate) mod crypto;
 pub(crate) mod date;
 pub(crate) mod expiring;
 pub(crate) mod upload;

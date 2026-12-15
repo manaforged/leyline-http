@@ -96,7 +96,7 @@ impl ProxyUrl {
     }
 
     pub(crate) fn identity(&self) -> String {
-        use sha2::{Digest, Sha256};
+        use crate::util::crypto::Sha256;
         let mut bare = self.url.clone();
         let has_creds = !self.url.username().is_empty() || self.url.password().is_some();
         let stripped = bare.set_username("").is_ok() && bare.set_password(None).is_ok();
@@ -108,17 +108,17 @@ impl ProxyUrl {
         hash.update(b":");
         hash.update(self.url.password().unwrap_or("").as_bytes());
         if !self.headers.is_empty() {
-            hash.update((self.headers.len() as u64).to_be_bytes());
+            hash.update(&(self.headers.len() as u64).to_be_bytes());
             for (name, value) in &self.headers {
-                hash.update((name.len() as u64).to_be_bytes());
+                hash.update(&(name.len() as u64).to_be_bytes());
                 for b in name.as_bytes() {
-                    hash.update([b.to_ascii_lowercase()]);
+                    hash.update(&[b.to_ascii_lowercase()]);
                 }
-                hash.update((value.len() as u64).to_be_bytes());
+                hash.update(&(value.len() as u64).to_be_bytes());
                 hash.update(value.as_bytes());
             }
         }
-        let digest = hex::encode(hash.finalize());
+        let digest = hash.finalize_hex();
         format!("{bare}#proxy-identity={digest}")
     }
 
