@@ -150,7 +150,7 @@ impl Resolver for Coalesced {
         let lookup = self.running.join_or_spawn(
             &(owned.clone(), port),
             move || async move { inner.resolve(&owned, port).await.map_err(Arc::new) },
-            |e| Err(Arc::new(io::Error::other(e))),
+            || Err(Arc::new(io::Error::other("dns resolve task failed"))),
         );
         Box::pin(async move {
             lookup
@@ -165,7 +165,7 @@ impl Resolver for Coalesced {
         let lookup = self.ech_running.join_or_spawn(
             &(owned.clone(), port),
             move || async move { inner.resolve_ech(&owned, port).await },
-            |_| None,
+            || None,
         );
         Box::pin(lookup)
     }

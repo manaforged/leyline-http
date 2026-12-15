@@ -1,5 +1,5 @@
 use super::*;
-use futures_util::stream;
+use crate::util::stream;
 
 #[test]
 fn from_vec_keeps_len_hint() {

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_core::Stream;
 
 use super::route::Route;
 use super::{Draft, RequestBuilder};

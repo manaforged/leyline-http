@@ -3,8 +3,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures_util::future::{Either, FutureExt};
 use tokio::time::Instant;
+
+use crate::util::stream::{Either, map};
 
 mod timeout;
 
@@ -169,14 +170,14 @@ impl Deadline {
         F: Future<Output = Result<T>>,
     {
         match self.at {
-            Some(at) => Either::Left(Expiring {
+            Some(at) => Either::left(Expiring {
                 at: Some(at),
-                fut: tokio::time::timeout_at(at, fut).map(|out| match out {
+                fut: map(tokio::time::timeout_at(at, fut), |out| match out {
                     Ok(out) => out,
                     Err(e) => Err(Error::new(Kind::Timeout).with_source(e)),
                 }),
             }),
-            None => Either::Right(fut),
+            None => Either::right(fut),
         }
     }
 
@@ -204,11 +205,13 @@ pub(crate) fn within<F: Future>(
     fut: F,
 ) -> impl Future<Output = std::result::Result<F::Output, Elapsed>> {
     match limit.and_then(|limit| Instant::now().checked_add(limit)) {
-        Some(at) => Either::Left(Expiring {
+        Some(at) => Either::left(Expiring {
             at: Some(at),
-            fut: tokio::time::timeout_at(at, fut).map(|out| out.map_err(Elapsed::from)),
+            fut: map(tokio::time::timeout_at(at, fut), |out| {
+                out.map_err(Elapsed::from)
+            }),
         }),
-        None => Either::Right(fut.map(Ok)),
+        None => Either::right(map(fut, Ok)),
     }
 }
 

@@ -2,7 +2,9 @@
 use std::future::Future;
 
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_core::Stream;
+
+use crate::util::stream::next;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use super::prefix::stop_reason;
@@ -236,7 +238,7 @@ impl Response {
         let mut decoder = Decoder::truncated(&codings, &self.parts.compression, limit)?;
         *decodes = decoder.is_some();
         let mut stream = self.take_stream()?;
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = next(&mut stream).await {
             let chunk = chunk.map_err(Error::from)?;
             let from = out.len();
             match decoder.as_mut() {
@@ -267,7 +269,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut total: u64 = 0;
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = next(&mut stream).await {
         let chunk = chunk.map_err(map)?;
         writer.write_all(&chunk).await.map_err(Error::from)?;
         total += chunk.len() as u64;

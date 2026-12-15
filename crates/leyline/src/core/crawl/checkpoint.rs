@@ -2,8 +2,6 @@ use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
-
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use url::Url;
@@ -86,8 +84,12 @@ impl Crawl {
     pub async fn save(&mut self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref().to_path_buf();
         self.start();
-        while let Some(event) = self.tasks.next().await {
-            self.handle(event);
+        while let Some(joined) = self.tasks.join_next().await {
+            match joined {
+                Ok(event) => self.handle(event),
+                Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                Err(_) => {}
+            }
         }
         let max_bytes = checkpoint_limit(&self.session);
         let saved = Checkpoint::capture(self)?;

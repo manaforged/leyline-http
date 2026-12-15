@@ -48,7 +48,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                             sink,
                             slot,
                         } = *connect;
-                        let upload = Upload::Stream(Box::pin(futures_util::stream::unfold(
+                        let upload = Upload::Stream(Box::pin(crate::util::stream::unfold(
                             write_rx,
                             |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
                         )));

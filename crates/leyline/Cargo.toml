@@ -67,7 +67,7 @@ compression-brotli = ["dep:brotli"]
 compression-deflate = ["dep:flate2"]
 compression-zstd = ["dep:zstd"]
 multipart = []
-websocket = ["futures-util/sink"]
+websocket = ["dep:futures-sink"]
 http3 = ["dep:leyline-quiche"]
 socks = []
 # Unsupported `leyline::internals` facade for the benches, fuzz targets, and integration tests.
@@ -117,7 +117,8 @@ encoding_rs = { version = "0.8", optional = true }
 # registrable-domain + public-suffix checks. Non-optional: the cookie module
 # compiles unconditionally and the list cannot be hand-rolled.
 psl = "2.1"
-futures-util = { workspace = true }
+futures-core = "0.3"
+futures-sink = { version = "0.3", optional = true }
 pin-project-lite = { workspace = true }
 # Non-optional: h2::client::H2ConnectStream needs PollSender for
 # cancel-safe AsyncWrite backpressure (waker survives across polls).
@@ -203,6 +204,7 @@ zstd = { workspace = true }
 tracing-core = "0.1.36"
 # Independent RFC 6455 server for WebSocket interop tests only.
 tokio-tungstenite = "0.26"
+futures-util = { workspace = true, features = ["sink"] }
 
 [lints]
 workspace = true

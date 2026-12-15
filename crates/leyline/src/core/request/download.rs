@@ -2,7 +2,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::util::crypto::Sha256;
-use futures_util::FutureExt;
 use http::{Method, StatusCode, header};
 
 use super::RequestBuilder;
@@ -263,7 +262,7 @@ async fn transfer(
     while !complete && let Some(first) = body.next().await {
         let mut batch = vec![first];
         while batch.len() < WRITE_BATCH
-            && let Some(Some(next)) = body.next().now_or_never()
+            && let Some(Some(next)) = crate::util::stream::now_or_never(body.next())
         {
             batch.push(next);
         }

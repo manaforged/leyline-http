@@ -91,10 +91,10 @@ impl Refresh {
                         }
                     }
                 },
-                |join_err| {
-                    Err(Arc::new(Error::new(Kind::Request).with_message(format!(
-                        "token refresh task failed: {join_err}"
-                    ))))
+                || {
+                    Err(Arc::new(
+                        Error::new(Kind::Request).with_message("token refresh task failed"),
+                    ))
                 },
             )
             .await;

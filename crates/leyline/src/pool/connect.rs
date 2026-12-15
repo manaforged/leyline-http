@@ -50,9 +50,9 @@ where
                 let opening = open();
                 trace::carry(async move { opening.await.map_err(Arc::new) })
             },
-            move |e| {
+            move || {
                 Err(Arc::new(
-                    Error::new(failed).with_message(format!("connect task failed: {e}")),
+                    Error::new(failed).with_message("connect task failed"),
                 ))
             },
         )

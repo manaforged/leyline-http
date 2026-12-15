@@ -173,11 +173,11 @@ impl WebSocket {
     pub fn split(
         self,
     ) -> (
-        impl futures_util::Sink<Message, Error = Error> + Send + Unpin,
-        impl futures_util::Stream<Item = Result<Message>> + Send + Unpin,
+        impl futures_sink::Sink<Message, Error = Error> + Send + Unpin,
+        impl futures_core::Stream<Item = Result<Message>> + Send + Unpin,
     ) {
         let (sink, stream) = self.halves();
-        let stream = Box::pin(futures_util::stream::unfold(
+        let stream = Box::pin(crate::util::stream::unfold(
             Some(stream),
             |state| async move {
                 let mut stream = state?;

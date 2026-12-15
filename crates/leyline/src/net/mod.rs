@@ -8,8 +8,6 @@ mod outlier;
 pub(crate) mod proxy;
 mod resolver;
 mod socket;
-#[cfg(all(target_os = "linux", any(test, kani, feature = "bench-internals")))]
-pub mod uring;
 
 pub(crate) use blocking::{BlockingTcp, probing};
 pub(crate) use dial::Dialer;

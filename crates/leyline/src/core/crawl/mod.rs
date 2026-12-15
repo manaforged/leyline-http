@@ -13,7 +13,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, Stream};
+use futures_core::Stream;
+use tokio::task::JoinSet;
 use url::Url;
 
 use fetch::{Fetched, fetch};
@@ -122,7 +123,7 @@ pub struct Crawl {
     trusted: Option<Url>,
     page_retry: Retry,
     clock: clock::Clock,
-    tasks: FuturesUnordered<Task>,
+    tasks: JoinSet<Event>,
     pages_in_flight: usize,
     ready: VecDeque<Result<Page>>,
     dedup: Dedup,
@@ -194,7 +195,7 @@ impl Crawl {
             trusted: None,
             page_retry: Retry::new(0),
             clock: clock::Clock::default(),
-            tasks: FuturesUnordered::new(),
+            tasks: JoinSet::new(),
             pages_in_flight: 0,
             ready: VecDeque::new(),
             dedup: Dedup::default(),
@@ -454,14 +455,14 @@ impl Crawl {
         let session = self.session.clone();
         let (retry, trusted) = (self.page_retry.clone(), self.trusted.clone());
         let attempt = queued.attempts;
-        self.tasks.push(Box::pin(async move {
+        self.tasks.spawn(async move {
             let fetched = fetch(session, queued.url.clone(), retry, attempt, trusted).await;
             Event::Page {
                 origin,
                 queued,
                 fetched,
             }
-        }));
+        });
     }
 
     fn release_origin(&mut self, origin: &Origin) {

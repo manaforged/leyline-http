@@ -122,7 +122,7 @@ impl BodyChannel {
     }
 }
 
-impl futures_util::Stream for BodyChannel {
+impl futures_core::Stream for BodyChannel {
     type Item = std::io::Result<bytes::Bytes>;
 
     fn poll_next(

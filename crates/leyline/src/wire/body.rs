@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_core::Stream;
 
 pub(crate) type BoxedStream =
     Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send + Sync + 'static>>;
@@ -223,7 +223,7 @@ impl Body {
 
     /// Returns the next chunk of the body, an error that ends it, or `None` after the last chunk.
     pub async fn next(&mut self) -> Option<crate::error::Result<Bytes>> {
-        futures_util::StreamExt::next(self).await
+        crate::util::stream::next(self).await
     }
 
     pub(crate) fn shared<S>(stream: S) -> Self

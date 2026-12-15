@@ -4,7 +4,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_core::Stream;
 use tokio::sync::mpsc;
 use tokio::time::Sleep;
 

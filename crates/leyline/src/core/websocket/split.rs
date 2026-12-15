@@ -1,7 +1,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures_util::Sink;
+use futures_sink::Sink;
 
 use super::wire::{WsReader, WsWriter};
 use super::{Message, WsIo};

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod slab;
+pub(crate) mod stream;
 pub(crate) use slab::{SlabBox, SlabItem, SlabPool};
 
 pub(crate) fn thread_ticket() -> usize {

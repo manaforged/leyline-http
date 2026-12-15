@@ -2,7 +2,9 @@ use std::io;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_core::Stream;
+
+use crate::util::stream::next;
 use tokio::sync::{Semaphore, mpsc};
 
 pub(crate) const UPLOAD_WINDOW: usize = 256 * 1024;
@@ -33,7 +35,7 @@ pub(crate) async fn pump_request_body<Id, S>(
     Id: Copy,
     S: Stream<Item = io::Result<Bytes>> + Unpin,
 {
-    while let Some(item) = body.next().await {
+    while let Some(item) = next(&mut body).await {
         match item {
             Ok(data) if data.is_empty() => {
                 if tx.is_closed() {
