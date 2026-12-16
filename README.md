@@ -17,7 +17,7 @@ leyline-http = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-If you only need a minimal backend client (no HTTP/3, WebSocket, HTML parsing, or charset decoding):
+If you only need a minimal backend client (HTTP/1.1 + HTTP/2 without HTTP/3, WebSocket, cache, HTML/scraping, DoH, runtime TOML, or charset decoding):
 
 ```toml
 [dependencies]
@@ -75,7 +75,7 @@ Enable a browser profile to match the TLS (JA3/JA4), HTTP/2, HTTP/3, TCP (JA4T),
 use leyline::{Browser, Session};
 
 # async fn run() -> leyline::Result<()> {
-let session = Session::builder().browser(Browser::Chrome158).build()?;
+let session = Session::builder().browser(Browser::Chrome159).build()?;
 # drop(session);
 # Ok(())
 # }

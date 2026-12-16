@@ -34,12 +34,12 @@ Each compression feature gates both the body codec and the matching RFC 8879
 certificate decompressor. A browser profile lists the certificate compression
 algorithms its browser offers in `cert_compression` under `[tls]`. Keep the
 matching `compression-*` features on, or `build()` fails with `Kind::Config`.
-Chrome 158, for example, needs `compression-brotli`. A plain session
+Chrome 159, for example, needs `compression-brotli`. A plain session
 (`Session::new()`, or a builder without `.browser(..)`) builds with
 `default-features = false`.
 
 For a minimal backend microservice (HTTP/1.1 + HTTP/2, gzip, and Tower, without
-QUIC/WebSocket/HTML/charset):
+QUIC, WebSocket, cache, HTML/scraping, DoH, runtime TOML, or charset):
 
 ```toml
 [dependencies]

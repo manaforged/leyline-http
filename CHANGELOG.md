@@ -38,6 +38,16 @@ and publish as separate crates.
 - Bundled browser profiles now load lazily per `Browser` variant on first
   lookup instead of parsing every bundled profile upfront.
 
+### Fixed
+
+- Hardened split WebSocket and HTTP/2 extended `CONNECT` lifecycles with a
+  shared 2-slot `WakerFanout` across receive and write halves, terminal stream
+  error propagation to both halves, transport shutdown error propagation on
+  direct `close()`, RFC 6455 Pong replies during local closing (suppressed once
+  transport shutdown begins), and buffered-transport reply flushing.
+- Updated `Cargo.lock` to clear yanked `pin-project-lite`/`serde` versions and
+  `serde_json` advisories (`RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`).
+
 ### Deprecated
 
 - `SessionBuilder::websocket_accept_unmasked_frames` is deprecated; clients
