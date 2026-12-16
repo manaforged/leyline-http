@@ -633,7 +633,7 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
             Poll::Ready(res) => Poll::Ready(res),
             Poll::Pending => {
                 if let Some(tx) = parked_tx.take() {
-                    let _ = tx.send(());
+                    tx.send(()).expect("test waiting for pending signal");
                 }
                 Poll::Pending
             }
@@ -658,7 +658,7 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
             Poll::Ready(res) => Poll::Ready(res),
             Poll::Pending => {
                 if let Some(tx) = parked_tx.take() {
-                    let _ = tx.send(());
+                    tx.send(()).expect("test waiting for pending signal");
                 }
                 Poll::Pending
             }

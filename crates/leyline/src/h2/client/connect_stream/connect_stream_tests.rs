@@ -34,7 +34,7 @@ impl<F: Future + Unpin> Future for NotifyOnPending<F> {
             Poll::Ready(out) => Poll::Ready(out),
             Poll::Pending => {
                 if let Some(tx) = self.tx.take() {
-                    let _ = tx.send(());
+                    tx.send(()).expect("test waiting for pending signal");
                 }
                 Poll::Pending
             }
@@ -177,13 +177,13 @@ async fn split_shutdown_wakes_when_reader_task_is_cancelled() {
 
     let (read_fut, reader_parked) = notify_on_pending(async move {
         let mut buf = [0u8; 2];
-        let _ = reader.read_exact(&mut buf).await;
+        drop(reader.read_exact(&mut buf).await);
     });
     let reader_task = tokio::spawn(read_fut);
     reader_parked.await.expect("reader task must park");
 
     reader_task.abort();
-    let _ = reader_task.await;
+    assert!(reader_task.await.unwrap_err().is_cancelled());
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
@@ -215,7 +215,7 @@ async fn split_reader_wakes_when_shutdown_task_is_cancelled() {
     let writer_task = spawn_parked_shutdown(writer, &mut t.write_rx).await;
 
     writer_task.abort();
-    let _ = writer_task.await;
+    assert!(writer_task.await.unwrap_err().is_cancelled());
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
