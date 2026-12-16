@@ -11,7 +11,7 @@ exclude = [
     "crates/leyline-bssl-tokio",
 ]
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.96" # MSRV: supports every stable release from the last six months
 authors = ["Manaforge Technologies, LLC <thomas@manaforge.tech>"]
@@ -52,14 +52,14 @@ serde_json = "1"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tracing = { version = "0.1.36", default-features = false, features = ["std"] }
 url = "2.5.9"
-leyline-bssl = { path = "crates/leyline-bssl", version = "=0.3.1" }
-leyline-bssl-sys = { path = "crates/leyline-bssl-sys", version = "=0.3.1" }
-leyline-bssl-tokio = { path = "crates/leyline-bssl-tokio", version = "=0.3.1" }
+leyline-bssl = { path = "crates/leyline-bssl", version = "=0.3.2" }
+leyline-bssl-sys = { path = "crates/leyline-bssl-sys", version = "=0.3.2" }
+leyline-bssl-tokio = { path = "crates/leyline-bssl-tokio", version = "=0.3.2" }
 socket2 = { version = "0.6", features = ["all"] }
 bytes = "1.9.0"
 memchr = "2.7"
 foldhash = "0.2"
-leyline-quiche = { path = "crates/leyline-quiche", version = "=0.3.1", default-features = false, features = ["boringssl-bssl-crate"] }
+leyline-quiche = { path = "crates/leyline-quiche", version = "=0.3.2", default-features = false, features = ["boringssl-bssl-crate"] }
 tokio-util = { version = "0.7.5", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 pin-project-lite = "0.2.17"

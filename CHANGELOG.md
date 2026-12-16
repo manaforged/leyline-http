@@ -9,7 +9,9 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## Unreleased
+## 0.3.2 - 2026-12-16
+
+Leyline 0.3.2 trims the dependency tree (replacing `tokio-tungstenite`, `futures-util`, parallel RustCrypto crates, and runtime TOML loading of bundled profiles), adds four opt-out default Cargo features (`cache`, `profile-toml`, `scrape`, `doh`), loads bundled browser profiles lazily per variant, updates browser profiles through Chrome 159 / Edge 159 / Opera 142 / Brave 159 / Firefox 162 and BoringSSL `7968531`, and hardens split WebSocket and HTTP/2 extended `CONNECT` cancellation and shutdown.
 
 ### Added
 
@@ -24,7 +26,7 @@ and publish as separate crates.
 - Default-on Cargo feature flags `cache`, `profile-toml`, `scrape`, and `doh`
   so `default-features = false` builds can opt out of the HTTP cache, runtime
   TOML parsing, scraping/audit helpers, and DNS-over-HTTPS. See
-  [UPGRADE.md](UPGRADE.md#unreleased-default-features--false-notes).
+  [UPGRADE.md](UPGRADE.md#upgrading-from-031-to-032).
 
 ### Changed
 

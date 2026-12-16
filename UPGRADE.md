@@ -2,7 +2,7 @@
 
 This guide maps breaking API changes from `0.2.0` to `0.3.0` (and `0.1.6` to `0.2.0` below), plus patch-release migration notes. There is no automatic migration command.
 
-## Unreleased (`default-features = false` notes)
+## Upgrading from 0.3.1 to 0.3.2
 
 Default-feature builds have no breaking API changes. Applications that disable default features (`default-features = false`) should opt into any of the four newly modularized default-on features they use:
 
