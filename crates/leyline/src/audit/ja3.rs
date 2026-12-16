@@ -10,9 +10,7 @@ pub struct Ja3Input<'a> {
 }
 
 pub fn compute_ja3(input: &Ja3Input<'_>) -> String {
-    let raw = input.compute_ja3_raw();
-    use md5::Digest as _;
-    format!("{:x}", md5::Md5::digest(raw.as_bytes()))
+    crate::util::crypto::md5_hex(input.compute_ja3_raw().as_bytes())
 }
 
 impl Ja3Input<'_> {

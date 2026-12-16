@@ -54,6 +54,7 @@ impl DnsConfig {
         self
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn overrides(&self) -> &HashMap<String, Vec<SocketAddr>> {
         &self.overrides
     }

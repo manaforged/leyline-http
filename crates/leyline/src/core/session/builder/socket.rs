@@ -7,6 +7,7 @@ use super::SessionBuilder;
 use crate::net::{HappyEyeballs, SocketOptions};
 
 impl SessionBuilder {
+    #[cfg(feature = "doh")]
     pub(super) fn with_socket_options(mut self, options: SocketOptions) -> Self {
         self.socket_config = options;
         self

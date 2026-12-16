@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod slab;
+pub(crate) mod stream;
 pub(crate) use slab::{SlabBox, SlabItem, SlabPool};
 
 pub(crate) fn thread_ticket() -> usize {
@@ -283,6 +284,68 @@ pub(crate) fn write<T>(rw: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg_attr(
+    not(any(test, feature = "websocket")),
+    expect(dead_code, reason = "used by H2ConnectStream and WebSocket writer")
+)]
+pub(crate) struct WakerFanout {
+    wakers: std::sync::Mutex<[Option<std::task::Waker>; 2]>,
+}
+
+#[cfg_attr(
+    not(any(test, feature = "websocket")),
+    expect(dead_code, reason = "used by H2ConnectStream and WebSocket writer")
+)]
+impl WakerFanout {
+    pub(crate) fn new() -> (std::sync::Arc<Self>, std::task::Waker) {
+        let fanout = std::sync::Arc::new(Self {
+            wakers: std::sync::Mutex::new([None, None]),
+        });
+        let waker = std::task::Waker::from(std::sync::Arc::clone(&fanout));
+        (fanout, waker)
+    }
+
+    pub(crate) fn register(&self, slot: usize, waker: &std::task::Waker) {
+        let mut guard = lock(&self.wakers);
+        if !guard[slot]
+            .as_ref()
+            .is_some_and(|existing| existing.will_wake(waker))
+        {
+            guard[slot] = Some(waker.clone());
+        }
+    }
+
+    pub(crate) fn clear(&self, slot: usize) {
+        lock(&self.wakers)[slot] = None;
+    }
+
+    pub(crate) fn wake_slot(&self, slot: usize) {
+        let waker = lock(&self.wakers)[slot].take();
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+impl std::task::Wake for WakerFanout {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        let [w0, w1] = {
+            let mut guard = lock(&self.wakers);
+            [guard[0].take(), guard[1].take()]
+        };
+        if let Some(w) = w0 {
+            w.wake();
+        }
+        if let Some(w) = w1 {
+            w.wake();
+        }
+    }
+}
+
 #[cfg(feature = "compression-brotli")]
 pub(crate) const BROTLI_BUFFER_SIZE: usize = 4096;
 
@@ -430,19 +493,16 @@ pub(crate) fn unspecified_for(peer: std::net::SocketAddr) -> std::net::SocketAdd
 }
 
 pub(crate) fn base64_encode(input: &str) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(input.as_bytes())
+    crypto::base64_encode_bytes(input.as_bytes())
 }
 
+#[cfg(any(test, feature = "http3", feature = "websocket"))]
 pub(crate) fn random_bytes(len: usize) -> Vec<u8> {
-    use rand::RngCore;
-    let mut out = vec![0u8; len];
-    rand::rng().fill_bytes(&mut out);
-    out
+    crypto::random_bytes(len)
 }
 
 pub(crate) fn random_hex_token(bytes: usize) -> String {
-    hex::encode(random_bytes(bytes))
+    crypto::hex_encode(&crypto::random_bytes(bytes))
 }
 
 pub(crate) fn percent_decode(s: &str) -> String {
@@ -480,6 +540,7 @@ pub(crate) fn registrable_domain(host: &str) -> Option<String> {
 }
 
 pub(crate) mod coalesce;
+pub(crate) mod crypto;
 pub(crate) mod date;
 pub(crate) mod expiring;
 pub(crate) mod upload;
@@ -489,7 +550,7 @@ pub(crate) mod wait;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::every_input;
+pub(crate) use tests::{every_input, notify_on_pending};
 
 #[cfg(kani)]
 #[path = "util/content_length_proofs.rs"]
@@ -499,6 +560,7 @@ mod content_length_proofs;
 #[path = "util/ascii_proofs.rs"]
 mod ascii_proofs;
 
+#[cfg(feature = "scrape")]
 pub(crate) fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
     table
         .iter()
@@ -506,6 +568,7 @@ pub(crate) fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
         .map(|(_, value)| *value)
 }
 
+#[cfg(feature = "scrape")]
 pub(crate) fn product_token(agent: &str) -> &str {
     let agent = agent.trim();
     let end = agent

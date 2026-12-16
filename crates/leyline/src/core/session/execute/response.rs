@@ -168,7 +168,7 @@ impl Session {
                 ..Default::default()
             })
         });
-        let mut response = Response::from_parts(crate::core::response::Parts {
+        let response = Response::from_parts(crate::core::response::Parts {
             status,
             headers,
             body,
@@ -181,10 +181,20 @@ impl Session {
             attempts: 1,
             extras,
         });
+        Ok(self.with_block(response))
+    }
+
+    #[cfg(feature = "scrape")]
+    fn with_block(&self, mut response: Response) -> Response {
         if let Some(block) = self.inner.inputs.block_rules.check(&response) {
             response.set_block(block);
         }
-        Ok(response)
+        response
+    }
+
+    #[cfg(not(feature = "scrape"))]
+    fn with_block(&self, response: Response) -> Response {
+        response
     }
 
     pub(super) fn assemble_sync_response(
@@ -274,7 +284,10 @@ impl Session {
         mut audit_headers: Vec<(String, String)>,
         rules: BodyRules,
     ) -> Response {
+        #[cfg(feature = "scrape")]
         let audited = self.inner.audit_tls.is_some();
+        #[cfg(not(feature = "scrape"))]
+        let audited = false;
         if !audit_headers.is_empty() {
             audit_headers.retain(|(name, value)| crate::wire::sent_on(version, name, value));
         }
@@ -285,12 +298,14 @@ impl Session {
                 trailers,
                 redirect_chain: journey.chain,
                 request_headers: audit_headers,
+                #[cfg(feature = "scrape")]
                 request_method: audited.then_some(journey.method),
+                #[cfg(feature = "scrape")]
                 audit_tls: self.inner.audit_tls.clone(),
                 ..Default::default()
             })
         });
-        let mut response = Response::from_parts(crate::core::response::Parts {
+        let response = Response::from_parts(crate::core::response::Parts {
             status,
             headers,
             body,
@@ -303,10 +318,7 @@ impl Session {
             attempts: 1,
             extras,
         });
-        if let Some(block) = self.inner.inputs.block_rules.check(&response) {
-            response.set_block(block);
-        }
-        response
+        self.with_block(response)
     }
 
     #[cold]

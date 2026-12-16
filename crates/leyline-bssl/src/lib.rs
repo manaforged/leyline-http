@@ -38,6 +38,7 @@ pub mod hpke;
 pub mod nid;
 pub mod pkcs12;
 pub mod pkey;
+pub mod rand;
 /// TLS 1.3 record protection that a caller runs after the handshake.
 pub mod records;
 pub mod rsa;

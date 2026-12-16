@@ -150,6 +150,7 @@ impl ProxyPool {
         }))
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn for_doh(&self) -> Self {
         let entries: Arc<[Entry]> = self
             .entries
@@ -168,6 +169,7 @@ impl ProxyPool {
         }
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn same_for_doh(&self, other: &Self) -> bool {
         self.settings == other.settings
             && self.entries.len() == other.entries.len()

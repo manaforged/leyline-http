@@ -3,6 +3,7 @@ use crate::error::BodyLimit;
 use crate::profile::BrowserProfile;
 use crate::quic::H3Config;
 use crate::tls::trust::Tls;
+use crate::util::crypto::sha256;
 use leyline_bssl::asn1::Asn1Time;
 use leyline_bssl::bn::BigNum;
 use leyline_bssl::hash::MessageDigest;
@@ -12,7 +13,6 @@ use leyline_bssl::ssl::{SslContextBuilder, SslMethod};
 use leyline_bssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, SubjectAlternativeName};
 use leyline_bssl::x509::{X509, X509NameBuilder};
 use leyline_quiche::test_utils::{Pipe, emit_flight, process_flight};
-use sha2::{Digest, Sha256};
 
 fn self_signed_quic_cert(host: &str) -> (X509, PKey<Private>) {
     let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
@@ -52,7 +52,7 @@ fn self_signed_quic_cert(host: &str) -> (X509, PKey<Private>) {
 fn quic_verifier_checks_host_ca_and_pin() {
     let (certificate, key) = self_signed_quic_cert("quic.tech");
     let der = certificate.to_der().unwrap();
-    let pin: [u8; 32] = Sha256::digest(&der).into();
+    let pin = sha256(&der);
     let profile =
         BrowserProfile::from_toml(include_str!("../../../profiles/chrome/147.toml")).unwrap();
 

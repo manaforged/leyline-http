@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cookie::Jar;
+#[cfg(feature = "scrape")]
 use crate::core::block::Rules;
 use crate::core::config::HostLimits;
 use crate::core::config::Proxy;
@@ -58,6 +59,7 @@ pub struct SessionBuilder {
     pub(in crate::core::session) brand: ChromiumBrand,
     pub(in crate::core::session) proxy_config: Proxy,
     pub(in crate::core::session) dns_config: DnsConfig,
+    #[cfg(feature = "doh")]
     doh_endpoint: Option<url::Url>,
     pub(in crate::core::session) timeouts: Timeout,
     pub(in crate::core::session) pool_config: PoolConfig,
@@ -78,6 +80,7 @@ pub struct SessionBuilder {
     default_headers: Vec<(String, String)>,
     pub(in crate::core::session) credential: Option<Credential>,
     refresh_token: Option<bearer::Callback>,
+    #[cfg(feature = "cache")]
     cache: usize,
     http_identity: Option<Browser>,
     pub(in crate::core::session) tls_trust: Tls,
@@ -87,6 +90,7 @@ pub struct SessionBuilder {
     pub(in crate::core::session) languages: Option<Vec<String>>,
     host_limits: HostLimits,
     pub(in crate::core::session) proxy_pool: Option<ProxyPool>,
+    #[cfg(feature = "scrape")]
     pub(in crate::core::session) block_rules: Rules,
     parent: Option<Parent>,
     saved: Option<crate::core::saved::Saved>,
@@ -104,6 +108,7 @@ impl SessionBuilder {
             brand: ChromiumBrand::default(),
             proxy_config: Proxy::default(),
             dns_config: DnsConfig::default(),
+            #[cfg(feature = "doh")]
             doh_endpoint: None,
             timeouts: Timeout::default(),
             pool_config: PoolConfig::default(),
@@ -124,6 +129,7 @@ impl SessionBuilder {
             default_headers: Vec::new(),
             credential: None,
             refresh_token: None,
+            #[cfg(feature = "cache")]
             cache: 0,
             http_identity: None,
             tls_trust: Tls::default(),
@@ -133,6 +139,7 @@ impl SessionBuilder {
             languages: None,
             host_limits: HostLimits::default(),
             proxy_pool: None,
+            #[cfg(feature = "scrape")]
             block_rules: Rules::builtin(),
             parent: None,
             saved: None,
@@ -161,6 +168,7 @@ impl SessionBuilder {
     }
 
     /// Enables a private in-memory HTTP cache with a byte budget; `None` or zero disables caching, which is the default.
+    #[cfg(feature = "cache")]
     pub fn cache(mut self, bytes: impl Into<Option<usize>>) -> Self {
         self.cache = bytes.into().unwrap_or(0);
         self
@@ -298,6 +306,7 @@ impl SessionBuilder {
     }
 
     /// Sets the browser profile from a TOML document.
+    #[cfg(feature = "profile-toml")]
     pub fn profile(self, toml: &str) -> Self {
         match BrowserProfile::from_toml(toml) {
             Ok(profile) => self.set_profile(profile),
@@ -394,13 +403,23 @@ impl SessionBuilder {
         }
     }
 
-    fn identity_inputs<'a>(&'a self, tcp: &'a TcpProfile) -> IdentityInputs<'a> {
+    fn identity_inputs<'a>(
+        &'a self,
+        #[cfg_attr(
+            not(feature = "scrape"),
+            expect(unused_variables, reason = "used only for audit_tls under scrape")
+        )]
+        tcp: &'a TcpProfile,
+    ) -> IdentityInputs<'a> {
         IdentityInputs {
             source: self.identity_source(),
             platform: self.platform,
             brand: self.brand,
+            #[cfg(any(feature = "scrape", feature = "http3"))]
             protocol: self.protocol_policy,
+            #[cfg(feature = "scrape")]
             tcp,
+            #[cfg(feature = "scrape")]
             audit: self.audit,
             default_headers: &self.default_headers,
             languages: self.languages.as_deref(),
@@ -428,12 +447,16 @@ impl SessionBuilder {
 
     /// Sets the DNS resolver used for new connections.
     pub fn dns_resolver(mut self, resolver: Arc<dyn Resolver>) -> Self {
-        self.doh_endpoint = None;
+        #[cfg(feature = "doh")]
+        {
+            self.doh_endpoint = None;
+        }
         self.dns_config = std::mem::take(&mut self.dns_config).resolver(resolver);
         self
     }
 
     /// Resolves hostnames and HTTPS/ECH records over an RFC 8484 DNS-over-HTTPS `https://` endpoint.
+    #[cfg(feature = "doh")]
     pub fn doh(mut self, endpoint: impl IntoUrl) -> Self {
         match endpoint.into_url() {
             Ok(url) if url.scheme() == "https" && url.host_str().is_some() => {
@@ -499,6 +522,7 @@ impl SessionBuilder {
     }
 
     /// Sets whether the session audits requests against its fingerprint, which is off by default.
+    #[cfg(feature = "scrape")]
     pub fn audit(mut self, enabled: bool) -> Self {
         self.audit = enabled;
         self
@@ -571,6 +595,7 @@ impl SessionBuilder {
     }
 
     /// Adds block detection rules from a TOML document to the built-in rules.
+    #[cfg(all(feature = "scrape", feature = "profile-toml"))]
     pub fn block_rules(mut self, toml: &str) -> Self {
         match Rules::from_toml(toml) {
             Ok(rules) => self.block_rules.extend(rules),
@@ -580,6 +605,7 @@ impl SessionBuilder {
     }
 
     /// Adds response status codes that count as a block, and fails the build on a code outside 100 to 999.
+    #[cfg(feature = "scrape")]
     pub fn block_statuses(mut self, statuses: impl IntoIterator<Item = u16>) -> Self {
         match Rules::statuses(statuses) {
             Ok(rules) => self.block_rules.extend(rules),

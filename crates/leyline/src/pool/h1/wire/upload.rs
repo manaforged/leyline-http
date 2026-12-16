@@ -165,7 +165,7 @@ impl Pump<'_> {
                 Poll::Ready(Err(e)) => Poll::Ready(broken(e).map(Some)),
             };
         };
-        match source.poll_next_unpin(cx) {
+        match source.as_mut().poll_next(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(chunk))) => {
                 encoder.encode(chunk, &mut self.queue);

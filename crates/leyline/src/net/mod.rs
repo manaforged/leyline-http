@@ -1,6 +1,7 @@
 mod blocking;
 mod dial;
 mod dns;
+#[cfg(feature = "doh")]
 pub(crate) mod dns_wire;
 mod error;
 mod happy_eyeballs;
@@ -8,8 +9,6 @@ mod outlier;
 pub(crate) mod proxy;
 mod resolver;
 mod socket;
-#[cfg(all(target_os = "linux", any(test, kani, feature = "bench-internals")))]
-pub mod uring;
 
 pub(crate) use blocking::{BlockingTcp, probing};
 pub(crate) use dial::Dialer;
@@ -21,6 +20,7 @@ pub use proxy::ProxyUrl;
 pub use resolver::Resolver;
 #[cfg(all(test, feature = "http3"))]
 pub(crate) use resolver::SystemResolver;
+#[cfg(feature = "doh")]
 pub(crate) use resolver::{EchFuture, ResolveFuture};
 pub(crate) use socket::SocketOptions;
 #[cfg(feature = "http3")]

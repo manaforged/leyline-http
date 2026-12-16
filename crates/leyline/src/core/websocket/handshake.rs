@@ -1,12 +1,8 @@
 use std::borrow::Cow;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use crate::util::crypto::{base64_encode_bytes, sha1};
 use http::Version;
-use http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::tungstenite::Error as WireError;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+use http::header::{HeaderName, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 
 use crate::core::config::WebSocketOptions;
 use crate::core::headers::reorder;
@@ -96,41 +92,12 @@ pub(super) fn overlay_headers(
     }
 }
 
-pub(super) fn tungstenite_config(
-    cfg: &WebSocketOptions,
-) -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-    let mut out = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    if let Some(n) = cfg.read_buffer_size {
-        out.read_buffer_size = n;
-    }
-    if let Some(n) = cfg.write_buffer_size {
-        out.write_buffer_size = n;
-    }
-    if let Some(n) = cfg.max_write_buffer_size {
-        out.max_write_buffer_size = n;
-    }
-    if let Some(n) = cfg.max_message_size {
-        out.max_message_size = Some(n);
-    }
-    if let Some(n) = cfg.max_frame_size {
-        out.max_frame_size = Some(n);
-    }
-    out.accept_unmasked_frames = cfg.accept_unmasked_frames;
-    out
-}
-
-pub(super) fn wire_error(op: &'static str, e: WireError) -> Error {
-    let kind = match &e {
-        WireError::Capacity(_) | WireError::Protocol(_) | WireError::Utf8 => Kind::Body,
-        WireError::Io(io) if crate::error::is_tls_record_error(io) => Kind::Tls,
-        WireError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => Kind::Timeout,
-        _ => Kind::Io,
-    };
-    let err = Error::new(kind).with_message(format!("{op}: {e}"));
-    match e {
-        WireError::Io(io) => err.with_source(io),
-        other => err.with_source(other),
-    }
+fn derive_accept_key(sec_key: &[u8]) -> String {
+    const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    let mut input = Vec::with_capacity(sec_key.len() + WS_GUID.len());
+    input.extend_from_slice(sec_key);
+    input.extend_from_slice(WS_GUID);
+    base64_encode_bytes(&sha1(&input))
 }
 
 pub(super) fn ws_header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
@@ -221,5 +188,5 @@ pub(super) fn check_subprotocol(
 }
 
 pub(super) fn random_sec_ws_key() -> String {
-    BASE64_STANDARD.encode(crate::util::random_bytes(16))
+    base64_encode_bytes(&crate::util::random_bytes(16))
 }

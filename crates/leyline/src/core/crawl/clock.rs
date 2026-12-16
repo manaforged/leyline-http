@@ -3,7 +3,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, Stream, StreamExt};
+use futures_core::Stream;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
 
 use super::frontier::{Queued, page_key};
@@ -150,7 +151,8 @@ impl Crawl {
         self.clock.room = false;
         self.busy.clear();
         self.pages_in_flight = 0;
-        self.tasks = FuturesUnordered::new();
+        self.tasks.abort_all();
+        self.tasks = JoinSet::new();
     }
 }
 
@@ -173,9 +175,15 @@ impl Stream for Crawl {
                 this.halt();
                 return Poll::Ready(None);
             }
-            match this.tasks.poll_next_unpin(cx) {
-                Poll::Ready(Some(event)) => {
+            match this.tasks.poll_join_next(cx) {
+                Poll::Ready(Some(Ok(event))) => {
                     this.handle(event);
+                    continue;
+                }
+                Poll::Ready(Some(Err(err))) => {
+                    if err.is_panic() {
+                        std::panic::resume_unwind(err.into_panic());
+                    }
                     continue;
                 }
                 Poll::Ready(None) if !this.waiting_work() => {

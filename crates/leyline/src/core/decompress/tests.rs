@@ -140,8 +140,10 @@ fn decompress_and_strip_preserves_headers_when_not_decoded() {
 #[cfg(feature = "compression-deflate")]
 #[test]
 fn zlib_with_a_small_window_decodes_when_the_header_is_split() {
-    let zlib_13_bit_window =
-        hex::decode("58854b2aca2f2f4e2dd22dce482c484d5148aa2c492d56481a7c820060c74069").unwrap();
+    let zlib_13_bit_window = crate::util::crypto::hex_decode(
+        "58854b2aca2f2f4e2dd22dce482c484d5148aa2c492d56481a7c820060c74069",
+    )
+    .unwrap();
     let mut decoder = Decoder::new(
         &Codings::Listed(vec![Encoding::Deflate]),
         &BodyRules::default(),

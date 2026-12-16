@@ -7,8 +7,7 @@ use crate::tls_support;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use crate::core_support::crypto::base64_encode;
 use leyline::http::header::SEC_WEBSOCKET_PROTOCOL;
 use leyline::{Kind, Protocol, Session, Tls, WebSocket};
 use leyline_bssl::hash::{MessageDigest, hash};
@@ -43,7 +42,7 @@ async fn upgrade(mut stream: SslStream<TcpStream>, selected: &'static [&'static 
     let digest = hash(MessageDigest::sha1(), format!("{key}{GUID}").as_bytes()).unwrap();
     let mut reply = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n",
-        STANDARD.encode(&*digest)
+        base64_encode(&*digest)
     );
     for protocol in selected {
         reply.push_str(&format!("Sec-WebSocket-Protocol: {protocol}\r\n"));

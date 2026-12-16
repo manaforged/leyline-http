@@ -1,10 +1,11 @@
 use leyline_quiche as quiche;
 use quiche::TransportParamEntry;
-use rand::Rng;
-use rand::seq::SliceRandom;
 
 use crate::quic::error::QuicError;
-use crate::util::random_bytes;
+use crate::util::crypto::{
+    hex_decode, random_below, random_bytes, random_range_inclusive, random_u32, random_u64,
+    random_usize_below, shuffle,
+};
 
 use crate::profile::{
     H3ConnectionIdLength, H3CryptoReorder, H3CryptoSplit, H3Grease, H3Order, H3Profile, H3Setting,
@@ -20,7 +21,7 @@ pub(crate) fn connection_id_len(len: &H3ConnectionIdLength) -> usize {
         H3ConnectionIdLength::Fixed(n) => *n,
         H3ConnectionIdLength::Weighted { weights } => {
             let total: u64 = weights.iter().map(|(_, w)| u64::from(*w)).sum();
-            let mut pick = rand::rng().random_range(0..total.max(1));
+            let mut pick = random_below(total.max(1));
             for (len, weight) in weights {
                 if pick < u64::from(*weight) {
                     return *len;
@@ -57,7 +58,7 @@ pub(crate) fn transport_plan(
 fn transport_entry(param: &H3TransportParam) -> Result<TransportParamEntry, String> {
     if let Some(grease) = &param.grease {
         let id = grease_id(grease.id_bits, TRANSPORT_GREASE_BASE);
-        let len = rand::rng().random_range(0..=grease.max_len);
+        let len = random_range_inclusive(0, grease.max_len as u64) as usize;
         return Ok(TransportParamEntry::Raw(id, random_bytes(len)));
     }
     let id = param.id.ok_or("transport parameter without id")?;
@@ -65,7 +66,7 @@ fn transport_entry(param: &H3TransportParam) -> Result<TransportParamEntry, Stri
         return Ok(TransportParamEntry::Raw(id, varint(value)));
     }
     if let Some(hex) = &param.hex {
-        let value = hex::decode(hex).map_err(|e| format!("transport parameter {id}: {e}"))?;
+        let value = hex_decode(hex).map_err(|e| format!("transport parameter {id}: {e}"))?;
         return Ok(TransportParamEntry::Raw(id, value));
     }
     if let Some(versions) = &param.versions {
@@ -82,12 +83,11 @@ fn reorder<T>(entries: Vec<T>, pinned: &[bool], order: H3Order) -> Vec<T> {
         .filter(|(_, pinned)| !**pinned)
         .filter_map(|(slot, _)| slot.take())
         .collect();
-    let mut rng = rand::rng();
     match order {
         H3Order::Fixed => {}
-        H3Order::Shuffle => movable.shuffle(&mut rng),
+        H3Order::Shuffle => shuffle(&mut movable),
         H3Order::Rotate if !movable.is_empty() => {
-            let by = rng.random_range(0..movable.len());
+            let by = random_usize_below(movable.len());
             movable.rotate_left(by);
         }
         H3Order::Rotate => {}
@@ -127,10 +127,10 @@ pub(crate) fn compatible_versions(h3: &H3Profile) -> Vec<u32> {
 fn version_information(info: &H3VersionInformation) -> Vec<u8> {
     let mut versions = info.available.clone();
     if let Some(position) = info.grease {
-        let grease = rand::rng().random::<u32>() & 0xf0f0_f0f0 | 0x0a0a_0a0a;
+        let grease = random_u32() & 0xf0f0_f0f0 | 0x0a0a_0a0a;
         let at = match position {
             H3VersionGrease::First => 0,
-            H3VersionGrease::Random => rand::rng().random_range(0..=versions.len()),
+            H3VersionGrease::Random => random_range_inclusive(0, versions.len() as u64) as usize,
         };
         versions.insert(at, grease);
     }
@@ -159,7 +159,7 @@ pub(crate) fn settings_plan(settings: &[H3Setting]) -> Vec<(u64, u64)> {
 pub(crate) fn control_frames(grease: Option<&H3Grease>) -> Vec<(u64, Vec<u8>)> {
     grease
         .map(|grease| {
-            let len = rand::rng().random_range(0..=grease.max_len);
+            let len = random_range_inclusive(0, grease.max_len as u64) as usize;
             (grease_id(grease.id_bits, H3_GREASE_BASE), random_bytes(len))
         })
         .into_iter()
@@ -169,7 +169,7 @@ pub(crate) fn control_frames(grease: Option<&H3Grease>) -> Vec<(u64, Vec<u8>)> {
 fn random_bits(bits: u32) -> u64 {
     match bits {
         0 => 0,
-        bits => rand::rng().random::<u64>() >> (64 - bits.min(62)),
+        bits => random_u64() >> (64 - bits.min(62)),
     }
 }
 

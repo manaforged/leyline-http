@@ -226,8 +226,7 @@ fn ja4(record: &[u8]) -> String {
 }
 
 fn hash12(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex(&Sha256::digest(text.as_bytes()))[..12].to_owned()
+    hex(&crate::core_support::crypto::sha256(text.as_bytes()))[..12].to_owned()
 }
 
 async fn h2_opening(

@@ -13,10 +13,10 @@ const ALL_FAMILIES: [Family; 7] = [
 #[test]
 fn latest_is_the_newest_browser_capture() {
     let meta = |browser: &Browser| -> (bool, bool) {
-        let table: toml::Table = toml::from_str(browser.entry().source).unwrap();
+        let table: serde_json::Value = serde_json::from_str(browser.entry().json).unwrap();
         let meta = &table["meta"];
         (
-            meta.get("capture").and_then(toml::Value::as_str) == Some("browser"),
+            meta.get("capture").and_then(serde_json::Value::as_str) == Some("browser"),
             meta.get("deprecated").is_none(),
         )
     };
@@ -72,6 +72,7 @@ fn host_resolves_to_the_running_platform() {
     }
 }
 
+#[cfg(feature = "profile-toml")]
 #[test]
 fn a_bare_profile_edit_does_not_change_a_browser_profile_id() {
     let browser = Browser::Chrome146;

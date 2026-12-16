@@ -1,7 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use crate::util::crypto::{base64_decode, base64_encode_bytes};
 use serde::{Deserialize, Serialize};
 
 use crate::util::{epoch_plus, since_epoch};
@@ -52,7 +51,7 @@ impl ConnectionState {
                 .into_iter()
                 .map(|(key, der)| TlsTicket {
                     key,
-                    session: STANDARD.encode(der),
+                    session: base64_encode_bytes(&der),
                 })
                 .collect(),
             alt_svc: parts
@@ -81,7 +80,7 @@ impl ConnectionState {
             tls_sessions: self
                 .tls_sessions
                 .iter()
-                .filter_map(|t| Some((t.key.clone(), STANDARD.decode(&t.session).ok()?)))
+                .filter_map(|t| Some((t.key.clone(), base64_decode(&t.session).ok()?)))
                 .collect(),
             alt_svc: self
                 .alt_svc

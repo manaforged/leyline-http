@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::profile::preset::{HeaderContext, HeaderPlan};
 use crate::tls::FingerprintConnector;
 
+#[cfg(feature = "cache")]
 use super::super::cache::Cache;
 use super::super::{Session, SessionInner};
 use super::SessionBuilder;
@@ -13,7 +14,11 @@ impl SessionBuilder {
         mut self,
         derived: DerivedIdentity,
         connector: FingerprintConnector,
-        doh: Option<Arc<crate::core::doh::DohResolver>>,
+        #[cfg_attr(
+            not(feature = "doh"),
+            expect(unused_variables, reason = "unit handle when doh is disabled")
+        )]
+        doh: super::connect::DohHandle,
     ) -> Session {
         let impersonates = self.impersonates();
         let pool = Arc::new(self.pool_inputs().pool(impersonates));
@@ -52,9 +57,11 @@ impl SessionBuilder {
                     )
                 })
                 .collect(),
+            #[cfg(feature = "cache")]
             cache: (self.cache > 0).then(|| Arc::new(Cache::new(self.cache))),
             proxy_shown: self.proxy_config.shown_url(),
             connector,
+            #[cfg(feature = "doh")]
             doh,
             h2_config: derived.h2_config,
             pool,
@@ -62,6 +69,7 @@ impl SessionBuilder {
             digest_nonces: Arc::default(),
             shutdown: Arc::default(),
             writers: Arc::default(),
+            #[cfg(feature = "scrape")]
             audit_tls: derived.audit_tls,
             #[cfg(feature = "http3")]
             h3_config: derived.h3_config,

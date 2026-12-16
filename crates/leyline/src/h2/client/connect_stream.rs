@@ -1,6 +1,8 @@
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -9,10 +11,14 @@ use tokio_util::sync::PollSender;
 use crate::h2::H2Error;
 use crate::h2::connection::PseudoHeaders;
 use crate::h2::error::ErrorCode;
+use crate::util::WakerFanout;
 use crate::wire::HeaderPair;
 
 use super::driver::{DriverCommand, Head, ResponseSink, STREAM_REQ_BODY_CAPACITY};
 use super::handle::{H2Client, Slot};
+
+const READER_SLOT: usize = 0;
+const SHUTDOWN_SLOT: usize = 1;
 
 pub struct H2ConnectStream {
     pub(super) status: u16,
@@ -21,7 +27,10 @@ pub struct H2ConnectStream {
     pub(super) read_rx: mpsc::Receiver<io::Result<Bytes>>,
     pub(super) read_leftover: Bytes,
     pub(super) read_eof: bool,
+    read_err: Option<(io::ErrorKind, String)>,
     pub(super) shutdown_state: ShutdownState,
+    recv_fanout: Arc<WakerFanout>,
+    recv_waker: Waker,
 }
 
 pub(super) enum ShutdownState {
@@ -48,15 +57,68 @@ impl H2ConnectStream {
     pub fn response_headers(&self) -> &[(String, String)] {
         &self.response_headers
     }
+
+    fn record_read_err(&mut self, err: &io::Error) {
+        self.read_err = Some((err.kind(), err.to_string()));
+        self.read_eof = true;
+    }
+
+    fn read_err_clone(&self) -> Option<io::Error> {
+        self.read_err
+            .as_ref()
+            .map(|(kind, msg)| io::Error::new(*kind, msg.clone()))
+    }
+
+    fn poll_read_rx(&mut self, slot: usize, cx: &Context<'_>) -> Poll<Option<io::Result<Bytes>>> {
+        self.recv_fanout.register(slot, cx.waker());
+        let mut fanout_cx = Context::from_waker(&self.recv_waker);
+        let res = self.read_rx.poll_recv(&mut fanout_cx);
+        if res.is_ready() {
+            self.recv_fanout.clear(slot);
+        }
+        res
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(write_cap: usize, read_cap: usize) -> TestConnectStream {
+        let (write_tx, write_rx) = mpsc::channel::<io::Result<Bytes>>(write_cap);
+        let (read_tx, read_rx) = mpsc::channel::<io::Result<Bytes>>(read_cap);
+        let (recv_fanout, recv_waker) = WakerFanout::new();
+        let stream = Self {
+            shutdown_state: ShutdownState::Open,
+            status: 200,
+            response_headers: Vec::new(),
+            write_tx: Some(PollSender::new(write_tx.clone())),
+            read_rx,
+            read_leftover: Bytes::new(),
+            read_eof: false,
+            read_err: None,
+            recv_fanout,
+            recv_waker,
+        };
+        TestConnectStream {
+            stream,
+            write_tx,
+            write_rx,
+            read_tx,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestConnectStream {
+    pub(crate) stream: H2ConnectStream,
+    pub(crate) write_tx: mpsc::Sender<io::Result<Bytes>>,
+    pub(crate) write_rx: mpsc::Receiver<io::Result<Bytes>>,
+    pub(crate) read_tx: mpsc::Sender<io::Result<Bytes>>,
 }
 
 impl tokio::io::AsyncRead for H2ConnectStream {
     fn poll_read(
         mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
+        cx: &mut Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        use std::task::Poll;
+    ) -> Poll<io::Result<()>> {
         if !self.read_leftover.is_empty() {
             let take = self.read_leftover.len().min(buf.remaining());
             let chunk = self.read_leftover.slice(0..take);
@@ -64,11 +126,17 @@ impl tokio::io::AsyncRead for H2ConnectStream {
             self.read_leftover = self.read_leftover.slice(take..);
             return Poll::Ready(Ok(()));
         }
+        if let Some(err) = self.read_err_clone() {
+            self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
+            return Poll::Ready(Err(err));
+        }
         if self.read_eof {
+            self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
             return Poll::Ready(Ok(()));
         }
-        match self.read_rx.poll_recv(cx) {
+        match self.poll_read_rx(READER_SLOT, cx) {
             Poll::Ready(Some(Ok(bytes))) => {
+                self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
                 if bytes.is_empty() {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -80,9 +148,14 @@ impl tokio::io::AsyncRead for H2ConnectStream {
                 }
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e)),
+            Poll::Ready(Some(Err(e))) => {
+                self.record_read_err(&e);
+                self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
+                Poll::Ready(Err(e))
+            }
             Poll::Ready(None) => {
                 self.read_eof = true;
+                self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
                 Poll::Ready(Ok(()))
             }
             Poll::Pending => Poll::Pending,
@@ -143,18 +216,26 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
             self.shutdown_state = ShutdownState::Draining;
         }
 
+        if let Some(err) = self.read_err_clone() {
+            self.recv_fanout.clear(SHUTDOWN_SLOT);
+            self.recv_fanout.wake_slot(READER_SLOT);
+            return Poll::Ready(Err(err));
+        }
         if self.read_eof {
+            self.recv_fanout.clear(SHUTDOWN_SLOT);
+            self.recv_fanout.wake_slot(READER_SLOT);
             return Poll::Ready(Ok(()));
         }
 
         for _ in 0..H2_CONNECT_SHUTDOWN_DRAIN_BUDGET {
-            match self.read_rx.poll_recv(cx) {
+            match self.poll_read_rx(SHUTDOWN_SLOT, cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
                     if bytes.is_empty() {
                         continue;
                     }
                     if self.read_leftover.len() >= H2_CONNECT_LEFTOVER_CAP {
                         self.read_eof = true;
+                        self.recv_fanout.wake_slot(READER_SLOT);
                         return Poll::Ready(Err(io::Error::other(
                             "H2ConnectStream shutdown drain exceeded \
                              H2_CONNECT_LEFTOVER_CAP; peer streamed past \
@@ -170,10 +251,16 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
                         buf.extend_from_slice(&bytes);
                         self.read_leftover = buf.freeze();
                     }
+                    self.recv_fanout.wake_slot(READER_SLOT);
                 }
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e)),
+                Poll::Ready(Some(Err(e))) => {
+                    self.record_read_err(&e);
+                    self.recv_fanout.wake_slot(READER_SLOT);
+                    return Poll::Ready(Err(e));
+                }
                 Poll::Ready(None) => {
                     self.read_eof = true;
+                    self.recv_fanout.wake_slot(READER_SLOT);
                     return Poll::Ready(Ok(()));
                 }
                 Poll::Pending => return Poll::Pending,
@@ -228,6 +315,7 @@ impl H2Client {
 
         let resp = headers_rx.await?;
 
+        let (recv_fanout, recv_waker) = WakerFanout::new();
         Ok(H2ConnectStream {
             shutdown_state: ShutdownState::Open,
             status: resp.status.as_u16(),
@@ -236,6 +324,9 @@ impl H2Client {
             read_rx: body_rx,
             read_leftover: Bytes::new(),
             read_eof: false,
+            read_err: None,
+            recv_fanout,
+            recv_waker,
         })
     }
 }

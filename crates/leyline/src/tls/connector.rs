@@ -211,6 +211,40 @@ impl FingerprintConnector {
         self.connect_with_ech_retry(host, port, None, plan).await
     }
 
+    async fn dial_proxy_with_ech(
+        &self,
+        target: (&str, u16),
+        proxy: &ProxyUrl,
+        session_key: &str,
+        plan: AlpnPlan,
+        ech_mode: handshake::EchMode<'_>,
+        remaining: impl Fn() -> Option<Duration>,
+    ) -> Result<Result<TlsStream, handshake::HandshakeFailure>, TlsError> {
+        let (host, port) = target;
+        let tunnel = within(
+            remaining(),
+            proxy::open(self, host, port, proxy, Route::Connect),
+        )
+        .await
+        .map_err(|Elapsed| TlsError::from(NetError::connect_timeout()).into_proxy())?
+        .map_err(TlsError::into_proxy)?;
+        let handshake = async {
+            match tunnel {
+                Tunnel::Plain(tcp) => {
+                    self.tls_handshake_with_ech(tcp, host, session_key, plan, ech_mode)
+                        .await
+                }
+                Tunnel::Tls(io) => {
+                    self.tls_handshake_nested_with_ech(io, host, session_key, plan, ech_mode)
+                        .await
+                }
+            }
+        };
+        within(remaining(), handshake)
+            .await
+            .map_err(|Elapsed| TlsError::from(NetError::connect_timeout()))
+    }
+
     async fn connect_with_ech_retry(
         &self,
         host: &str,
@@ -247,34 +281,15 @@ impl FingerprintConnector {
             };
             let result = match proxy {
                 Some(proxy) => {
-                    let tunnel = within(
-                        remaining(),
-                        proxy::open(self, host, port, proxy, Route::Connect),
+                    self.dial_proxy_with_ech(
+                        (host, port),
+                        proxy,
+                        &session_key,
+                        plan,
+                        ech_mode,
+                        remaining,
                     )
-                    .await
-                    .map_err(|Elapsed| TlsError::from(NetError::connect_timeout()).into_proxy())?
-                    .map_err(TlsError::into_proxy)?;
-                    let handshake = async {
-                        match tunnel {
-                            Tunnel::Plain(tcp) => {
-                                self.tls_handshake_with_ech(tcp, host, &session_key, plan, ech_mode)
-                                    .await
-                            }
-                            Tunnel::Tls(io) => {
-                                self.tls_handshake_nested_with_ech(
-                                    io,
-                                    host,
-                                    &session_key,
-                                    plan,
-                                    ech_mode,
-                                )
-                                .await
-                            }
-                        }
-                    };
-                    within(remaining(), handshake)
-                        .await
-                        .map_err(|Elapsed| TlsError::from(NetError::connect_timeout()))?
+                    .await?
                 }
                 None => {
                     self.dial_direct_with_ech(

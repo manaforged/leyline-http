@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_core::Stream;
 
 use crate::wire::{Body, BodyKind};
 
@@ -323,9 +323,9 @@ impl Stream for FormStream {
                     let body_stream: Pin<
                         Box<dyn Stream<Item = io::Result<Bytes>> + Send + 'static>,
                     > = match body.0 {
-                        BodyKind::Empty => Box::pin(futures_util::stream::empty()),
+                        BodyKind::Empty => Box::pin(crate::util::stream::empty()),
                         BodyKind::Bytes(b) => {
-                            Box::pin(futures_util::stream::once(async move { Ok(b) }))
+                            Box::pin(crate::util::stream::once(async move { Ok(b) }))
                         }
                         BodyKind::Stream { stream, .. } => stream,
                     };

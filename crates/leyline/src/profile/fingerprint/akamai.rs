@@ -84,6 +84,7 @@ fn pseudo_order(pseudo: &str) -> Result<Vec<String>, String> {
 }
 
 /// Formats the Akamai HTTP/2 fingerprint of the SETTINGS, connection window and pseudo-header order a connection sends.
+#[cfg(feature = "scrape")]
 pub fn akamai_fingerprint(
     settings: &[(SettingId, u32)],
     connection_window: u32,

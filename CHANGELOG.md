@@ -9,22 +9,51 @@ fixes and are mapped 1-to-1 in [UPGRADE.md](UPGRADE.md) (see
 `leyline-bssl`, `leyline-bssl-sys`, and `leyline-bssl-tokio` share this version
 and publish as separate crates.
 
-## Unreleased
+## 0.3.2 - 2026-12-16
+
+Leyline 0.3.2 trims the dependency tree (replacing `tokio-tungstenite`, `futures-util`, parallel RustCrypto crates, and runtime TOML loading of bundled profiles), adds four opt-out default Cargo features (`cache`, `profile-toml`, `scrape`, `doh`), loads bundled browser profiles lazily per variant, updates browser profiles through Chrome 159 / Edge 159 / Opera 142 / Brave 159 / Firefox 162 and BoringSSL `7968531`, and hardens split WebSocket and HTTP/2 extended `CONNECT` cancellation and shutdown.
 
 ### Added
 
 - An Opera 142 brand profile, `Browser::Opera142`, mapped onto Chromium 159.
 - A Chrome 159 profile, `Browser::Chrome159` (and lockstep `Browser::Edge159`),
-  from captures of Chrome 159.0.8154.59 on macOS, Linux, and Windows.
+  from captures of Chrome 159.0.8154.59 (macOS and Windows) and 159.0.8154.58
+  (Linux).
 - A Firefox 162 profile, `Browser::Firefox162`, from captures of Firefox 162.0
   on macOS, Linux, and Windows (adds HTTP/3 `PRIORITY_UPDATE`).
 - A Brave (Chromium 159) profile, `Browser::Brave159`, from captures of Brave
   1.101.63 (Chromium 159) on macOS, Linux, and Windows.
+- Default-on Cargo feature flags `cache`, `profile-toml`, `scrape`, and `doh`
+  so `default-features = false` builds can opt out of the HTTP cache, runtime
+  TOML parsing, scraping/audit helpers, and DNS-over-HTTPS. See
+  [UPGRADE.md](UPGRADE.md#upgrading-from-031-to-032).
 
 ### Changed
 
 - BoringSSL is pinned to `7968531`, the `boringssl_revision` in Chromium's DEPS
   at tag `159.0.8154.59`, and carries 7 patches.
+- Replaced `tokio-tungstenite`, `futures-util`, parallel RustCrypto crates,
+  and runtime TOML loading of bundled profiles with an internal RFC 6455
+  WebSocket client codec, `leyline-bssl` hashing/RNG, and build-time JSON
+  profile compilation, reducing normal dependencies across default and
+  `--no-default-features` builds.
+- Bundled browser profiles now load lazily per `Browser` variant on first
+  lookup instead of parsing every bundled profile upfront.
+
+### Fixed
+
+- Hardened split WebSocket and HTTP/2 extended `CONNECT` lifecycles with a
+  shared 2-slot `WakerFanout` across receive and write halves, terminal stream
+  error propagation to both halves, transport shutdown error propagation on
+  direct `close()`, RFC 6455 Pong replies during local closing (suppressed once
+  transport shutdown begins), and buffered-transport reply flushing.
+- Updated `Cargo.lock` to clear yanked `pin-project-lite`/`serde` versions and
+  `serde_json` advisories (`RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`).
+
+### Deprecated
+
+- `SessionBuilder::websocket_accept_unmasked_frames` is deprecated; clients
+  always receive unmasked server frames per RFC 6455 §5.1.
 
 ## 0.3.1 - 2026-12-05
 

@@ -25,7 +25,11 @@ pub struct Tls {
 impl std::fmt::Debug for Tls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ca_der: Vec<usize> = self.ca_der.iter().map(Vec::len).collect();
-        let pins: Vec<String> = self.pinned_leaf_sha256.iter().map(hex::encode).collect();
+        let pins: Vec<String> = self
+            .pinned_leaf_sha256
+            .iter()
+            .map(|pin| crate::util::crypto::hex_encode(pin))
+            .collect();
         f.debug_struct("Tls")
             .field("use_env_roots", &self.use_env_roots)
             .field("use_system_roots", &self.use_system_roots)
@@ -205,6 +209,7 @@ impl Tls {
         self.auto_ech
     }
 
+    #[cfg(feature = "doh")]
     pub(crate) fn clear_origin_identity(&mut self) {
         self.client_identity = None;
         self.pinned_leaf_sha256.clear();

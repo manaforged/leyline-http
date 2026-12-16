@@ -154,10 +154,11 @@ fn resumable_server(full: Vec<u8>) -> impl Fn(&Request) -> Response + Send + Syn
 
 #[tokio::test]
 async fn a_resumed_download_checks_the_sha256_of_the_whole_file() {
-    use sha2::{Digest, Sha256};
-
     let full = body();
-    let good: [u8; 32] = Sha256::digest(&full).into();
+    let digest =
+        leyline_bssl::hash::hash(leyline_bssl::hash::MessageDigest::sha256(), &full).unwrap();
+    let mut good = [0u8; 32];
+    good.copy_from_slice(&digest);
     for (checksum, accepted) in [(good, true), ([7; 32], false)] {
         let server = Server::http(resumable_server(full.clone())).await.unwrap();
         let session = builder().build().unwrap();

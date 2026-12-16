@@ -72,6 +72,10 @@ impl From<Identity> for SavedIdentity {
     }
 }
 
+#[cfg(not(feature = "profile-toml"))]
+pub(crate) const PROFILE_TOML_REQUIRED: &str =
+    "saved custom TOML profiles require the `profile-toml` feature";
+
 impl TryFrom<SavedIdentity> for Identity {
     type Error = Error;
 
@@ -81,8 +85,13 @@ impl TryFrom<SavedIdentity> for Identity {
                 let (http, tls) = Browser::pair(http, tls)?;
                 Source::Browser { http, tls }
             }
+            #[cfg(feature = "profile-toml")]
             (None, None, Some(toml)) => {
                 Source::Profile(Arc::new(BrowserProfile::from_toml(&toml)?))
+            }
+            #[cfg(not(feature = "profile-toml"))]
+            (None, None, Some(_)) => {
+                return Err(Error::config(PROFILE_TOML_REQUIRED));
             }
             (None, None, None) => Source::Plain,
             _ => {
@@ -132,6 +141,7 @@ impl Identity {
     }
 
     #[must_use]
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn from_profile(profile: BrowserProfile, platform: Platform) -> Self {
         Self::with_source(Source::Profile(Arc::new(profile)), platform)
     }
@@ -291,7 +301,7 @@ impl Session {
             || self.inner.legacy_profile_hash() == Some(wanted)
     }
 
-    /// Returns the TOML source of the session's base profile, before any brand overlay, when it has one.
+    /// Returns the TOML source of the session's base profile, before any brand overlay, when it has one (always `None` without the `profile-toml` feature).
     #[must_use]
     pub fn profile(&self) -> Option<&str> {
         self.inner.profile_source()

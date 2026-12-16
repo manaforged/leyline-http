@@ -186,25 +186,33 @@ pub(crate) fn has_excess(framing: BodyFraming, buffered: usize) -> bool {
     }
 }
 
+fn check_header_end(buf: &[u8]) -> Result<Option<usize>, H1Error> {
+    match crate::wire::h1::scan_header_end(buf) {
+        crate::wire::h1::HeaderEnd::Found(header_end) => {
+            if header_end + 4 > MAX_H1_HEADER_BYTES {
+                return Err(headers_too_large());
+            }
+            Ok(Some(header_end))
+        }
+        crate::wire::h1::HeaderEnd::BareLf => {
+            Err(malformed("HTTP/1.1 head has a bare LF line ending").into())
+        }
+        crate::wire::h1::HeaderEnd::Incomplete => {
+            if buf.len() > MAX_H1_HEADER_BYTES {
+                return Err(headers_too_large());
+            }
+            Ok(None)
+        }
+    }
+}
+
 async fn read_h1_headers_slab<S>(stream: &mut S, buf: &mut BytesMut) -> Result<usize, H1Error>
 where
     S: AsyncRead + Unpin + ?Sized,
 {
     loop {
-        match crate::wire::h1::scan_header_end(buf) {
-            crate::wire::h1::HeaderEnd::Found(header_end) => {
-                if header_end + 4 > MAX_H1_HEADER_BYTES {
-                    return Err(headers_too_large());
-                }
-                return Ok(header_end);
-            }
-            crate::wire::h1::HeaderEnd::BareLf => {
-                return Err(malformed("HTTP/1.1 head has a bare LF line ending").into());
-            }
-            crate::wire::h1::HeaderEnd::Incomplete => {}
-        }
-        if buf.len() > MAX_H1_HEADER_BYTES {
-            return Err(headers_too_large());
+        if let Some(header_end) = check_header_end(buf)? {
+            return Ok(header_end);
         }
         if buf.capacity() - buf.len() < READ_SLAB_MIN_SPARE {
             buf.reserve(READ_SLAB_SIZE);
@@ -221,20 +229,8 @@ where
     S: AsyncRead + Unpin + ?Sized,
 {
     loop {
-        match crate::wire::h1::scan_header_end(buf) {
-            crate::wire::h1::HeaderEnd::Found(header_end) => {
-                if header_end + 4 > MAX_H1_HEADER_BYTES {
-                    return Err(headers_too_large());
-                }
-                return Ok(header_end);
-            }
-            crate::wire::h1::HeaderEnd::BareLf => {
-                return Err(malformed("HTTP/1.1 head has a bare LF line ending").into());
-            }
-            crate::wire::h1::HeaderEnd::Incomplete => {}
-        }
-        if buf.len() > MAX_H1_HEADER_BYTES {
-            return Err(headers_too_large());
+        if let Some(header_end) = check_header_end(buf)? {
+            return Ok(header_end);
         }
         if read::read_into(stream, buf, 8192).await? == 0 {
             return Err(closed("before HTTP/1.1 headers"));

@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::core_support::crypto::sha256;
 use leyline::Resolver;
 use leyline::internals::tls::{AlpnPlan, FingerprintConnector};
 use leyline::internals::{BrowserProfile, NetError, TlsError};
@@ -18,7 +19,6 @@ use leyline_bssl::nid::Nid;
 use leyline_bssl::pkey::PKey;
 use leyline_bssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, SubjectAlternativeName};
 use leyline_bssl::x509::{X509, X509NameBuilder};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
@@ -125,7 +125,7 @@ fn generate_chain(leaf_cn: &str, leaf_san: San, usage: Usage) -> Generated {
     let leaf = leaf.build();
 
     let leaf_der = leaf.to_der().unwrap();
-    let leaf_pin: [u8; 32] = Sha256::digest(&leaf_der).into();
+    let leaf_pin = sha256(&leaf_der);
 
     Generated {
         ca_der: ca.to_der().unwrap(),

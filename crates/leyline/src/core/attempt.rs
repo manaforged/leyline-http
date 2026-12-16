@@ -95,7 +95,7 @@ impl<'a> Attempt<'a> {
 
     /// Returns true when the response matches a bot-block rule.
     pub fn is_block(&self) -> bool {
-        self.response().and_then(Response::block).is_some()
+        self.response().is_some_and(Response::is_blocked)
     }
 
     /// Returns true for a 429 or gateway status response or a retryable error, and false for a redirect.

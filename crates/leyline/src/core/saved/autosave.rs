@@ -81,7 +81,7 @@ impl SessionTarget {
 struct Guard {
     target: SessionTarget,
     changes: watch::Receiver<u64>,
-    commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::Receiver<Command>,
     dirty: bool,
     finished: bool,
     order: WriteOrder,
@@ -178,13 +178,13 @@ enum Command {
 }
 
 struct Autosave {
-    control: mpsc::UnboundedSender<Command>,
+    control: mpsc::Sender<Command>,
     task: JoinHandle<()>,
 }
 
 impl Autosave {
     fn spawn(target: SessionTarget, changes: watch::Receiver<u64>, every: Duration) -> Self {
-        let (control, commands) = mpsc::unbounded_channel();
+        let (control, commands) = mpsc::channel(1);
         let guard = Guard {
             target,
             changes,
@@ -200,7 +200,7 @@ impl Autosave {
     async fn shutdown(self) -> Result<()> {
         let (reply, answer) = oneshot::channel();
         self.control
-            .send(Command::Shutdown(reply))
+            .try_send(Command::Shutdown(reply))
             .map_err(|e| stopped().with_source(e.to_string()))?;
         let out = answer
             .await

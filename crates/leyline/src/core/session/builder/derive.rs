@@ -2,10 +2,14 @@ use std::sync::Arc;
 
 use http::header::USER_AGENT;
 
+#[cfg(feature = "scrape")]
 use crate::audit::{AuditTlsCache, ClientHello};
-use crate::core::{Identity, Protocol};
+use crate::core::Identity;
+#[cfg(any(feature = "scrape", feature = "http3"))]
+use crate::core::Protocol;
 use crate::error::Result;
 use crate::h2::H2Config;
+#[cfg(feature = "scrape")]
 use crate::profile::TcpProfile;
 use crate::profile::{Browser, BrowserProfile, ChromiumBrand, HeaderStyle, Platform};
 
@@ -19,8 +23,11 @@ pub(in crate::core::session) struct IdentityInputs<'a> {
     pub source: IdentitySource,
     pub platform: Platform,
     pub brand: ChromiumBrand,
+    #[cfg(any(feature = "scrape", feature = "http3"))]
     pub protocol: Protocol,
+    #[cfg(feature = "scrape")]
     pub tcp: &'a TcpProfile,
+    #[cfg(feature = "scrape")]
     pub audit: bool,
     pub default_headers: &'a [(String, String)],
     pub languages: Option<&'a [String]>,
@@ -39,6 +46,7 @@ pub(in crate::core::session) struct DerivedIdentity {
     pub h2_config: H2Config,
     #[cfg(feature = "http3")]
     pub h3_config: Option<crate::quic::H3Config>,
+    #[cfg(feature = "scrape")]
     pub audit_tls: Option<Arc<AuditTlsCache>>,
 }
 
@@ -121,20 +129,23 @@ pub(in crate::core::session) fn derive_identity(
     } else {
         Some(crate::quic::H3Config::from_profile(&profile)?)
     };
-    #[cfg(feature = "http3")]
-    let quic_tls = h3_config.as_ref().map(|config| &config.tls);
-    #[cfg(not(feature = "http3"))]
-    let quic_tls = None;
-    let hello = if input.protocol.tcp_offers_h2() {
-        ClientHello::TcpH2
-    } else {
-        ClientHello::TcpHttp11
+    #[cfg(feature = "scrape")]
+    let audit_tls = {
+        #[cfg(feature = "http3")]
+        let quic_tls = h3_config.as_ref().map(|config| &config.tls);
+        #[cfg(not(feature = "http3"))]
+        let quic_tls = None;
+        let hello = if input.protocol.tcp_offers_h2() {
+            ClientHello::TcpH2
+        } else {
+            ClientHello::TcpHttp11
+        };
+        input.audit.then(|| {
+            Arc::new(AuditTlsCache::new(
+                &profile, &h2_config, input.tcp, hello, quic_tls,
+            ))
+        })
     };
-    let audit_tls = input.audit.then(|| {
-        Arc::new(AuditTlsCache::new(
-            &profile, &h2_config, input.tcp, hello, quic_tls,
-        ))
-    });
 
     Ok(DerivedIdentity {
         browser: selected.browser,
@@ -158,6 +169,7 @@ pub(in crate::core::session) fn derive_identity(
         h2_config,
         #[cfg(feature = "http3")]
         h3_config,
+        #[cfg(feature = "scrape")]
         audit_tls,
     })
 }

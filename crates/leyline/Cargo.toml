@@ -42,6 +42,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = [
+    "cache",
+    "profile-toml",
+    "scrape",
+    "doh",
     "charset",
     "compression-gzip",
     "compression-brotli",
@@ -52,6 +56,19 @@ default = [
     "http3",
     "html",
 ]
+# Private in-memory RFC 9111 HTTP cache (SessionBuilder::cache, Session::clear_cache).
+cache = ["dep:http-cache-semantics"]
+# Runtime TOML parsing for custom browser/TCP profiles and block rules
+# (SessionBuilder::profile, SessionBuilder::block_rules, TcpProfile::from_str).
+# Bundled profiles, platforms, and block rules are pre-compiled to JSON at build time.
+profile-toml = ["dep:toml"]
+# Scraping and fingerprinting extras: bot/WAF block detection (Block,
+# SessionBuilder::block_rules/block_statuses, Response::block), robots.txt
+# (crawl::Robots, Session::robots), and JA3/JA4/JA4H/JA4T/Akamai audit
+# (SessionBuilder::audit, Response::fingerprint, TcpProfile::ja4t).
+scrape = []
+# DNS-over-HTTPS (SessionBuilder::doh) and RFC 8484 / SVCB/ECH DNS wire codec.
+doh = []
 # Charset-aware response-body text decoding (Content-Type charset + BOM, via
 # encoding_rs). Off → Response::text falls back to UTF-8 lossy.
 charset = ["dep:encoding_rs"]
@@ -64,7 +81,7 @@ compression-brotli = ["dep:brotli"]
 compression-deflate = ["dep:flate2"]
 compression-zstd = ["dep:zstd"]
 multipart = []
-websocket = ["dep:tokio-tungstenite"]
+websocket = ["dep:futures-sink"]
 http3 = ["dep:leyline-quiche"]
 socks = []
 # Unsupported `leyline::internals` facade for the benches, fuzz targets, and integration tests.
@@ -72,11 +89,11 @@ bench-internals = []
 tower = ["dep:tower-service"]
 test-util = []
 # HTML form extraction (leyline::html) and Tab::submit_form.
-html = ["multipart"]
+html = ["multipart", "scrape"]
 full = ["default", "tower", "socks"]
 
 [dependencies]
-http-cache-semantics = { version = "2.1.1", default-features = false }
+http-cache-semantics = { version = "2.1.1", default-features = false, optional = true }
 # External deps absorbed from sub-crates
 # -- from leyline-quiche (external BSD-2 fork, stays as path dep)
 leyline-quiche = { workspace = true, optional = true }
@@ -92,7 +109,7 @@ tokio = { workspace = true, features = ["net", "rt", "time", "io-util", "macros"
 # -- serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-toml = { workspace = true }
+toml = { workspace = true, optional = true }
 
 # -- networking / TLS
 socket2 = { workspace = true }
@@ -102,17 +119,7 @@ percent-encoding = "2.3"
 # -- tracing
 tracing = { workspace = true }
 
-# -- errors
-thiserror = { workspace = true }
-
-# -- crypto / hashing
-sha2 = { workspace = true }
-md-5 = { workspace = true }
-hex = "0.4"
-base64 = { workspace = true }
-
-# -- HTTP / WebSocket
-tokio-tungstenite = { workspace = true, optional = true }
+# -- HTTP
 http = "1.4"
 
 # -- misc
@@ -124,13 +131,13 @@ encoding_rs = { version = "0.8", optional = true }
 # registrable-domain + public-suffix checks. Non-optional: the cookie module
 # compiles unconditionally and the list cannot be hand-rolled.
 psl = "2.1"
-futures-util = { workspace = true }
+futures-core = "0.3"
+futures-sink = { version = "0.3", optional = true }
 pin-project-lite = { workspace = true }
 # Non-optional: h2::client::H2ConnectStream needs PollSender for
 # cancel-safe AsyncWrite backpressure (waker survives across polls).
 tokio-util = { workspace = true }
 lru = "0.18"
-rand = "0.9"
 libc = "0.2.185"
 tower-service = { version = "0.3", optional = true }
 
@@ -158,6 +165,14 @@ required-features = ["multipart"]
 
 [[example]]
 name = "accounts"
+required-features = ["html"]
+
+[[example]]
+name = "audit"
+required-features = ["scrape"]
+
+[[example]]
+name = "crawler"
 required-features = ["html"]
 
 [[example]]
@@ -191,6 +206,7 @@ required-features = ["bench-internals"]
 
 [build-dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
@@ -209,10 +225,10 @@ flate2 = { workspace = true }
 brotli = { workspace = true }
 zstd = { workspace = true }
 tracing-core = "0.1.36"
-
-[package.metadata.cargo-machete]
-# imported as `md5` (crate `md-5`); used by the digest-auth MD5 algorithm
-ignore = ["md-5"]
+# Independent RFC 6455 server for WebSocket interop tests only.
+tokio-tungstenite = "0.26"
+futures-util = { workspace = true, features = ["sink"] }
+toml = { workspace = true }
 
 [lints]
 workspace = true

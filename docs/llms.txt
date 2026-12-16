@@ -4,7 +4,7 @@
 
 ## Core types
 
-- `Session`: owns the connection pool, cookie jar, cache, TLS context, and settings. Build once and clone across tasks. Plain client: `Session::new()`. Browser profile: `Session::from(Browser::default())` or `Session::builder().browser(Browser::Chrome158).build()?`.
+- `Session`: owns the connection pool, cookie jar, cache, TLS context, and settings. Build once and clone across tasks. Plain client: `Session::new()`. Browser profile: `Session::from(Browser::default())` or `Session::builder().browser(Browser::Chrome159).build()?`.
 - `Tab`: browser-tab navigation (`open`, `follow`, `submit`, `submit_form` are `async fn -> Result<Response>` directly; `fetch(method, url)` returns `RequestBuilder`; `page(impl Into<Option<Url>>)` sets the current URL).
 - `RequestBuilder`: per-request headers, body, timeouts, retry/redirect/proxy/protocol overrides, `.stream()`, `.pages()`, `.events()`, `.download_to(path)`, `.websocket()`, `.build()`, `.try_clone()`.
 - `Response`: status, headers, `relay_headers`, `text`, `json`, `bytes`, `bytes_stream`, `read_until`, `download_to`, `into_http`, `from_cache`, `remote_addr`, `ech_accepted`, `block`, `links`, timing, and audit headers/fingerprints.
@@ -12,10 +12,10 @@
 
 ## Module layout
 
-- Crate root `leyline`: `Session`, `SessionBuilder`, `Tab`, `RequestBuilder`, `Response`, `Body`, `Error`, `Kind`, `Result`, `IntoUrl`, `Browser`, `Platform`, `Protocol`, `Proxy`, `Redirect`, `Retry`, `Timeout`, `Attempt`, `Block`, `HostLimits`, `Link`, `Stats`, `Tls`, `TlsVersion`, `Resolver`, `WebSocket`, `Message`, `Bytes`, `Url`, `http`, `get`, `redact_url`.
+- Crate root `leyline`: `Session`, `SessionBuilder`, `Tab`, `RequestBuilder`, `Response`, `Body`, `Error`, `Kind`, `Result`, `IntoUrl`, `Browser`, `Platform`, `Protocol`, `Proxy`, `Redirect`, `Retry`, `Timeout`, `Attempt`, `Block` (default feature `scrape`), `HostLimits`, `Link`, `Stats`, `Tls`, `TlsVersion`, `Resolver`, `WebSocket` (default feature `websocket`), `Message` (default feature `websocket`), `Bytes`, `Url`, `http`, `get`, `redact_url`.
 - `leyline::blocking`: `Session` (`SessionBuilder::build_blocking()`) for synchronous callers outside Tokio.
 - `leyline::cookie`: `Jar`, `Cookie`, `CookieBuilder`, `SameSite`.
-- `leyline::crawl`: `Robots`, `RobotsSource`, `Purpose`; with default feature `html`: `Crawl`, `Page`, `Respect`, `Scope`, `SkipReason`.
+- `leyline::crawl` (default feature `scrape`): `Robots`, `RobotsSource`, `Purpose`; with default feature `html`: `Crawl`, `Page`, `Respect`, `Scope`, `SkipReason`.
 - `leyline::html` (default feature `html`): `Form`, `Anchor`, `Directives`, `forms`, `links`, `meta`, `canonical`, `text`. `html::Form` is a different type from `multipart::Form`.
 - `leyline::multipart` (default feature `multipart`): `Form`, `Part`.
 - `leyline::profile`: `RequestKind`, `HeaderPosition`, `Encoding`, `TcpProfile`, `Fingerprint`.
@@ -25,7 +25,8 @@
 
 ## Rules that prevent mistakes
 
-- Pin browser variants for stability: use `Browser::Chrome158` when fingerprints must not drift across releases. `Browser::default()` moves to the newest Chrome.
+- Pin browser variants for stability: use `Browser::Chrome159` when fingerprints must not drift across releases. `Browser::default()` moves to the newest Chrome.
+- Minimal builds (`default-features = false`): opt into `cache`, `profile-toml`, `scrape`, or `doh` if you call `SessionBuilder::cache`/`clear_cache`, runtime TOML `profile`/`block_rules`/`TcpProfile::from_str`, `Block`/`Robots`/`audit`, or `SessionBuilder::doh`. Bundled profiles are pre-compiled to JSON and work without `profile-toml`.
 - Status codes: `4xx`/`5xx` responses are `Ok` until `.error_for_status()` is called (`Kind::Status`). `err.retries_exhausted()` is set only on these `Kind::Status` errors from `RequestBuilder::error_for_status()`.
 - JSON errors are `Kind::Json`, not `Kind::Decode`. `serde_json::Error` does not convert into `leyline::Error` through `?`; wrap it with `Error::request(...)` inside hooks.
 - Retries: with no retry policy set, nothing retries. `retry(n)` allows `n` more attempts on idempotent methods. With a policy set, a request that never reached the server retries whatever its method. Crawl page fetches default to 2 retries.

@@ -190,7 +190,6 @@ pub(crate) async fn buffer_decoded(
     codings: &Codings,
     config: &BodyRules,
 ) -> Result<(Vec<u8>, bool)> {
-    use futures_util::StreamExt;
     let Some(mut decoder) = Decoder::new(codings, config)? else {
         return Ok((
             drain_stream_into_vec(bs, BodyLimit::session(config.max_body_size)).await?,
@@ -199,7 +198,7 @@ pub(crate) async fn buffer_decoded(
     };
     let mut bs = bs;
     let mut out = Vec::new();
-    while let Some(chunk) = bs.next().await {
+    while let Some(chunk) = crate::util::stream::next(&mut bs).await {
         let chunk = chunk.map_err(Error::from)?;
         decoder.feed(&chunk, &mut out)?;
     }
@@ -224,9 +223,8 @@ async fn drain_stream_into_vec(
     mut bs: crate::core::body_stream::BodyStream,
     limit: BodyLimit,
 ) -> Result<Vec<u8>> {
-    use futures_util::StreamExt;
     let mut out = Vec::new();
-    while let Some(chunk) = bs.next().await {
+    while let Some(chunk) = crate::util::stream::next(&mut bs).await {
         let chunk = chunk.map_err(Error::from)?;
         limit
             .admit(out.len(), chunk.len())

@@ -1,4 +1,5 @@
 mod core_support {
+    pub mod crypto;
     pub mod forward;
     pub mod wait;
 }
@@ -18,6 +19,7 @@ mod audit_regressions;
 mod body_cap;
 mod cfnetwork_live;
 mod claim_guard;
+#[cfg(feature = "cache")]
 mod combination_matrix;
 mod connect_timeout;
 #[cfg(feature = "bench-internals")]
@@ -192,6 +194,7 @@ mod tls_pinning_hostname;
 mod tls_system_trust_live;
 mod trace_unwind;
 mod transport_features;
+#[cfg(feature = "cache")]
 mod v030_workloads;
 mod websocket_messages;
 #[cfg(feature = "websocket")]

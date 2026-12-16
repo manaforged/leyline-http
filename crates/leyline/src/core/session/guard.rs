@@ -132,11 +132,10 @@ impl Session {
     where
         F: std::future::Future<Output = (Result<Response>, u32)> + 'a,
     {
-        use futures_util::FutureExt;
         let hook = self.inner.inputs.trace.as_ref();
         trace::scope(
             hook,
-            request.map(move |(out, attempts)| {
+            crate::util::stream::map(request, move |(out, attempts)| {
                 if hook.is_some() {
                     let finish = trace::Finish {
                         method,

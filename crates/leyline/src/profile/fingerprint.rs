@@ -1,10 +1,12 @@
 mod akamai;
+#[cfg(feature = "scrape")]
 pub use akamai::akamai_fingerprint;
 mod raw;
 
 use crate::error::Error;
 use crate::iana::{cipher_name, curve_name, is_grease, sigalg_name};
 use crate::profile::{BrowserProfile, Carrier, TlsProfile};
+#[cfg(feature = "scrape")]
 pub(crate) use raw::{JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP};
 use raw::{Ja3, Ja4};
 
@@ -77,15 +79,22 @@ fn config_error(format: &str, why: impl std::fmt::Display) -> Error {
 
 impl BrowserProfile {
     pub fn from_fingerprint(spec: FingerprintSpec) -> crate::error::Result<Self> {
-        let base = spec.base.unwrap_or_else(|| (*Self::bare_shared()).clone());
-        let source = base
+        let mut base = spec.base.unwrap_or_else(|| (*Self::bare_shared()).clone());
+        #[cfg(feature = "profile-toml")]
+        let appended = base
             .source()
-            .ok_or_else(|| Error::config("fingerprint base profile has no TOML source"))?;
-        Self::from_toml(&format!("{source}{}", spec.layer.to_toml()))
+            .map(|source| format!("{source}{}", spec.layer.to_toml()));
+        spec.layer.apply(&mut base)?;
+        #[cfg(feature = "profile-toml")]
+        if let Some(source) = appended {
+            base.set_source(&source);
+        }
+        Ok(base)
     }
 }
 
 impl FingerprintLayer {
+    #[cfg(feature = "profile-toml")]
     fn to_toml(&self) -> String {
         let mut out = String::from("\n[[fingerprint]]\n");
         for (key, value) in [
@@ -141,6 +150,7 @@ impl FingerprintLayer {
     }
 }
 
+#[cfg(feature = "profile-toml")]
 fn quote(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {

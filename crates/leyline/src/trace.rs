@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use futures_util::future::Either;
+use crate::util::stream::Either;
 
 use crate::error::Error;
 use crate::wire::ResponseTiming;
@@ -73,12 +73,12 @@ where
                 root,
                 notes: notes::SharedNotes::default(),
             };
-            Either::Left(Box::pin(async move {
+            Either::left(Box::pin(async move {
                 let _guard = guard;
                 CURRENT.scope(ctx, fut).await
             }))
         }
-        None => Either::Right(fut),
+        None => Either::right(fut),
     }
 }
 

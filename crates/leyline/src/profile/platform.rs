@@ -12,7 +12,7 @@ struct PlatformData {
 }
 
 static PLATFORMS: LazyLock<HashMap<String, PlatformData>> = LazyLock::new(|| {
-    toml::from_str(include_str!("../../profiles/platforms.toml"))
+    serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/platforms.json")))
         .expect("built-in platform table is statically valid")
 });
 

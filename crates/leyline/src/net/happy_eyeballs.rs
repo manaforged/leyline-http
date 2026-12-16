@@ -4,9 +4,10 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
+
+use crate::util::stream::{FutureSet, next};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -74,7 +75,7 @@ where
         let fut = connect_fn(addr);
         Box::pin(async move { fut.await.map(|stream| (stream, addr)) })
     };
-    let mut in_flight: FuturesUnordered<Attempt> = FuturesUnordered::new();
+    let mut in_flight: FutureSet<Attempt> = FutureSet::default();
     let mut last_err = None;
     let Some(first) = queue.next() else {
         return Err(no_connection(last_err));
@@ -89,7 +90,7 @@ where
     loop {
         tokio::select! {
             biased;
-            done = in_flight.next(), if !in_flight.is_empty() => match done {
+            done = next(&mut in_flight), if !in_flight.is_empty() => match done {
                 Some(Ok(winner)) => return Ok(winner),
                 Some(Err(error)) => last_err = Some(error),
                 None => unreachable!(),

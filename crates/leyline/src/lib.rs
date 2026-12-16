@@ -71,6 +71,7 @@ pub mod guide {
     pub struct ApiClients;
 }
 
+#[cfg(feature = "scrape")]
 pub(crate) mod audit;
 /// Blocking use: a `Session` whose calls run on the calling thread.
 pub mod blocking;
@@ -100,8 +101,6 @@ pub mod internals {
 
     pub use crate::core::saved::ConnectionState;
     pub use crate::net::NetError;
-    #[cfg(target_os = "linux")]
-    pub use crate::net::uring;
     pub use crate::profile::types::BrowserProfile;
     #[cfg(feature = "http3")]
     pub use crate::quic::H3Config;
@@ -133,6 +132,7 @@ pub mod internals {
     }
 
     /// TLS and HTTP fingerprint computation.
+    #[cfg(feature = "scrape")]
     pub mod audit {
         pub use crate::audit::{
             ClientHello, Ja3Input, Ja4Input, Ja4hInput, compute_ja3, compute_ja4, compute_ja4h,
@@ -166,6 +166,7 @@ pub mod internals {
         }
 
         /// Parses a DNS wire response packet and extracts addresses and SVCB/HTTPS ECH configs.
+        #[cfg(feature = "doh")]
         pub fn parse_dns_response(packet: &[u8]) {
             drop(crate::net::dns_wire::parse_response(packet));
             let _ = crate::net::dns_wire::extract_ech_from_svcb(packet);
@@ -208,6 +209,7 @@ pub mod internals {
 
     /// Browser profiles and their registry.
     pub mod profile {
+        #[cfg(feature = "scrape")]
         pub use crate::profile::fingerprint::akamai_fingerprint;
         pub use crate::profile::h2::{PseudoOrder, SettingId};
         pub use crate::profile::registry::ProfileRegistry;
@@ -243,9 +245,11 @@ pub use bytes::Bytes;
 pub use http;
 pub use url::Url;
 
+#[cfg(feature = "scrape")]
+pub use crate::core::Block;
 pub use crate::core::{
-    Attempt, Block, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response,
-    Retry, Session, SessionBuilder, Stats, Tab,
+    Attempt, HostLimits, IntoUrl, Link, Protocol, Proxy, Redirect, RequestBuilder, Response, Retry,
+    Session, SessionBuilder, Stats, Tab,
 };
 pub use crate::deadline::Timeout;
 pub use crate::error::{Error, Kind, Result};
@@ -254,6 +258,7 @@ pub use crate::wire::Body;
 pub use crate::util::redact as redact_url;
 
 /// Crawling, robots.txt parsing, and content-use rules.
+#[cfg(feature = "scrape")]
 pub mod crawl {
     #[cfg(feature = "html")]
     pub use crate::core::{Crawl, Page, Respect, Scope, SkipReason};

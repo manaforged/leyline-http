@@ -48,8 +48,8 @@ impl<'a> Route<'a> {
         mut this: DraftBox,
     ) -> impl std::future::Future<Output = Result<Response>> + Send + 'b {
         match self.hook(&mut this) {
-            Ok(()) => futures_util::future::Either::Left(self.send_hooked(this)),
-            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(err))),
+            Ok(()) => crate::util::stream::Either::left(self.send_hooked(this)),
+            Err(err) => crate::util::stream::Either::right(std::future::ready(Err(err))),
         }
     }
 

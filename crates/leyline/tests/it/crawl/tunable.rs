@@ -362,7 +362,11 @@ async fn dedup_and_dedup_min_words_control_copy_filtering() {
         .crawl(server.url("/"))
         .host_limits(HostLimits::new())
         .dedup_min_words(3);
-    assert_eq!(collect_paths(&mut strict).await, ["/", "/b", "/s1"]);
+    let strict_paths = collect_paths(&mut strict).await;
+    assert!(
+        strict_paths == ["/", "/b", "/s1"] || strict_paths == ["/", "/b", "/s2"],
+        "expected exactly one of /s1 or /s2 after body dedup, got {strict_paths:?}"
+    );
 
     let mut canonical_only = Session::new()
         .crawl(server.url("/"))

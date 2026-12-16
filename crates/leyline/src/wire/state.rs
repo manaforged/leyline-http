@@ -192,25 +192,8 @@ const H2_NAME_LUT: [bool; 256] = {
     let mut lut = [false; 256];
     let mut b = 0usize;
     while b < 256 {
-        lut[b] = matches!(
-            b as u8,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-                | b'0'..=b'9'
-                | b'a'..=b'z'
-        );
+        let byte = b as u8;
+        lut[b] = crate::wire::h1::token_byte(byte) && !byte.is_ascii_uppercase();
         b += 1;
     }
     lut

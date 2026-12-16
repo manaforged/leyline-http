@@ -1,11 +1,5 @@
 use std::sync::Arc;
 
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Error as WireError;
-use tokio_tungstenite::tungstenite::Message as WireMessage;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WireClose, Role};
-
 use crate::h2::H2Config;
 use crate::h2::connection::PseudoHeaders;
 use crate::header_str::HeaderStr;
@@ -18,13 +12,13 @@ use crate::error::{Error, Kind, Result};
 mod debug;
 mod handshake;
 mod split;
+mod wire;
 
 pub(crate) use handshake::{Handshake, http_equivalent};
-use handshake::{
-    check_subprotocol, check_upgrade_response, random_sec_ws_key, tungstenite_config, wire_error,
-};
+use handshake::{check_subprotocol, check_upgrade_response, random_sec_ws_key};
 use http::header::SEC_WEBSOCKET_PROTOCOL;
 use split::{WsSink, WsStream};
+use wire::{WireConfig, WsConn};
 
 /// A WebSocket message that a connection sends or receives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,72 +36,11 @@ pub enum Message {
     Close(Option<(u16, String)>),
 }
 
-impl Message {
-    fn wire(msg: WireMessage) -> Self {
-        match msg {
-            WireMessage::Text(s) => Self::Text(s.as_str().to_owned()),
-            WireMessage::Binary(b) => Self::Binary(b.to_vec()),
-            WireMessage::Ping(b) => Self::Ping(b.to_vec()),
-            WireMessage::Pong(b) => Self::Pong(b.to_vec()),
-            WireMessage::Close(frame) => {
-                Self::Close(frame.map(|f| (f.code.into(), f.reason.as_str().to_owned())))
-            }
-            WireMessage::Frame(f) => Self::Binary(f.into_payload().to_vec()),
-        }
-    }
-
-    fn into_wire(self) -> Result<WireMessage> {
-        Ok(match self {
-            Self::Text(s) => WireMessage::Text(s.into()),
-            Self::Binary(b) => WireMessage::Binary(b.into()),
-            Self::Ping(b) => WireMessage::Ping(control_payload("ping", b)?.into()),
-            Self::Pong(b) => WireMessage::Pong(control_payload("pong", b)?.into()),
-            Self::Close(frame) => WireMessage::Close(frame.map(|(code, reason)| WireClose {
-                code: code.into(),
-                reason: reason.into(),
-            })),
-        })
-    }
-}
-
-const MAX_CONTROL_PAYLOAD: usize = 125;
-
-fn control_payload(frame: &str, payload: Vec<u8>) -> Result<Vec<u8>> {
-    if payload.len() > MAX_CONTROL_PAYLOAD {
-        return Err(Error::new(Kind::Request).with_message(format!(
-            "ws send: a {frame} payload of {} bytes passes the {MAX_CONTROL_PAYLOAD}-byte \
-             limit of a control frame",
-            payload.len()
-        )));
-    }
-    Ok(payload)
-}
-
-async fn send_on<S>(sink: &mut S, msg: Message) -> Result<()>
-where
-    S: Sink<WireMessage, Error = WireError> + Unpin,
-{
-    sink.send(msg.into_wire()?)
-        .await
-        .map_err(|e| wire_error("ws send", e))
-}
-
-async fn recv_on<S>(stream: &mut S) -> Result<Option<Message>>
-where
-    S: Stream<Item = std::result::Result<WireMessage, WireError>> + Unpin,
-{
-    match stream.next().await {
-        Some(Ok(msg)) => Ok(Some(Message::wire(msg))),
-        Some(Err(e)) => Err(wire_error("ws recv", e)),
-        None => Ok(None),
-    }
-}
-
 type WsIo = Box<dyn H1Io + Sync>;
 
 /// An open WebSocket connection.
 pub struct WebSocket {
-    inner: WebSocketStream<WsIo>,
+    inner: WsConn<WsIo>,
     version: http::Version,
     protocol: Option<String>,
     headers: http::HeaderMap,
@@ -134,13 +67,11 @@ impl WebSocket {
         check_upgrade_response(status, &pairs, &sec_key, handshake.extra_headers)?;
 
         let protocol = crate::util::header_str(&headers, SEC_WEBSOCKET_PROTOCOL).map(str::to_owned);
-        let ws_stream = WebSocketStream::from_partially_read(
+        let ws_stream = WsConn::new(
             Box::new(stream) as WsIo,
             leftover,
-            Role::Client,
-            Some(tungstenite_config(handshake.options)),
-        )
-        .await;
+            WireConfig::from_options(handshake.options),
+        );
 
         Ok(Self {
             inner: ws_stream,
@@ -186,12 +117,11 @@ impl WebSocket {
         let headers = header_map_from_pairs(stream.response_headers());
         let protocol = crate::util::header_str(&headers, SEC_WEBSOCKET_PROTOCOL).map(str::to_owned);
 
-        let ws_stream = WebSocketStream::from_raw_socket(
+        let ws_stream = WsConn::new(
             Box::new(stream) as WsIo,
-            Role::Client,
-            Some(tungstenite_config(handshake.options)),
-        )
-        .await;
+            Vec::new(),
+            WireConfig::from_options(handshake.options),
+        );
         Ok(Some(Self {
             inner: ws_stream,
             version: http::Version::HTTP_2,
@@ -202,20 +132,17 @@ impl WebSocket {
 
     /// Sends one message.
     pub async fn send(&mut self, msg: Message) -> Result<()> {
-        send_on(&mut self.inner, msg).await
+        self.inner.send(msg).await
     }
 
     /// Receives the next message, or `None` once the connection has closed; a ping is returned as `Message::Ping` and answered with a pong on the next `recv` or `send`.
     pub async fn recv(&mut self) -> Result<Option<Message>> {
-        recv_on(&mut self.inner).await
+        self.inner.recv().await
     }
 
     /// Sends a close frame with no status code; send `Message::Close(Some((code, reason)))` for a custom code and reason.
     pub async fn close(&mut self) -> Result<()> {
-        self.inner
-            .close(None)
-            .await
-            .map_err(|e| wire_error("ws close", e))
+        self.inner.close().await
     }
 
     /// Returns the HTTP version (`HTTP_11` or `HTTP_2`) negotiated for the WebSocket handshake.
@@ -246,11 +173,11 @@ impl WebSocket {
     pub fn split(
         self,
     ) -> (
-        impl futures_util::Sink<Message, Error = Error> + Send + Unpin,
-        impl futures_util::Stream<Item = Result<Message>> + Send + Unpin,
+        impl futures_sink::Sink<Message, Error = Error> + Send + Unpin,
+        impl futures_core::Stream<Item = Result<Message>> + Send + Unpin,
     ) {
         let (sink, stream) = self.halves();
-        let stream = Box::pin(futures_util::stream::unfold(
+        let stream = Box::pin(crate::util::stream::unfold(
             Some(stream),
             |state| async move {
                 let mut stream = state?;

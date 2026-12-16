@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod builder;
+#[cfg(feature = "cache")]
 mod cache;
 mod execute;
 mod guard;
@@ -18,6 +19,8 @@ pub(crate) use builder::BeforeSend;
 pub use builder::SessionBuilder;
 pub(crate) use guard::Guarded;
 pub(crate) use identity::Identity;
+#[cfg(not(feature = "profile-toml"))]
+pub(crate) use identity::PROFILE_TOML_REQUIRED;
 
 use std::sync::Arc;
 
@@ -75,6 +78,7 @@ impl Protocol {
         }
     }
 
+    #[cfg(any(feature = "scrape", feature = "websocket"))]
     fn tcp_offers_h2(self) -> bool {
         self.tcp_route().unwrap_or(Route::Auto) != Route::Http1
     }
@@ -101,6 +105,20 @@ pub(super) type AutosaveWriter = (
     tokio::task::JoinHandle<()>,
 );
 
+impl Session {
+    #[inline]
+    pub(in crate::core::session) fn has_cache(&self) -> bool {
+        #[cfg(feature = "cache")]
+        {
+            self.inner.cache.is_some()
+        }
+        #[cfg(not(feature = "cache"))]
+        {
+            false
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionInner {
     browser: Option<Browser>,
@@ -113,9 +131,11 @@ pub(crate) struct SessionInner {
     accept_language: HeaderStr,
     header_order: Option<Vec<String>>,
     default_headers: Vec<(String, HeaderStr)>,
+    #[cfg(feature = "cache")]
     cache: Option<Arc<cache::Cache>>,
     proxy_shown: Option<url::Url>,
     connector: FingerprintConnector,
+    #[cfg(feature = "doh")]
     doh: Option<Arc<crate::core::doh::DohResolver>>,
     h2_config: H2Config,
     pool: Arc<Pool>,
@@ -123,6 +143,7 @@ pub(crate) struct SessionInner {
     digest_nonces: Arc<crate::core::digest::DigestNonces>,
     shutdown: Arc<crate::core::shutdown::Shutdown>,
     writers: Arc<std::sync::Mutex<Vec<AutosaveWriter>>>,
+    #[cfg(feature = "scrape")]
     audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
     #[cfg(feature = "http3")]
     h3_config: Option<crate::quic::H3Config>,

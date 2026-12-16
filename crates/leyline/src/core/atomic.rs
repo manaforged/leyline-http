@@ -76,7 +76,7 @@ pub(crate) fn temp_path(path: &Path) -> Result<PathBuf> {
     };
     let mut temp_name = std::ffi::OsString::from(".");
     temp_name.push(name);
-    temp_name.push(format!(".{:016x}.part", rand::random::<u64>()));
+    temp_name.push(format!(".{:016x}.part", crate::util::crypto::random_u64()));
     Ok(path.with_file_name(temp_name))
 }
 

@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::core_support::crypto::sha256;
 use leyline::testing::{Response, Server};
 use leyline::{Browser, Proxy, Redirect, Retry, Session};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -113,7 +113,7 @@ pub(super) async fn spawn_connect_proxy() -> (String, Arc<AtomicUsize>, Arc<Atom
 async fn combo_proxy_list_with_before_send_cache_download_tab_crawl_and_h2_connect() {
     let dir = TempDir::new("combo-proxy-list");
     let artifact = b"proxy-pool-download-payload-0123456789".to_vec();
-    let artifact_sha: [u8; 32] = Sha256::digest(&artifact).into();
+    let artifact_sha = sha256(&artifact);
     let artifact_bg = Arc::new(artifact.clone());
 
     let tab_retry_hits = Arc::new(AtomicUsize::new(0));

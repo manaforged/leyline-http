@@ -4,6 +4,7 @@ use crate::core::attempt::Attempt;
 use crate::error::{Error, Kind, Result};
 
 const DEFAULT_REDIRECTS: usize = 10;
+#[cfg(feature = "scrape")]
 const DEFAULT_ROBOTS_REDIRECTS: usize = 5;
 const CUSTOM_MAX_REDIRECTS: usize = 32;
 
@@ -13,6 +14,10 @@ const CUSTOM_MAX_REDIRECTS: usize = 32;
 #[must_use]
 pub struct Redirect {
     kind: RedirectKind,
+    #[cfg_attr(
+        not(feature = "scrape"),
+        expect(dead_code, reason = "read by for_robots under scrape")
+    )]
     configured: bool,
 }
 
@@ -58,6 +63,7 @@ impl Redirect {
         }
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn for_robots(&self) -> Self {
         if self.configured {
             self.clone()

@@ -190,7 +190,7 @@ impl Crawl {
     }
 
     fn read_robots(&mut self, origin: Origin, url: Url) {
-        self.tasks.push(self.robots_task(origin.clone(), url));
+        self.tasks.spawn(self.robots_task(origin.clone(), url));
         self.sites.insert(origin, Site::Pending);
     }
 
@@ -371,11 +371,11 @@ impl Crawl {
         *self.busy.entry(origin.clone()).or_default() += 1;
         let session = self.session.clone();
         let (retry, trusted) = (self.page_retry.clone(), self.trusted.clone());
-        self.tasks.push(Box::pin(async move {
+        self.tasks.spawn(async move {
             let read =
                 sitemap::read(session, file.url.clone(), retry, file.attempts, trusted).await;
             Event::Sitemap { origin, file, read }
-        }));
+        });
     }
 
     pub(super) fn sitemap_read(&mut self, mut file: SitemapFile, read: SitemapRead) {

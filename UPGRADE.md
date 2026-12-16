@@ -2,6 +2,16 @@
 
 This guide maps breaking API changes from `0.2.0` to `0.3.0` (and `0.1.6` to `0.2.0` below), plus patch-release migration notes. There is no automatic migration command.
 
+## Upgrading from 0.3.1 to 0.3.2
+
+Default-feature builds have no breaking API changes. Applications that disable default features (`default-features = false`) should opt into any of the four newly modularized default-on features they use:
+
+- `cache`: `SessionBuilder::cache`, `Session::clear_cache`
+- `profile-toml`: `SessionBuilder::profile`, `TcpProfile::from_str`, and (with `scrape`) `SessionBuilder::block_rules`
+- `scrape`: `Block`, `SessionBuilder::block_statuses`, `Response::block`, `crawl::Robots`, `Session::robots`, `SessionBuilder::audit`, `Response::fingerprint`, `TcpProfile::ja4t`
+- `doh`: `SessionBuilder::doh`
+- `SessionBuilder::websocket_accept_unmasked_frames` is deprecated (clients always receive unmasked server frames per RFC 6455 §5.1).
+
 ## Upgrading from 0.3.0 to 0.3.1
 
 `0.3.1` has no breaking API changes in `leyline-http`. Four behavioral details (plus companion-crate notes) to check:

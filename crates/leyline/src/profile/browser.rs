@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::error::Error;
-use crate::profile::{BrowserHeaders, BrowserProfile, ChromiumBrand, Platform, ProfileRegistry};
+use crate::profile::{BrowserHeaders, BrowserProfile, ChromiumBrand, Platform, registry};
 
 mod digest;
 
@@ -11,6 +11,13 @@ include!(concat!(env!("OUT_DIR"), "/browser.rs"));
 
 struct Entry {
     family: Family,
+    #[cfg_attr(
+        not(any(test, feature = "bench-internals")),
+        expect(
+            dead_code,
+            reason = "used by ProfileRegistry under tests and bench-internals"
+        )
+    )]
     key: &'static str,
     version: u32,
     id: &'static str,
@@ -19,6 +26,8 @@ struct Entry {
     platforms: &'static [(&'static str, Browser)],
     digest: u64,
     legacy_digest: u64,
+    json: &'static str,
+    #[cfg(feature = "profile-toml")]
     source: &'static str,
     base: Browser,
     brand: Option<ChromiumBrand>,
@@ -96,6 +105,7 @@ impl Browser {
         &ENTRIES[self as usize]
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn profile_key(&self) -> (&'static str, u32) {
         let entry = self.base().entry();
         (entry.key, entry.version)
@@ -184,14 +194,28 @@ impl Browser {
             .ok()
     }
 
+    pub(crate) fn profile_json(self) -> &'static str {
+        self.entry().json
+    }
+
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn profile_source(self) -> &'static str {
         self.entry().source
     }
 
+    pub(crate) fn profile_source_opt(self) -> Option<&'static str> {
+        #[cfg(feature = "profile-toml")]
+        {
+            Some(self.entry().source)
+        }
+        #[cfg(not(feature = "profile-toml"))]
+        {
+            None
+        }
+    }
+
     pub(crate) fn profile(self) -> &'static BrowserProfile {
-        ProfileRegistry::global().get_browser(self).expect(
-            "built-in profile missing - registry integrity check in tests would have caught this",
-        )
+        registry::global_browser(self)
     }
 
     #[cfg_attr(
@@ -210,16 +234,20 @@ impl Browser {
     }
 
     pub(crate) fn shared_profile(self) -> Arc<BrowserProfile> {
-        ProfileRegistry::global().shared(self).expect(
-            "built-in profile missing - registry integrity check in tests would have caught this",
-        )
+        Arc::clone(registry::global_browser(self))
     }
 
+    #[cfg(feature = "profile-toml")]
     pub(crate) fn matching_source(text: &str) -> Option<Self> {
         let wanted = digest(&[text.as_bytes()]);
         ALL.iter()
             .copied()
             .find(|browser| digest(&[browser.profile_source().as_bytes()]) == wanted)
+    }
+
+    #[cfg(not(feature = "profile-toml"))]
+    pub(crate) fn matching_source(_text: &str) -> Option<Self> {
+        None
     }
 
     /// Returns the Chromium major version this browser is built on, or `None` for a non-Chromium browser.

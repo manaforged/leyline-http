@@ -19,6 +19,13 @@ use types::Handler;
 use types::Recorder;
 pub use types::{Request, Response, queue};
 
+#[doc(hidden)]
+pub mod crypto {
+    pub use crate::util::crypto::{
+        Sha256, base64_encode_bytes as base64_encode, hex_encode, sha256,
+    };
+}
+
 const BIND_ADDR: &str = "127.0.0.1:0";
 const HTTP_SCHEME: &str = "http";
 const HTTPS_SCHEME: &str = "https";

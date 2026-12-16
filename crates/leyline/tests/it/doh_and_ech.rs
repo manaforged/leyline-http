@@ -311,10 +311,10 @@ async fn doh_auto_ech_fetches_https_record_and_encrypts_sni() {
 
 #[tokio::test]
 async fn doh_does_not_leak_origin_pins_or_client_cert() {
-    use sha2::{Digest, Sha256};
+    use crate::core_support::crypto::sha256;
 
     let (origin_cert, origin_key) = super::tls_support::self_signed_dns("pinned.doh.test");
-    let origin_pin: [u8; 32] = Sha256::digest(origin_cert.to_der().unwrap()).into();
+    let origin_pin = sha256(origin_cert.to_der().unwrap());
     let (doh_cert, doh_key) = super::tls_support::self_signed_dns("dns.local");
     let (client_cert, client_key) = super::tls_support::self_signed_dns("client.local");
     let p12 = leyline_bssl::pkcs12::create("pw", "c", &client_key, &client_cert, None).unwrap();

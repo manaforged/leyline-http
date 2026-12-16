@@ -48,10 +48,14 @@ pub(crate) struct ResponseExtras {
     pub(crate) trailers: Option<Box<HeaderMap>>,
     pub(crate) redirect_chain: Vec<Url>,
     pub(crate) request_headers: Vec<(String, String)>,
+    #[cfg(feature = "scrape")]
     pub(crate) request_method: Option<http::Method>,
+    #[cfg(feature = "scrape")]
     pub(crate) audit_tls: Option<Arc<crate::audit::AuditTlsCache>>,
+    #[cfg(feature = "scrape")]
     pub(crate) audit_cache: OnceLock<Box<crate::audit::Fingerprint>>,
     pub(crate) proxy: Option<Box<Url>>,
+    #[cfg(feature = "scrape")]
     pub(crate) block: Option<Box<crate::core::block::Block>>,
 }
 
@@ -164,16 +168,29 @@ impl Response {
         }
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn set_block(&mut self, block: crate::core::block::Block) {
         self.parts.extras_mut().block = Some(Box::new(block));
     }
 
     /// Returns the block detected in the response, if any.
+    #[cfg(feature = "scrape")]
     pub fn block(&self) -> Option<&crate::core::block::Block> {
         self.parts
             .extras
             .as_deref()
             .and_then(|e| e.block.as_deref())
+    }
+
+    pub(crate) fn is_blocked(&self) -> bool {
+        #[cfg(feature = "scrape")]
+        {
+            self.block().is_some()
+        }
+        #[cfg(not(feature = "scrape"))]
+        {
+            false
+        }
     }
 
     /// Returns the final URL after redirects.
@@ -254,7 +271,7 @@ impl Response {
             .map_or(&[], |e| e.request_headers.as_slice())
     }
 
-    /// Returns the headers that were sent with the request.
+    /// Returns the headers that were sent with the request when auditing is enabled (empty without the `scrape` feature).
     pub fn request_headers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.request_headers_slice()
             .iter()
@@ -289,6 +306,7 @@ impl Response {
     }
 
     /// Returns the request fingerprints, or `None` when auditing is off.
+    #[cfg(feature = "scrape")]
     pub fn fingerprint(&self) -> Option<&crate::audit::Fingerprint> {
         let extras = self.parts.extras.as_deref()?;
         let tls = extras.audit_tls.as_ref()?;
@@ -350,5 +368,5 @@ impl fmt::Debug for Response {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "scrape"))]
 mod tests;

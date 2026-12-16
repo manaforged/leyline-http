@@ -6,6 +6,7 @@ use crate::cookie::Jar;
 use crate::profile::Browser;
 
 use super::{Session, SessionBuilder};
+#[cfg(feature = "scrape")]
 use crate::core::Redirect;
 use crate::core::config::HostPass;
 use crate::core::into_url::IntoUrl;
@@ -86,15 +87,20 @@ impl Session {
         inner.pool = std::sync::Arc::new(self.inner.pool.sibling());
         inner.shutdown = std::sync::Arc::default();
         inner.writers = std::sync::Arc::default();
-        inner.doh = self
-            .inner
-            .doh
-            .as_ref()
-            .map(|doh| std::sync::Arc::new(doh.per_core()));
-        let base = inner
-            .doh
-            .as_ref()
-            .map(|doh| std::sync::Arc::clone(doh) as std::sync::Arc<dyn crate::net::Resolver>);
+        #[cfg(feature = "doh")]
+        let base = {
+            inner.doh = self
+                .inner
+                .doh
+                .as_ref()
+                .map(|doh| std::sync::Arc::new(doh.per_core()));
+            inner
+                .doh
+                .as_ref()
+                .map(|doh| std::sync::Arc::clone(doh) as std::sync::Arc<dyn crate::net::Resolver>)
+        };
+        #[cfg(not(feature = "doh"))]
+        let base = None;
         let resolver = inner.inputs.dns_config.clone().into_resolver_with(base);
         inner.connector = inner.connector.clone().with_resolver(resolver);
         session
@@ -151,6 +157,17 @@ impl Session {
         }
     }
 
+    pub(crate) fn is_not_audited(&self) -> bool {
+        #[cfg(feature = "scrape")]
+        {
+            self.inner.audit_tls.is_none()
+        }
+        #[cfg(not(feature = "scrape"))]
+        {
+            true
+        }
+    }
+
     pub(crate) fn proxy_pool(&self) -> Option<&crate::core::proxy_pool::ProxyPool> {
         self.inner.inputs.proxy_pool.as_ref()
     }
@@ -194,6 +211,7 @@ impl Session {
         &self.inner.inputs.default_retry
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn redirect_policy(&self) -> &Redirect {
         &self.inner.inputs.redirect_policy
     }
@@ -364,6 +382,7 @@ impl std::fmt::Debug for Session {
             .field("proxy", &self.proxy_summary())
             .field("timeout", &self.inner.inputs.timeouts.total_limit())
             .field("protocol_policy", &self.inner.inputs.protocol_policy);
+        #[cfg(feature = "scrape")]
         if let Some(audit) = &self.inner.audit_tls {
             debug.field("ja4", &audit.tcp().ja4());
         }

@@ -107,11 +107,16 @@ def capture(target: str, dry: bool, majors: list[int] | None) -> list[tuple[str,
         captured += fill_safari(dry, majors)
     if target in {"all", "edge"}:
         captured += fill_edge(dry, {major for family, major, _ in captured if family == "chrome"})
-    if target in {"all", "opera"} and plat.system() == "Linux":
-        captured += fill_opera(dry)
+    return captured
+
+
+def run_opera(target: str, dry: bool) -> None:
+    if target not in {"all", "opera"}:
+        return
+    if plat.system() == "Linux":
+        fill_opera(dry)
     elif target == "opera":
         print("opera: the brand row is read from the Linux build; skipped on this host")
-    return captured
 
 
 def main(argv: list[str]) -> int:
@@ -133,6 +138,13 @@ def main(argv: list[str]) -> int:
     if args.target == "status":
         return 1 if any(r[3] == "fill" for r in rows) else 0
     captured = capture(args.target, args.dry_run, args.major)
-    if args.capture_only or args.dry_run:
+    if args.dry_run:
+        run_opera(args.target, True)
         return 0
-    return land_all([(family, major, [build]) for family, major, build in captured], args.date)
+    if args.capture_only:
+        if args.target == "opera":
+            run_opera(args.target, False)
+        return 0
+    rc = land_all([(family, major, [build]) for family, major, build in captured], args.date)
+    run_opera(args.target, False)
+    return rc

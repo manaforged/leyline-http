@@ -19,6 +19,7 @@ pub(crate) enum RetryPlan {
 const DEFAULT_MIN_BACKOFF: Duration = Duration::from_millis(100);
 const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(60);
+#[cfg(feature = "scrape")]
 const DEFAULT_ROBOTS_RETRIES: u32 = 3;
 #[cfg(feature = "html")]
 const DEFAULT_CRAWL_PAGE_RETRIES: u32 = 2;
@@ -121,6 +122,7 @@ impl Retry {
         self.configured
     }
 
+    #[cfg(feature = "scrape")]
     fn or_default(&self, fallback: impl FnOnce() -> Self) -> Self {
         if self.configured {
             self.clone()
@@ -129,6 +131,7 @@ impl Retry {
         }
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn for_robots(&self) -> Self {
         self.or_default(|| Self::new(DEFAULT_ROBOTS_RETRIES))
     }
@@ -388,8 +391,7 @@ impl Backoff {
 }
 
 fn cheap_jitter() -> f64 {
-    use rand::Rng;
-    rand::rng().random_range(0.0..=1.0)
+    (crate::util::crypto::random_u64() >> 11) as f64 / ((1u64 << 53) - 1) as f64
 }
 
 #[cfg(test)]

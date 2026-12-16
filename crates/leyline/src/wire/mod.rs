@@ -24,7 +24,9 @@ pub(crate) use fields::{Seen, SharedFields, text};
 #[cfg(feature = "http3")]
 pub(crate) use finish::Chunk;
 pub(crate) use finish::{STREAM_CHANNEL_DEPTH, body_channel, has_body, length_mismatch};
-pub(crate) use method::{has_body_by_default, is_idempotent, is_retrieval, is_safe};
+#[cfg(feature = "cache")]
+pub(crate) use method::is_safe;
+pub(crate) use method::{has_body_by_default, is_idempotent, is_retrieval};
 pub use mode::{ErrorBudget, ResponseMode};
 pub(crate) use request_headers::{HeaderBlock, RequestHeaders};
 pub(crate) use scheme::{Scheme, authority, host_port};
@@ -120,7 +122,7 @@ impl BodyChannel {
     }
 }
 
-impl futures_util::Stream for BodyChannel {
+impl futures_core::Stream for BodyChannel {
     type Item = std::io::Result<bytes::Bytes>;
 
     fn poll_next(

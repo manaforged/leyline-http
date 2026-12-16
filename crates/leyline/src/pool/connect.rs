@@ -50,9 +50,9 @@ where
                 let opening = open();
                 trace::carry(async move { opening.await.map_err(Arc::new) })
             },
-            move |e| {
+            move || {
                 Err(Arc::new(
-                    Error::new(failed).with_message(format!("connect task failed: {e}")),
+                    Error::new(failed).with_message("connect task failed"),
                 ))
             },
         )
@@ -600,12 +600,6 @@ pub(crate) async fn open_h2(
 }
 
 /// Returns a pooled or new HTTP/2 connection to the origin, or `None` when it answers with HTTP/1.1.
-#[tracing::instrument(
-    name = "pool.checkout_handle",
-    level = "debug",
-    skip_all,
-    fields(host, port, proxied = proxy.is_some())
-)]
 pub async fn checkout_handle(
     pool: &Arc<Pool>,
     connector: &FingerprintConnector,
@@ -614,21 +608,35 @@ pub async fn checkout_handle(
     port: u16,
     proxy: Option<&crate::net::ProxyUrl>,
 ) -> Result<Option<(H2Client, TlsInfo)>, Error> {
-    let mut key = pool.key(Scheme::Https, host, port, proxy, Carrier::Tcp);
-    loop {
-        let mut opened =
-            match checkout_h2_opened(pool, connector, h2_config, &mut key, Instant::now()).await? {
-                Some(H2Leg::Mux(opened)) => opened,
-                None | Some(H2Leg::Http1 { .. }) => return Ok(None),
-            };
-        let live = match opened.probe.take() {
-            Some(probe) => confirm(pool, &key, &opened.conn, *probe).await,
-            None => true,
-        };
-        if live {
-            return Ok(Some((opened.conn, opened.tls)));
-        }
-    }
+    let span = tracing::debug_span!(
+        "pool.checkout_handle",
+        host,
+        port,
+        proxied = proxy.is_some()
+    );
+    tracing::Instrument::instrument(
+        async move {
+            let mut key = pool.key(Scheme::Https, host, port, proxy, Carrier::Tcp);
+            loop {
+                let mut opened =
+                    match checkout_h2_opened(pool, connector, h2_config, &mut key, Instant::now())
+                        .await?
+                    {
+                        Some(H2Leg::Mux(opened)) => opened,
+                        None | Some(H2Leg::Http1 { .. }) => return Ok(None),
+                    };
+                let live = match opened.probe.take() {
+                    Some(probe) => confirm(pool, &key, &opened.conn, *probe).await,
+                    None => true,
+                };
+                if live {
+                    return Ok(Some((opened.conn, opened.tls)));
+                }
+            }
+        },
+        span,
+    )
+    .await
 }
 
 #[cfg(feature = "http3")]
@@ -698,12 +706,6 @@ pub(crate) async fn open_h3(
 }
 
 #[cfg(feature = "http3")]
-#[tracing::instrument(
-    name = "pool.checkout_h3_handle",
-    level = "debug",
-    skip_all,
-    fields(host, port, proxied = proxy.is_some())
-)]
 pub(crate) async fn checkout_h3_handle(
     pool: &Arc<Pool>,
     target: &H3Target<'_>,
@@ -711,8 +713,20 @@ pub(crate) async fn checkout_h3_handle(
     port: u16,
     proxy: Option<&crate::net::ProxyUrl>,
 ) -> Result<Opened<H3Client>, Error> {
-    let key = pool.key(Scheme::Https, host, port, proxy, Carrier::Quic);
-    checkout_h3_opened(pool, target, key).await
+    let span = tracing::debug_span!(
+        "pool.checkout_h3_handle",
+        host,
+        port,
+        proxied = proxy.is_some()
+    );
+    tracing::Instrument::instrument(
+        async move {
+            let key = pool.key(Scheme::Https, host, port, proxy, Carrier::Quic);
+            checkout_h3_opened(pool, target, key).await
+        },
+        span,
+    )
+    .await
 }
 
 #[cfg(feature = "http3")]

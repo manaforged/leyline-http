@@ -89,6 +89,7 @@ impl BodyRules {
         self.max_body_configured = true;
     }
 
+    #[cfg(feature = "scrape")]
     pub(crate) fn configured_max_body(&self) -> Option<usize> {
         self.max_body_configured.then_some(self.max_body_size)
     }

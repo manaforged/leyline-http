@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::core_support::crypto::sha256;
 use futures_util::StreamExt;
 use leyline::testing::{Response, Server};
 use leyline::{Browser, Kind, Proxy, Redirect, Retry, Session};
-use sha2::{Digest, Sha256};
 
 use super::v030_workloads::TempDir;
 
@@ -79,7 +79,7 @@ async fn enterprise_resumable_download_sha256_progress_and_corruption_detection(
     let payload: Vec<u8> = (0..131_072usize)
         .map(|i| ((i.wrapping_mul(31)) ^ (i >> 8)) as u8)
         .collect();
-    let expected_sha: [u8; 32] = Sha256::digest(&payload).into();
+    let expected_sha = sha256(&payload);
     let payload_arc = Arc::new(payload.clone());
     let mut corrupt = payload.clone();
     corrupt[1024] ^= 0xFF;

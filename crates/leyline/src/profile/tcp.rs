@@ -1,3 +1,4 @@
+#[cfg(feature = "profile-toml")]
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -135,12 +136,14 @@ impl TcpProfile {
     }
 
     /// Returns the JA4T fingerprint string (`window_options_mss_scale`) of this TCP profile.
+    #[cfg(feature = "scrape")]
     #[must_use]
     pub fn ja4t(&self) -> String {
         crate::audit::compute_ja4t(self)
     }
 }
 
+#[cfg(feature = "profile-toml")]
 impl FromStr for TcpProfile {
     type Err = Error;
 

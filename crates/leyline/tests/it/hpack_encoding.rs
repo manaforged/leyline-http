@@ -1,4 +1,4 @@
-use hex::encode;
+use crate::core_support::crypto::hex_encode as encode;
 use leyline::internals::h2::hpack::Encoder;
 
 #[test]

@@ -34,6 +34,7 @@ pub(crate) mod registry;
 mod tcp;
 pub(crate) mod types;
 
+#[cfg(feature = "scrape")]
 pub use crate::audit::Fingerprint;
 pub use anchor::HeaderPosition;
 pub(crate) use anchor::infer_anchor;
@@ -41,8 +42,9 @@ pub(crate) use brand::ChromiumBrand;
 pub(crate) use browser::{Browser, Family};
 pub use coding::Encoding;
 pub(crate) use extension::Carrier;
-pub(crate) use fingerprint::{FingerprintSpec, akamai_fingerprint};
-pub(crate) use fingerprint::{JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP};
+pub(crate) use fingerprint::FingerprintSpec;
+#[cfg(feature = "scrape")]
+pub(crate) use fingerprint::{JA3_POINT_FORMATS, JA3_RECORD_VERSION, JA4_TCP, akamai_fingerprint};
 pub(crate) use h2::{DEFAULT_WINDOW_SIZE, NO_PRIORITY_FRAMES, parse_pseudo_order};
 pub(crate) use h2::{H2Settings, PseudoOrder, SettingId};
 pub(crate) use h3::H3Profile;
@@ -54,6 +56,7 @@ pub(crate) use h3::{
 pub(crate) use platform::Platform;
 pub(crate) use preset::HeaderStyle;
 pub use preset::RequestKind;
+#[cfg(test)]
 pub(crate) use registry::ProfileRegistry;
 pub use tcp::TcpProfile;
 pub(crate) use types::CertCompression;

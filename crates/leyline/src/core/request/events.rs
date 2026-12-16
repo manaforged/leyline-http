@@ -5,7 +5,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_core::Stream;
 use http::{Method, StatusCode, header};
 
 use super::RequestBuilder;
@@ -151,7 +151,7 @@ impl Events {
     }
     /// Returns the next event, a terminal error, or `None` after the stream stops.
     pub async fn next(&mut self) -> Option<Result<Event>> {
-        futures_util::StreamExt::next(self).await
+        crate::util::stream::next(self).await
     }
 }
 
