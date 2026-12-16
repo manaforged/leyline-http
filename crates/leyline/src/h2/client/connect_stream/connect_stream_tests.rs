@@ -1,10 +1,12 @@
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use bytes::Bytes;
-use tokio::io::AsyncWrite;
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::oneshot;
 
 use super::H2ConnectStream;
 
@@ -17,6 +19,49 @@ impl Wake for CountWaker {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+struct NotifyOnPending<F> {
+    fut: F,
+    tx: Option<oneshot::Sender<()>>,
+}
+
+impl<F: Future + Unpin> Future for NotifyOnPending<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match Pin::new(&mut self.fut).poll(cx) {
+            Poll::Ready(out) => Poll::Ready(out),
+            Poll::Pending => {
+                if let Some(tx) = self.tx.take() {
+                    let _ = tx.send(());
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
+fn notify_on_pending<F: Future>(fut: F) -> (NotifyOnPending<Pin<Box<F>>>, oneshot::Receiver<()>) {
+    let (tx, rx) = oneshot::channel();
+    (
+        NotifyOnPending {
+            fut: Box::pin(fut),
+            tx: Some(tx),
+        },
+        rx,
+    )
+}
+
+async fn spawn_parked_shutdown(
+    mut writer: tokio::io::WriteHalf<H2ConnectStream>,
+    write_rx: &mut tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    let (fut, parked) = notify_on_pending(async move { writer.shutdown().await });
+    let handle = tokio::spawn(fut);
+    assert!(write_rx.recv().await.is_none());
+    parked.await.expect("shutdown task must park");
+    handle
 }
 
 #[test]
@@ -54,22 +99,19 @@ fn poll_write_backpressure_wakes_when_capacity_frees() {
 
 #[tokio::test]
 async fn split_shutdown_wakes_when_reader_task_observes_peer_close_and_eof() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let mut t = H2ConnectStream::for_test(4, 4);
     drop(t.write_tx);
-    let (mut reader, mut writer) = tokio::io::split(t.stream);
+    let (mut reader, writer) = tokio::io::split(t.stream);
 
-    let writer_task = tokio::spawn(async move { writer.shutdown().await });
-    assert!(t.write_rx.recv().await.is_none());
+    let writer_task = spawn_parked_shutdown(writer, &mut t.write_rx).await;
 
-    let reader_task = tokio::spawn(async move {
+    let (read_fut, reader_parked) = notify_on_pending(async move {
         let mut out = Vec::new();
         reader.read_to_end(&mut out).await.unwrap();
         out
     });
-    tokio::task::yield_now().await;
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let reader_task = tokio::spawn(read_fut);
+    reader_parked.await.expect("reader task must park");
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
@@ -92,22 +134,19 @@ async fn split_shutdown_wakes_when_reader_task_observes_peer_close_and_eof() {
 
 #[tokio::test]
 async fn split_shutdown_wakes_when_reader_stops_after_close_frame_before_eof() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let mut t = H2ConnectStream::for_test(4, 4);
     drop(t.write_tx);
-    let (mut reader, mut writer) = tokio::io::split(t.stream);
+    let (mut reader, writer) = tokio::io::split(t.stream);
 
-    let writer_task = tokio::spawn(async move { writer.shutdown().await });
-    assert!(t.write_rx.recv().await.is_none());
+    let writer_task = spawn_parked_shutdown(writer, &mut t.write_rx).await;
 
-    let reader_task = tokio::spawn(async move {
+    let (read_fut, reader_parked) = notify_on_pending(async move {
         let mut buf = [0u8; 2];
         reader.read_exact(&mut buf).await.unwrap();
         buf
     });
-    tokio::task::yield_now().await;
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let reader_task = tokio::spawn(read_fut);
+    reader_parked.await.expect("reader task must park");
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
@@ -119,7 +158,6 @@ async fn split_shutdown_wakes_when_reader_stops_after_close_frame_before_eof() {
         .unwrap();
     assert_eq!(frame, [0x88, 0x00]);
 
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     drop(t.read_tx);
 
     let shutdown_res = tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
@@ -127,4 +165,67 @@ async fn split_shutdown_wakes_when_reader_stops_after_close_frame_before_eof() {
         .expect("writer_task must re-register on read_rx and complete on subsequent EOF")
         .unwrap();
     shutdown_res.unwrap();
+}
+
+#[tokio::test]
+async fn split_shutdown_wakes_when_reader_task_is_cancelled() {
+    let mut t = H2ConnectStream::for_test(4, 4);
+    drop(t.write_tx);
+    let (mut reader, writer) = tokio::io::split(t.stream);
+
+    let writer_task = spawn_parked_shutdown(writer, &mut t.write_rx).await;
+
+    let (read_fut, reader_parked) = notify_on_pending(async move {
+        let mut buf = [0u8; 2];
+        let _ = reader.read_exact(&mut buf).await;
+    });
+    let reader_task = tokio::spawn(read_fut);
+    reader_parked.await.expect("reader task must park");
+
+    reader_task.abort();
+    let _ = reader_task.await;
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    let shutdown_res = tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
+        .await
+        .expect("writer_task shutdown must wake even after reader_task is cancelled")
+        .unwrap();
+    shutdown_res.unwrap();
+}
+
+#[tokio::test]
+async fn split_reader_wakes_when_shutdown_task_is_cancelled() {
+    let mut t = H2ConnectStream::for_test(4, 4);
+    drop(t.write_tx);
+    let (mut reader, writer) = tokio::io::split(t.stream);
+
+    let (read_fut, reader_parked) = notify_on_pending(async move {
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).await.unwrap();
+        out
+    });
+    let reader_task = tokio::spawn(read_fut);
+    reader_parked.await.expect("reader task must park");
+
+    let writer_task = spawn_parked_shutdown(writer, &mut t.write_rx).await;
+
+    writer_task.abort();
+    let _ = writer_task.await;
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    let read_bytes = tokio::time::timeout(std::time::Duration::from_secs(1), reader_task)
+        .await
+        .expect("reader_task must wake even after writer_task is cancelled")
+        .unwrap();
+    assert_eq!(read_bytes, &[0x88, 0x00]);
 }

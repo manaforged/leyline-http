@@ -615,6 +615,7 @@ async fn ping_during_pending_transport_shutdown_does_not_write_or_fail() {
 #[tokio::test]
 async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks() {
     use bytes::Bytes;
+    use std::future::Future;
 
     let mut t = crate::h2::client::H2ConnectStream::for_test(4, 4);
     drop(t.write_tx);
@@ -625,8 +626,20 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
     )
     .split();
 
-    let writer_task =
-        tokio::spawn(async move { std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await });
+    let (writer_parked_tx, writer_parked_rx) = tokio::sync::oneshot::channel();
+    let writer_task = tokio::spawn(async move {
+        let mut parked_tx = Some(writer_parked_tx);
+        std::future::poll_fn(|cx| match writer.poll_close_sink(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if let Some(tx) = parked_tx.take() {
+                    let _ = tx.send(());
+                }
+                Poll::Pending
+            }
+        })
+        .await
+    });
     let close_frame = t
         .write_rx
         .recv()
@@ -635,14 +648,28 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
         .expect("valid write");
     assert_eq!(close_frame[0] & 0x0f, OP_CLOSE);
     assert!(t.write_rx.recv().await.is_none());
+    writer_parked_rx.await.expect("writer task must park");
 
+    let (reader_parked_tx, reader_parked_rx) = tokio::sync::oneshot::channel();
     let reader_task = tokio::spawn(async move {
-        let msg = reader.recv().await.unwrap();
+        let mut parked_tx = Some(reader_parked_tx);
+        let mut recv_fut = Box::pin(reader.recv());
+        let msg = std::future::poll_fn(|cx| match recv_fut.as_mut().poll(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if let Some(tx) = parked_tx.take() {
+                    let _ = tx.send(());
+                }
+                Poll::Pending
+            }
+        })
+        .await
+        .unwrap();
+        drop(recv_fut);
         let eof = reader.recv().await.unwrap();
         (msg, eof)
     });
-    tokio::task::yield_now().await;
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    reader_parked_rx.await.expect("reader task must park");
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
