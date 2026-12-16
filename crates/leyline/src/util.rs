@@ -488,7 +488,7 @@ pub(crate) mod wait;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::every_input;
+pub(crate) use tests::{every_input, notify_on_pending};
 
 #[cfg(kani)]
 #[path = "util/content_length_proofs.rs"]

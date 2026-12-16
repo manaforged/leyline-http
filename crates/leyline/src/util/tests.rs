@@ -144,3 +144,43 @@ fn domain_match_enforces_label_boundary_exhaustively() {
         }
     });
 }
+
+pub(crate) struct NotifyOnPending<F> {
+    fut: F,
+    tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl<F: std::future::Future + Unpin> std::future::Future for NotifyOnPending<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match std::pin::Pin::new(&mut self.fut).poll(cx) {
+            std::task::Poll::Ready(out) => std::task::Poll::Ready(out),
+            std::task::Poll::Pending => {
+                if let Some(tx) = self.tx.take() {
+                    tx.send(()).expect("test waiting for pending signal");
+                }
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+pub(crate) fn notify_on_pending<F: std::future::Future>(
+    fut: F,
+) -> (
+    NotifyOnPending<std::pin::Pin<Box<F>>>,
+    tokio::sync::oneshot::Receiver<()>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    (
+        NotifyOnPending {
+            fut: Box::pin(fut),
+            tx: Some(tx),
+        },
+        rx,
+    )
+}

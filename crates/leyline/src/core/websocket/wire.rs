@@ -199,6 +199,13 @@ struct WriteState<S> {
     shutdown_started: bool,
     reply_pending: bool,
     sink_waker: Option<Waker>,
+    reply_waker: Option<Waker>,
+}
+
+fn wake_opt(waker: Option<Waker>) {
+    if let Some(w) = waker {
+        w.wake();
+    }
 }
 
 impl<S: AsyncWrite + Unpin> WriteState<S> {
@@ -305,6 +312,12 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
             .poll_shutdown(cx)
             .map_err(|e| wire_error("ws close", WireError::Io(e)))
     }
+
+    fn take_reply_waker_if_done(&mut self, ready: bool) -> Option<Waker> {
+        (ready || !self.reply_pending)
+            .then(|| self.reply_waker.take())
+            .flatten()
+    }
 }
 
 pub(super) struct WsWriter<S> {
@@ -326,21 +339,38 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
     }
 
     pub(super) async fn close(&mut self) -> Result<()> {
-        std::future::poll_fn(|cx| lock(&self.state).poll_close(cx)).await
+        std::future::poll_fn(|cx| {
+            let (res, reply_waker) = {
+                let mut st = lock(&self.state);
+                let res = st.poll_close(cx);
+                let reply_waker = st.take_reply_waker_if_done(res.is_ready());
+                (res, reply_waker)
+            };
+            wake_opt(reply_waker);
+            res
+        })
+        .await
     }
 
     fn poll_flush_pending_replies(
         &self,
         cx: &mut Context<'_>,
     ) -> Poll<std::result::Result<(), WireError>> {
-        let mut st = lock(&self.state);
-        if !st.reply_pending {
-            return Poll::Ready(Ok(()));
-        }
-        let res = st.poll_flush_all(cx);
-        if let Some(w) = st.sink_waker.take() {
-            w.wake();
-        }
+        let (res, sink_waker) = {
+            let mut st = lock(&self.state);
+            if !st.reply_pending {
+                st.reply_waker = None;
+                return Poll::Ready(Ok(()));
+            }
+            let res = st.poll_flush_all(cx);
+            if res.is_pending() {
+                st.reply_waker = Some(cx.waker().clone());
+            } else {
+                st.reply_waker = None;
+            }
+            (res, st.sink_waker.take())
+        };
+        wake_opt(sink_waker);
         res
     }
 
@@ -367,9 +397,14 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
 
     async fn flush_async(&self, op: &'static str) -> Result<()> {
         std::future::poll_fn(|cx| {
-            lock(&self.state)
-                .poll_flush_all(cx)
-                .map_err(|e| wire_error(op, e))
+            let (res, reply_waker) = {
+                let mut st = lock(&self.state);
+                let res = st.poll_flush_all(cx).map_err(|e| wire_error(op, e));
+                let reply_waker = st.take_reply_waker_if_done(res.is_ready());
+                (res, reply_waker)
+            };
+            wake_opt(reply_waker);
+            res
         })
         .await
     }
@@ -409,22 +444,33 @@ impl<S: AsyncWrite + Unpin> WsWriter<S> {
     }
 
     pub(super) fn poll_flush_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        let mut st = lock(&self.state);
-        match st.poll_flush_all(cx) {
-            Poll::Ready(res) => Poll::Ready(res.map_err(|e| wire_error("ws send", e))),
-            Poll::Pending => {
-                st.sink_waker = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
+        let (res, reply_waker) = {
+            let mut st = lock(&self.state);
+            let res = match st.poll_flush_all(cx) {
+                Poll::Ready(res) => Poll::Ready(res.map_err(|e| wire_error("ws send", e))),
+                Poll::Pending => {
+                    st.sink_waker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            };
+            let reply_waker = st.take_reply_waker_if_done(res.is_ready());
+            (res, reply_waker)
+        };
+        wake_opt(reply_waker);
+        res
     }
 
     pub(super) fn poll_close_sink(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        let mut st = lock(&self.state);
-        let res = st.poll_close(cx);
-        if res.is_pending() {
-            st.sink_waker = Some(cx.waker().clone());
-        }
+        let (res, reply_waker) = {
+            let mut st = lock(&self.state);
+            let res = st.poll_close(cx);
+            if res.is_pending() {
+                st.sink_waker = Some(cx.waker().clone());
+            }
+            let reply_waker = st.take_reply_waker_if_done(res.is_ready());
+            (res, reply_waker)
+        };
+        wake_opt(reply_waker);
         res
     }
 }
@@ -687,6 +733,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsConn<S> {
                 shutdown_started: false,
                 reply_pending: false,
                 sink_waker: None,
+                reply_waker: None,
             })),
         };
         let mut buf =

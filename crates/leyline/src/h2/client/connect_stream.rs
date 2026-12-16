@@ -48,7 +48,8 @@ impl RecvFanout {
     }
 
     fn wake_slot(&self, slot: usize) {
-        if let Some(w) = lock(&self.wakers)[slot].take() {
+        let waker = lock(&self.wakers)[slot].take();
+        if let Some(w) = waker {
             w.wake();
         }
     }
@@ -80,6 +81,7 @@ pub struct H2ConnectStream {
     pub(super) read_rx: mpsc::Receiver<io::Result<Bytes>>,
     pub(super) read_leftover: Bytes,
     pub(super) read_eof: bool,
+    read_err: Option<(io::ErrorKind, String)>,
     pub(super) shutdown_state: ShutdownState,
     recv_fanout: Arc<RecvFanout>,
     recv_waker: Waker,
@@ -110,6 +112,17 @@ impl H2ConnectStream {
         &self.response_headers
     }
 
+    fn record_read_err(&mut self, err: &io::Error) {
+        self.read_err = Some((err.kind(), err.to_string()));
+        self.read_eof = true;
+    }
+
+    fn read_err_clone(&self) -> Option<io::Error> {
+        self.read_err
+            .as_ref()
+            .map(|(kind, msg)| io::Error::new(*kind, msg.clone()))
+    }
+
     fn poll_read_rx(&mut self, slot: usize, cx: &Context<'_>) -> Poll<Option<io::Result<Bytes>>> {
         self.recv_fanout.register(slot, cx.waker());
         let mut fanout_cx = Context::from_waker(&self.recv_waker);
@@ -133,6 +146,7 @@ impl H2ConnectStream {
             read_rx,
             read_leftover: Bytes::new(),
             read_eof: false,
+            read_err: None,
             recv_fanout,
             recv_waker,
         };
@@ -166,6 +180,10 @@ impl tokio::io::AsyncRead for H2ConnectStream {
             self.read_leftover = self.read_leftover.slice(take..);
             return Poll::Ready(Ok(()));
         }
+        if let Some(err) = self.read_err_clone() {
+            self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
+            return Poll::Ready(Err(err));
+        }
         if self.read_eof {
             self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
             return Poll::Ready(Ok(()));
@@ -185,6 +203,7 @@ impl tokio::io::AsyncRead for H2ConnectStream {
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Some(Err(e))) => {
+                self.record_read_err(&e);
                 self.recv_fanout.wake_slot(SHUTDOWN_SLOT);
                 Poll::Ready(Err(e))
             }
@@ -251,6 +270,11 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
             self.shutdown_state = ShutdownState::Draining;
         }
 
+        if let Some(err) = self.read_err_clone() {
+            self.recv_fanout.clear(SHUTDOWN_SLOT);
+            self.recv_fanout.wake_slot(READER_SLOT);
+            return Poll::Ready(Err(err));
+        }
         if self.read_eof {
             self.recv_fanout.clear(SHUTDOWN_SLOT);
             self.recv_fanout.wake_slot(READER_SLOT);
@@ -284,6 +308,7 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
                     self.recv_fanout.wake_slot(READER_SLOT);
                 }
                 Poll::Ready(Some(Err(e))) => {
+                    self.record_read_err(&e);
                     self.recv_fanout.wake_slot(READER_SLOT);
                     return Poll::Ready(Err(e));
                 }
@@ -353,6 +378,7 @@ impl H2Client {
             read_rx: body_rx,
             read_leftover: Bytes::new(),
             read_eof: false,
+            read_err: None,
             recv_fanout,
             recv_waker,
         })

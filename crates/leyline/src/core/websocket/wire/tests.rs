@@ -615,7 +615,6 @@ async fn ping_during_pending_transport_shutdown_does_not_write_or_fail() {
 #[tokio::test]
 async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks() {
     use bytes::Bytes;
-    use std::future::Future;
 
     let mut t = crate::h2::client::H2ConnectStream::for_test(4, 4);
     drop(t.write_tx);
@@ -626,20 +625,10 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
     )
     .split();
 
-    let (writer_parked_tx, writer_parked_rx) = tokio::sync::oneshot::channel();
-    let writer_task = tokio::spawn(async move {
-        let mut parked_tx = Some(writer_parked_tx);
-        std::future::poll_fn(|cx| match writer.poll_close_sink(cx) {
-            Poll::Ready(res) => Poll::Ready(res),
-            Poll::Pending => {
-                if let Some(tx) = parked_tx.take() {
-                    tx.send(()).expect("test waiting for pending signal");
-                }
-                Poll::Pending
-            }
-        })
-        .await
+    let (writer_fut, writer_parked) = crate::util::notify_on_pending(async move {
+        std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await
     });
+    let writer_task = tokio::spawn(writer_fut);
     let close_frame = t
         .write_rx
         .recv()
@@ -648,28 +637,15 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
         .expect("valid write");
     assert_eq!(close_frame[0] & 0x0f, OP_CLOSE);
     assert!(t.write_rx.recv().await.is_none());
-    writer_parked_rx.await.expect("writer task must park");
+    writer_parked.await.expect("writer task must park");
 
-    let (reader_parked_tx, reader_parked_rx) = tokio::sync::oneshot::channel();
-    let reader_task = tokio::spawn(async move {
-        let mut parked_tx = Some(reader_parked_tx);
-        let mut recv_fut = Box::pin(reader.recv());
-        let msg = std::future::poll_fn(|cx| match recv_fut.as_mut().poll(cx) {
-            Poll::Ready(res) => Poll::Ready(res),
-            Poll::Pending => {
-                if let Some(tx) = parked_tx.take() {
-                    tx.send(()).expect("test waiting for pending signal");
-                }
-                Poll::Pending
-            }
-        })
-        .await
-        .unwrap();
-        drop(recv_fut);
+    let (reader_fut, reader_parked) = crate::util::notify_on_pending(async move {
+        let msg = reader.recv().await.unwrap();
         let eof = reader.recv().await.unwrap();
         (msg, eof)
     });
-    reader_parked_rx.await.expect("reader task must park");
+    let reader_task = tokio::spawn(reader_fut);
+    reader_parked.await.expect("reader task must park");
 
     t.read_tx
         .send(Ok(Bytes::from_static(&[0x88, 0x00])))
@@ -689,6 +665,71 @@ async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks(
         .expect("sink.close() must wake and finish after peer Close and EOF")
         .unwrap();
     close_res.unwrap();
+}
+
+#[tokio::test]
+async fn split_reader_flush_pending_replies_wakes_after_backpressured_sink_close() {
+    use bytes::Bytes;
+
+    let mut t = crate::h2::client::H2ConnectStream::for_test(1, 4);
+    t.write_tx
+        .try_send(Ok(Bytes::from_static(b"fill")))
+        .unwrap();
+    drop(t.write_tx);
+    let (mut writer, mut reader) = WsConn::new(
+        t.stream,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    )
+    .split();
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Close(None)));
+
+    let (reader_fut, reader_parked) =
+        crate::util::notify_on_pending(async move { reader.recv().await });
+    let reader_task = tokio::spawn(reader_fut);
+    reader_parked
+        .await
+        .expect("reader flush_pending_replies must park on full write_tx");
+
+    let (writer_fut, writer_parked) = crate::util::notify_on_pending(async move {
+        std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await
+    });
+    let writer_task = tokio::spawn(writer_fut);
+    writer_parked
+        .await
+        .expect("writer poll_close_sink must park on full write_tx");
+
+    assert_eq!(
+        t.write_rx.recv().await.unwrap().unwrap(),
+        Bytes::from_static(b"fill")
+    );
+    let close_echo = t
+        .write_rx
+        .recv()
+        .await
+        .expect("Close echo frame")
+        .expect("valid write");
+    assert_eq!(close_echo[0] & 0x0f, OP_CLOSE);
+    assert!(t.write_rx.recv().await.is_none());
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
+        .await
+        .expect("writer_task must finish close")
+        .unwrap()
+        .unwrap();
+    let eof = tokio::time::timeout(std::time::Duration::from_secs(1), reader_task)
+        .await
+        .expect("reader_task flush_pending_replies must wake and return Ok(None)")
+        .unwrap()
+        .unwrap();
+    assert_eq!(eof, None);
 }
 
 #[tokio::test]

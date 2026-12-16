@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -6,7 +5,8 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::oneshot;
+
+use crate::util::notify_on_pending;
 
 use super::H2ConnectStream;
 
@@ -19,38 +19,6 @@ impl Wake for CountWaker {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
-}
-
-struct NotifyOnPending<F> {
-    fut: F,
-    tx: Option<oneshot::Sender<()>>,
-}
-
-impl<F: Future + Unpin> Future for NotifyOnPending<F> {
-    type Output = F::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match Pin::new(&mut self.fut).poll(cx) {
-            Poll::Ready(out) => Poll::Ready(out),
-            Poll::Pending => {
-                if let Some(tx) = self.tx.take() {
-                    tx.send(()).expect("test waiting for pending signal");
-                }
-                Poll::Pending
-            }
-        }
-    }
-}
-
-fn notify_on_pending<F: Future>(fut: F) -> (NotifyOnPending<Pin<Box<F>>>, oneshot::Receiver<()>) {
-    let (tx, rx) = oneshot::channel();
-    (
-        NotifyOnPending {
-            fut: Box::pin(fut),
-            tx: Some(tx),
-        },
-        rx,
-    )
 }
 
 async fn spawn_parked_shutdown(
@@ -228,4 +196,54 @@ async fn split_reader_wakes_when_shutdown_task_is_cancelled() {
         .expect("reader_task must wake even after writer_task is cancelled")
         .unwrap();
     assert_eq!(read_bytes, &[0x88, 0x00]);
+}
+
+#[tokio::test]
+async fn split_stream_error_propagates_to_both_reader_and_shutdown() {
+    let t1 = H2ConnectStream::for_test(4, 4);
+    drop(t1.write_tx);
+    let (mut reader1, mut writer1) = tokio::io::split(t1.stream);
+    t1.read_tx
+        .send(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "h2 reset",
+        )))
+        .await
+        .unwrap();
+    drop(t1.read_tx);
+
+    let shutdown_err = writer1
+        .shutdown()
+        .await
+        .expect_err("shutdown must observe stream error");
+    assert_eq!(shutdown_err.kind(), std::io::ErrorKind::ConnectionReset);
+    let mut buf = [0u8; 8];
+    let read_err = reader1
+        .read(&mut buf)
+        .await
+        .expect_err("reader must observe stream error instead of clean EOF");
+    assert_eq!(read_err.kind(), std::io::ErrorKind::ConnectionReset);
+
+    let t2 = H2ConnectStream::for_test(4, 4);
+    drop(t2.write_tx);
+    let (mut reader2, mut writer2) = tokio::io::split(t2.stream);
+    t2.read_tx
+        .send(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "h2 reset",
+        )))
+        .await
+        .unwrap();
+    drop(t2.read_tx);
+
+    let read_err2 = reader2
+        .read(&mut buf)
+        .await
+        .expect_err("reader must observe stream error");
+    assert_eq!(read_err2.kind(), std::io::ErrorKind::ConnectionReset);
+    let shutdown_err2 = writer2
+        .shutdown()
+        .await
+        .expect_err("shutdown must observe stream error instead of Ok(())");
+    assert_eq!(shutdown_err2.kind(), std::io::ErrorKind::ConnectionReset);
 }
