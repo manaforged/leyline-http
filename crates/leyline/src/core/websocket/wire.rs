@@ -291,24 +291,19 @@ impl<S: AsyncWrite + Unpin> WriteState<S> {
     }
 
     fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        if self.shutdown_started {
-            return Pin::new(&mut self.io)
-                .poll_shutdown(cx)
-                .map_err(|e| wire_error("ws close", WireError::Io(e)));
-        }
-        if let Err(e) = self.enqueue_close_if_unsent(&[], false) {
-            return Poll::Ready(Err(wire_error("ws close", e)));
-        }
-        match self.poll_flush_all(cx) {
-            Poll::Ready(Ok(())) => {
-                self.shutdown_started = true;
-                Pin::new(&mut self.io)
-                    .poll_shutdown(cx)
-                    .map_err(|e| wire_error("ws close", WireError::Io(e)))
+        if !self.shutdown_started {
+            if let Err(e) = self.enqueue_close_if_unsent(&[], false) {
+                return Poll::Ready(Err(wire_error("ws close", e)));
             }
-            Poll::Ready(Err(e)) => Poll::Ready(Err(wire_error("ws close", e))),
-            Poll::Pending => Poll::Pending,
+            match self.poll_flush_all(cx) {
+                Poll::Ready(Ok(())) => self.shutdown_started = true,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(wire_error("ws close", e))),
+                Poll::Pending => return Poll::Pending,
+            }
         }
+        Pin::new(&mut self.io)
+            .poll_shutdown(cx)
+            .map_err(|e| wire_error("ws close", WireError::Io(e)))
     }
 }
 

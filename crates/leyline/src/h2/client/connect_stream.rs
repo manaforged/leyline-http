@@ -22,6 +22,8 @@ pub struct H2ConnectStream {
     pub(super) read_leftover: Bytes,
     pub(super) read_eof: bool,
     pub(super) shutdown_state: ShutdownState,
+    pub(super) read_waker: Option<std::task::Waker>,
+    pub(super) shutdown_waker: Option<std::task::Waker>,
 }
 
 pub(super) enum ShutdownState {
@@ -48,6 +50,49 @@ impl H2ConnectStream {
     pub fn response_headers(&self) -> &[(String, String)] {
         &self.response_headers
     }
+
+    fn wake_shutdown(&mut self) {
+        if let Some(w) = self.shutdown_waker.take() {
+            w.wake();
+        }
+    }
+
+    fn wake_reader(&mut self) {
+        if let Some(w) = self.read_waker.take() {
+            w.wake();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(write_cap: usize, read_cap: usize) -> TestConnectStream {
+        let (write_tx, write_rx) = mpsc::channel::<io::Result<Bytes>>(write_cap);
+        let (read_tx, read_rx) = mpsc::channel::<io::Result<Bytes>>(read_cap);
+        let stream = Self {
+            shutdown_state: ShutdownState::Open,
+            status: 200,
+            response_headers: Vec::new(),
+            write_tx: Some(PollSender::new(write_tx.clone())),
+            read_rx,
+            read_leftover: Bytes::new(),
+            read_eof: false,
+            read_waker: None,
+            shutdown_waker: None,
+        };
+        TestConnectStream {
+            stream,
+            write_tx,
+            write_rx,
+            read_tx,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestConnectStream {
+    pub(crate) stream: H2ConnectStream,
+    pub(crate) write_tx: mpsc::Sender<io::Result<Bytes>>,
+    pub(crate) write_rx: mpsc::Receiver<io::Result<Bytes>>,
+    pub(crate) read_tx: mpsc::Sender<io::Result<Bytes>>,
 }
 
 impl tokio::io::AsyncRead for H2ConnectStream {
@@ -65,10 +110,13 @@ impl tokio::io::AsyncRead for H2ConnectStream {
             return Poll::Ready(Ok(()));
         }
         if self.read_eof {
+            self.wake_shutdown();
             return Poll::Ready(Ok(()));
         }
         match self.read_rx.poll_recv(cx) {
             Poll::Ready(Some(Ok(bytes))) => {
+                self.read_waker = None;
+                self.wake_shutdown();
                 if bytes.is_empty() {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -80,12 +128,21 @@ impl tokio::io::AsyncRead for H2ConnectStream {
                 }
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e)),
+            Poll::Ready(Some(Err(e))) => {
+                self.read_waker = None;
+                self.wake_shutdown();
+                Poll::Ready(Err(e))
+            }
             Poll::Ready(None) => {
                 self.read_eof = true;
+                self.read_waker = None;
+                self.wake_shutdown();
                 Poll::Ready(Ok(()))
             }
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => {
+                self.read_waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
         }
     }
 }
@@ -144,6 +201,8 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
         }
 
         if self.read_eof {
+            self.shutdown_waker = None;
+            self.wake_reader();
             return Poll::Ready(Ok(()));
         }
 
@@ -155,6 +214,8 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
                     }
                     if self.read_leftover.len() >= H2_CONNECT_LEFTOVER_CAP {
                         self.read_eof = true;
+                        self.shutdown_waker = None;
+                        self.wake_reader();
                         return Poll::Ready(Err(io::Error::other(
                             "H2ConnectStream shutdown drain exceeded \
                              H2_CONNECT_LEFTOVER_CAP; peer streamed past \
@@ -170,13 +231,23 @@ impl tokio::io::AsyncWrite for H2ConnectStream {
                         buf.extend_from_slice(&bytes);
                         self.read_leftover = buf.freeze();
                     }
+                    self.wake_reader();
                 }
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e)),
+                Poll::Ready(Some(Err(e))) => {
+                    self.shutdown_waker = None;
+                    self.wake_reader();
+                    return Poll::Ready(Err(e));
+                }
                 Poll::Ready(None) => {
                     self.read_eof = true;
+                    self.shutdown_waker = None;
+                    self.wake_reader();
                     return Poll::Ready(Ok(()));
                 }
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    self.shutdown_waker = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
             }
         }
         cx.waker().wake_by_ref();
@@ -236,6 +307,8 @@ impl H2Client {
             read_rx: body_rx,
             read_leftover: Bytes::new(),
             read_eof: false,
+            read_waker: None,
+            shutdown_waker: None,
         })
     }
 }

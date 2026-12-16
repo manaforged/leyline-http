@@ -613,6 +613,58 @@ async fn ping_during_pending_transport_shutdown_does_not_write_or_fail() {
 }
 
 #[tokio::test]
+async fn split_websocket_over_h2_connect_stream_shutdown_completes_across_tasks() {
+    use bytes::Bytes;
+
+    let mut t = crate::h2::client::H2ConnectStream::for_test(4, 4);
+    drop(t.write_tx);
+    let (mut writer, mut reader) = WsConn::new(
+        t.stream,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    )
+    .split();
+
+    let writer_task =
+        tokio::spawn(async move { std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await });
+    let close_frame = t
+        .write_rx
+        .recv()
+        .await
+        .expect("client Close frame")
+        .expect("valid write");
+    assert_eq!(close_frame[0] & 0x0f, OP_CLOSE);
+    assert!(t.write_rx.recv().await.is_none());
+
+    let reader_task = tokio::spawn(async move {
+        let msg = reader.recv().await.unwrap();
+        let eof = reader.recv().await.unwrap();
+        (msg, eof)
+    });
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    let (msg, eof) = tokio::time::timeout(std::time::Duration::from_secs(1), reader_task)
+        .await
+        .expect("reader_task must receive peer Close and EOF")
+        .unwrap();
+    assert_eq!(msg, Some(Message::Close(None)));
+    assert_eq!(eof, None);
+
+    let close_res = tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
+        .await
+        .expect("sink.close() must wake and finish after peer Close and EOF")
+        .unwrap();
+    close_res.unwrap();
+}
+
+#[tokio::test]
 async fn buffered_transport_flushes_pending_pong_after_backpressure() {
     let (client_io, mut server_io) = duplex(4);
     let conn = WsConn::new(
