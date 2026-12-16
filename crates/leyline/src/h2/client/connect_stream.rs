@@ -1,8 +1,8 @@
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -11,7 +11,7 @@ use tokio_util::sync::PollSender;
 use crate::h2::H2Error;
 use crate::h2::connection::PseudoHeaders;
 use crate::h2::error::ErrorCode;
-use crate::util::lock;
+use crate::util::WakerFanout;
 use crate::wire::HeaderPair;
 
 use super::driver::{DriverCommand, Head, ResponseSink, STREAM_REQ_BODY_CAPACITY};
@@ -19,60 +19,6 @@ use super::handle::{H2Client, Slot};
 
 const READER_SLOT: usize = 0;
 const SHUTDOWN_SLOT: usize = 1;
-
-struct RecvFanout {
-    wakers: Mutex<[Option<Waker>; 2]>,
-}
-
-impl RecvFanout {
-    fn new() -> (Arc<Self>, Waker) {
-        let fanout = Arc::new(Self {
-            wakers: Mutex::new([None, None]),
-        });
-        let waker = Waker::from(Arc::clone(&fanout));
-        (fanout, waker)
-    }
-
-    fn register(&self, slot: usize, waker: &Waker) {
-        let mut guard = lock(&self.wakers);
-        if !guard[slot]
-            .as_ref()
-            .is_some_and(|existing| existing.will_wake(waker))
-        {
-            guard[slot] = Some(waker.clone());
-        }
-    }
-
-    fn clear(&self, slot: usize) {
-        lock(&self.wakers)[slot] = None;
-    }
-
-    fn wake_slot(&self, slot: usize) {
-        let waker = lock(&self.wakers)[slot].take();
-        if let Some(w) = waker {
-            w.wake();
-        }
-    }
-}
-
-impl Wake for RecvFanout {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        let [w0, w1] = {
-            let mut guard = lock(&self.wakers);
-            [guard[0].take(), guard[1].take()]
-        };
-        if let Some(w) = w0 {
-            w.wake();
-        }
-        if let Some(w) = w1 {
-            w.wake();
-        }
-    }
-}
 
 pub struct H2ConnectStream {
     pub(super) status: u16,
@@ -83,7 +29,7 @@ pub struct H2ConnectStream {
     pub(super) read_eof: bool,
     read_err: Option<(io::ErrorKind, String)>,
     pub(super) shutdown_state: ShutdownState,
-    recv_fanout: Arc<RecvFanout>,
+    recv_fanout: Arc<WakerFanout>,
     recv_waker: Waker,
 }
 
@@ -137,7 +83,7 @@ impl H2ConnectStream {
     pub(crate) fn for_test(write_cap: usize, read_cap: usize) -> TestConnectStream {
         let (write_tx, write_rx) = mpsc::channel::<io::Result<Bytes>>(write_cap);
         let (read_tx, read_rx) = mpsc::channel::<io::Result<Bytes>>(read_cap);
-        let (recv_fanout, recv_waker) = RecvFanout::new();
+        let (recv_fanout, recv_waker) = WakerFanout::new();
         let stream = Self {
             shutdown_state: ShutdownState::Open,
             status: 200,
@@ -369,7 +315,7 @@ impl H2Client {
 
         let resp = headers_rx.await?;
 
-        let (recv_fanout, recv_waker) = RecvFanout::new();
+        let (recv_fanout, recv_waker) = WakerFanout::new();
         Ok(H2ConnectStream {
             shutdown_state: ShutdownState::Open,
             status: resp.status.as_u16(),

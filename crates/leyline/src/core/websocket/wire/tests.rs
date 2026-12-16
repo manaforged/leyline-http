@@ -424,19 +424,13 @@ async fn reader_reply_flush_wakes_parked_sink_on_completion() {
 
     let mut first = [0u8; 4];
     server_io.read_exact(&mut first).await.unwrap();
-
-    flag.0.store(false, Ordering::SeqCst);
     assert!(
-        !flag.0.load(Ordering::SeqCst),
-        "flag must be cleared after duplex drain so only poll_flush_reply can set it"
+        flag.0.load(Ordering::SeqCst),
+        "WakerFanout must wake parked sink when duplex drains"
     );
 
     let mut cx = Context::from_waker(Waker::noop());
     reader.writer.poll_flush_reply(&mut cx).unwrap();
-    assert!(
-        flag.0.load(Ordering::SeqCst),
-        "parked sink_waker must be woken when reader finishes flushing"
-    );
 }
 
 #[tokio::test]
@@ -710,14 +704,18 @@ async fn split_reader_flush_pending_replies_wakes_after_backpressured_sink_close
         t.write_rx.recv().await.unwrap().unwrap(),
         Bytes::from_static(b"fill")
     );
-    let close_echo = t
-        .write_rx
-        .recv()
+    let close_echo = tokio::time::timeout(std::time::Duration::from_secs(1), t.write_rx.recv())
         .await
+        .expect("Close echo must flush after cancelled reader")
         .expect("Close echo frame")
         .expect("valid write");
     assert_eq!(close_echo[0] & 0x0f, OP_CLOSE);
-    assert!(t.write_rx.recv().await.is_none());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), t.write_rx.recv())
+            .await
+            .expect("write_tx must close after shutdown")
+            .is_none()
+    );
 
     tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
         .await
@@ -730,6 +728,133 @@ async fn split_reader_flush_pending_replies_wakes_after_backpressured_sink_close
         .unwrap()
         .unwrap();
     assert_eq!(eof, None);
+}
+
+#[tokio::test]
+async fn split_reader_flush_pending_replies_wakes_when_backpressured_writer_is_cancelled() {
+    use bytes::Bytes;
+
+    let mut t = crate::h2::client::H2ConnectStream::for_test(1, 4);
+    t.write_tx
+        .try_send(Ok(Bytes::from_static(b"fill")))
+        .unwrap();
+    drop(t.write_tx);
+    let (mut writer, mut reader) = WsConn::new(
+        t.stream,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    )
+    .split();
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Close(None)));
+
+    let (reader_fut, reader_parked) =
+        crate::util::notify_on_pending(async move { reader.recv().await });
+    let reader_task = tokio::spawn(reader_fut);
+    reader_parked
+        .await
+        .expect("reader flush_pending_replies must park on full write_tx");
+
+    let (writer_fut, writer_parked) = crate::util::notify_on_pending(async move {
+        std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await
+    });
+    let writer_task = tokio::spawn(writer_fut);
+    writer_parked
+        .await
+        .expect("writer poll_close_sink must park on full write_tx");
+
+    writer_task.abort();
+    assert!(writer_task.await.unwrap_err().is_cancelled());
+
+    assert_eq!(
+        t.write_rx.recv().await.unwrap().unwrap(),
+        Bytes::from_static(b"fill")
+    );
+    let close_echo = tokio::time::timeout(std::time::Duration::from_secs(1), t.write_rx.recv())
+        .await
+        .expect("Close echo must flush after cancelled writer")
+        .expect("Close echo frame")
+        .expect("valid write");
+    assert_eq!(close_echo[0] & 0x0f, OP_CLOSE);
+
+    let eof = tokio::time::timeout(std::time::Duration::from_secs(1), reader_task)
+        .await
+        .expect("reader_task must wake after backpressured writer_task is cancelled")
+        .unwrap()
+        .unwrap();
+    assert_eq!(eof, None);
+}
+
+#[tokio::test]
+async fn split_writer_close_wakes_when_backpressured_reader_is_cancelled() {
+    use bytes::Bytes;
+
+    let mut t = crate::h2::client::H2ConnectStream::for_test(1, 4);
+    t.write_tx
+        .try_send(Ok(Bytes::from_static(b"fill")))
+        .unwrap();
+    drop(t.write_tx);
+    let (mut writer, mut reader) = WsConn::new(
+        t.stream,
+        Vec::new(),
+        WireConfig::from_options(&WebSocketOptions::default()),
+    )
+    .split();
+
+    t.read_tx
+        .send(Ok(Bytes::from_static(&[0x88, 0x00])))
+        .await
+        .unwrap();
+    drop(t.read_tx);
+
+    assert_eq!(reader.recv().await.unwrap(), Some(Message::Close(None)));
+
+    let (writer_fut, writer_parked) = crate::util::notify_on_pending(async move {
+        std::future::poll_fn(|cx| writer.poll_close_sink(cx)).await
+    });
+    let writer_task = tokio::spawn(writer_fut);
+    writer_parked
+        .await
+        .expect("writer poll_close_sink must park on full write_tx");
+
+    let (reader_fut, reader_parked) =
+        crate::util::notify_on_pending(async move { reader.recv().await });
+    let reader_task = tokio::spawn(reader_fut);
+    reader_parked
+        .await
+        .expect("reader flush_pending_replies must park on full write_tx");
+
+    reader_task.abort();
+    assert!(reader_task.await.unwrap_err().is_cancelled());
+
+    assert_eq!(
+        t.write_rx.recv().await.unwrap().unwrap(),
+        Bytes::from_static(b"fill")
+    );
+    let close_echo = tokio::time::timeout(std::time::Duration::from_secs(1), t.write_rx.recv())
+        .await
+        .expect("Close echo must flush after cancelled reader")
+        .expect("Close echo frame")
+        .expect("valid write");
+    assert_eq!(close_echo[0] & 0x0f, OP_CLOSE);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), t.write_rx.recv())
+            .await
+            .expect("write_tx must close after shutdown")
+            .is_none()
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), writer_task)
+        .await
+        .expect("writer_task must wake after backpressured reader_task is cancelled")
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

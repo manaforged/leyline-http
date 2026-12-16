@@ -284,6 +284,68 @@ pub(crate) fn write<T>(rw: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg_attr(
+    not(any(test, feature = "websocket")),
+    expect(dead_code, reason = "used by H2ConnectStream and WebSocket writer")
+)]
+pub(crate) struct WakerFanout {
+    wakers: std::sync::Mutex<[Option<std::task::Waker>; 2]>,
+}
+
+#[cfg_attr(
+    not(any(test, feature = "websocket")),
+    expect(dead_code, reason = "used by H2ConnectStream and WebSocket writer")
+)]
+impl WakerFanout {
+    pub(crate) fn new() -> (std::sync::Arc<Self>, std::task::Waker) {
+        let fanout = std::sync::Arc::new(Self {
+            wakers: std::sync::Mutex::new([None, None]),
+        });
+        let waker = std::task::Waker::from(std::sync::Arc::clone(&fanout));
+        (fanout, waker)
+    }
+
+    pub(crate) fn register(&self, slot: usize, waker: &std::task::Waker) {
+        let mut guard = lock(&self.wakers);
+        if !guard[slot]
+            .as_ref()
+            .is_some_and(|existing| existing.will_wake(waker))
+        {
+            guard[slot] = Some(waker.clone());
+        }
+    }
+
+    pub(crate) fn clear(&self, slot: usize) {
+        lock(&self.wakers)[slot] = None;
+    }
+
+    pub(crate) fn wake_slot(&self, slot: usize) {
+        let waker = lock(&self.wakers)[slot].take();
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+impl std::task::Wake for WakerFanout {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        let [w0, w1] = {
+            let mut guard = lock(&self.wakers);
+            [guard[0].take(), guard[1].take()]
+        };
+        if let Some(w) = w0 {
+            w.wake();
+        }
+        if let Some(w) = w1 {
+            w.wake();
+        }
+    }
+}
+
 #[cfg(feature = "compression-brotli")]
 pub(crate) const BROTLI_BUFFER_SIZE: usize = 4096;
 
